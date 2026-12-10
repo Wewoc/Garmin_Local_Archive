@@ -1,5 +1,21 @@
 # Garmin Local Archive — Changelog
 
+## v1.7.8.4 — The run log shows that the saved login is watched (issue #25, follow-up)
+
+v1.7.8.3 saves a Garmin login that the library renews on its own, but a run without a renewal looked exactly like a run of the old version: the log had the same lines, and the check in the event log (`garmin_token_log.json`) only shows a renewal after days. Now every successful login writes one INFO line into the run log, and the warning at the first failed save says that a retry follows. No change to what is saved, to the event log or to any file.
+
+**What changed:**
+- **The INFO line** (`garmin_api._log_token_watch()`, called by `login()` after `✓ Login via saved token` and after the SSO login has been saved): `Token watch active — pair unchanged since login`, or `Token watch active — pair renewed and saved at login` when the library renewed the pair during that login (in `login()` or in the probe call) and it was saved. It reads the state of the client only (new key `start`, the pair the client started with) and says nothing where it would not be true: no readable pair to watch, a renewed pair that is not saved yet or was given up, a failed check — each of those already has a warning. It cannot raise: it runs inside the `try` block of `login()`, where an exception would count as a rejected token.
+- **The warning at the first failed save** (`garmin_security.save_token_json()`) ends with ` (will be tried again at the next check)`, the text the debug line of the repeats already had. The event `refreshed` / `token_refresh_save_failed` is unchanged. A process that ends right after its login (the connection tests) checks again only once, after the probe call.
+- **Tests:** `test_api.py` 116 → 135 checks (section 4m: the line once and only when true in every path — unchanged, renewed in `login()`, in the probe call, in both, first save failed and the second worked; silent when the save keeps failing, without a serializer, with an unreadable token, after a 429 or a rejected token, after an SSO login without a saved token; the function on its own with every state), `test_security.py` stays at 86 (one expectation: the warning text). 14 hand-made mutants over the new code were caught (14 of 14).
+- **Docs:** `REFERENCE_GARMIN.md` (the function, the flow of Path 1 and 3, the warning text), `REFERENCE_INVARIANTS.md`, `MAINTENANCE_GARMIN.md`, `MAINTENANCE_GLOBAL.md`, `README_APP.md` (title and the log line), `README.md`, `VERSION_HISTORY.md`, `ROADMAP.md`.
+
+**Known limits:** the line after an SSO login says "unchanged" trivially, it confirms the watch, not a renewal; "will be tried again at the next check" holds only while another check follows. The proof that a real renewal is saved is still a run over some days (`refreshed` entries, then `valid` / `token_reused` without `invalidated`).
+
+**New modules:** none
+**Changed modules:** `garmin/garmin_api.py`, `garmin/garmin_security.py`, `version.py`; tests `tests/test_api.py`, `tests/test_security.py`
+**Test result:** 10075 checks in 65 suites, all green (`docs/METRICS.md`; before 10056 in 65), 198 modules in `SHARED_SCRIPTS`; `ruff` clean; all `.py` files of `src/` compile under Python 3.11.9; `check_vulture.py` 0 findings (86 via the whitelist); `build_dep_map` 0 new / 0 gone / 0 regressions; `doc_guard` A 375/375, B 183/184 (the easter egg only)
+
 ## v1.7.8.3 — A renewed Garmin login is saved (issue #25)
 
 The library behind the Garmin login (`garminconnect`) renews the saved login — an access token and a refresh token — by itself: at login and before a request when less than 15 minutes are left, and again after a 401. Garmin makes the old refresh token invalid at that moment. The app threw the renewed pair away, so after some days the saved token was refused (`invalid_grant`) and a new login with MFA was needed. Now the renewed pair is saved, encrypted, the moment it is noticed. A second fault went with it: a login with the saved token wrote the plaintext token into a folder for the library, the library kept that path and wrote it back after a renewal inside a sync.

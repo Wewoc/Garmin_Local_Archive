@@ -107,7 +107,9 @@ def _cause_fields(e: Exception) -> dict:
 # which a renewal can happen: login(), the probe call and every api_call() — on every way out of
 # api_call(), because the renewal runs before the request and the request may fail afterwards.
 # The state sits on the client object (per client, no module state, nothing to reset in a
-# shared process). Saving never raises: the login has worked, the sync goes on.
+# shared process). Saving never raises: the login has worked, the sync goes on. After a login one
+# INFO line says that the watch runs and whether the pair is unchanged or was renewed and saved
+# (_log_token_watch(), v1.7.8.4) — so the fix is visible in the first run, not only after a renewal.
 
 _TOKEN_STATE = "_gla_token_state"
 _TOKEN_SAVE_ATTEMPTS = 3      # tries per new pair (one per check); the first failure is reported, then it is given up
@@ -135,7 +137,7 @@ def _start_token_watch(client, token_json=None) -> None:
     if pair is None:
         log.warning(f"  Token pair of the client unknown ({why}) — a token the library renews will not be saved")
         return
-    setattr(client, _TOKEN_STATE, {"saved": pair, "pending": None, "tries": 0, "given_up": None,
+    setattr(client, _TOKEN_STATE, {"start": pair, "saved": pair, "pending": None, "tries": 0, "given_up": None,
                                    "error_logged": False})
 
 
@@ -171,6 +173,24 @@ def persist_token_if_changed(client) -> None:
             state["error_logged"] = True
             log.warning(f"  Token check failed ({type(e).__name__}: {e}) — "
                         f"a token the library renews may not be saved")
+
+
+def _log_token_watch(client) -> None:
+    """INFO line after a login (v1.7.8.4): the watch is running, and what has happened to the
+    pair so far — unchanged, or renewed by the library and saved. It makes the fix visible in the
+    first run, not only after a renewal. Says nothing where nothing true can be said: no watch
+    (_start_token_watch() has warned), a renewed pair that is not saved, or a failed check (each
+    of them has a warning of its own). Reads the state, changes nothing, cannot raise (.get(): it
+    runs inside login()'s try block, where an exception would count as a rejected token)."""
+    state = getattr(client, _TOKEN_STATE, None)
+    if not isinstance(state, dict):
+        return
+    if state.get("pending") is not None or state.get("given_up") is not None or state.get("error_logged"):
+        return
+    if state.get("saved") == state.get("start"):
+        log.info("  Token watch active — pair unchanged since login")
+    else:
+        log.info("  Token watch active — pair renewed and saved at login")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -247,6 +267,7 @@ def login(on_key_required=None, on_token_expired=None, on_mfa_required=None,
             client.get_user_summary(date.today().isoformat())
             persist_token_if_changed(client)    # a 401 on the probe renews it too
             log.info("  ✓ Login via saved token")
+            _log_token_watch(client)
             garmin_security.log_token_event("valid", "token_reused")
             return client
         except Exception as e:
@@ -328,6 +349,7 @@ def login(on_key_required=None, on_token_expired=None, on_mfa_required=None,
             # keeps the token folder as its store here: a renewal re-creates garmin_tokens.json
             # in it until the next login removes it — known limit, issue #25).
             _start_token_watch(client)
+            _log_token_watch(client)
         return client
 
     except GarminLoginError:

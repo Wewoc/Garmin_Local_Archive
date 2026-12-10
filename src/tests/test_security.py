@@ -543,9 +543,9 @@ with _cfg_values(GARMIN_TOKEN_DIR=_b7d / "x" / "tokdir", LOG_DIR=_log7d, GARMIN_
     _ok, _rec, _lte = _save7d(_TOK2, patches=[patch.object(security, "_derive_aes_key", side_effect=RuntimeError("kdf broke"))])
     check("7d save_token_json: an error while encrypting -> False, the stored file is untouched, no .tmp, no exception",
           _ok is False and _enc.read_bytes() == _before and not _tmp.exists())
-    check("7d save_token_json: the failure is a warning and the event 'refreshed' / 'token_refresh_save_failed' with the "
-          "reason and the exception type",
-          _rec.msgs("warning") == [f"  Refreshed token not saved {_EM7} kdf broke"]
+    check("7d save_token_json: the failure is a warning (it says that a retry follows at the next check) and the event "
+          "'refreshed' / 'token_refresh_save_failed' with the reason and the exception type",
+          _rec.msgs("warning") == [f"  Refreshed token not saved {_EM7} kdf broke (will be tried again at the next check)"]
           and _lte.call_args.args == ("refreshed", "token_refresh_save_failed")
           and _lte.call_args.kwargs == {"detail": "kdf broke", "exception_type": "RuntimeError"}
           and not _leaks7d(_rec, _lte))

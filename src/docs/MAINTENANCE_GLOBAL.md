@@ -37,7 +37,7 @@ Note: `garmin_extended_anaysis.py` (an Easter Egg module, separately licensed un
 | `garmin_api_capability.py` | Sole owner of the API capability scan config — discovers which optional Garmin endpoints (beyond the standard fields) return real data for your account, and lets you selectively enable them. (v1.6.8) |
 | `garmin_config.py` | All configuration — ENV variables, paths, constants |
 | `garmin_utils.py` | Shared utilities — date parsing, no project-module dependencies |
-| `garmin_api.py` | Login and all Garmin Connect API calls; since v1.7.8.3 it also saves a token pair the library renewed (`persist_token_if_changed()` after the login, the probe call and every `api_call()`), through `garmin_security` |
+| `garmin_api.py` | Login and all Garmin Connect API calls; since v1.7.8.3 it also saves a token pair the library renewed (`persist_token_if_changed()` after the login, the probe call and every `api_call()`), through `garmin_security`; since v1.7.8.4 one INFO line after a login says that the watch is active (`_log_token_watch()`) |
 | `garmin_security.py` | Token encryption/decryption — AES-256-GCM, key stored in Windows Credential Manager; since v1.7.8.3 `read_token_json()` (token as a string in memory, no plaintext folder), `save_token_json()` (a renewed pair) and the one atomic writer `_write_encrypted()`; `load_token()` is gone |
 | `garmin_validator.py` | Structural validation against `garmin_dataformat.json` — detects API changes before they reach the normalizer |
 | `garmin_normalizer.py` | Unified data schema across sources + summary extraction |

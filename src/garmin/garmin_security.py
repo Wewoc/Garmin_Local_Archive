@@ -216,12 +216,13 @@ def save_token_json(token_json: str, *, report_failure: bool = True) -> bool:
     True on success (event "refreshed" / "token_refresh_saved"). On failure it
     returns False; with report_failure=True it also logs a warning and the event
     "refreshed" / "token_refresh_save_failed" (the caller passes True for the
-    first attempt of a pair and False for the repeats, so a failure is said once, early). The token itself is
+    first attempt of a pair and False for the repeats, so a failure is said once, early; the warning
+    says that a retry follows — v1.7.8.4). The token itself is
     never put into a log line or an event.
     """
     def _failed(detail: str, **extra) -> bool:
         if report_failure:
-            log.warning(f"  Refreshed token not saved — {detail}")
+            log.warning(f"  Refreshed token not saved — {detail} (will be tried again at the next check)")
             log_token_event("refreshed", "token_refresh_save_failed", detail=detail[:100], **extra)
         else:
             log.debug(f"  Refreshed token not saved — {detail} (will be tried again)")

@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-10 11:03 UTC · Version: 1.7.8.3
+Generated: 2026-12-10 17:00 UTC · Version: 1.7.8.4
 
 ## Test Counts
 
@@ -39,7 +39,7 @@ Generated: 2026-12-10 11:03 UTC · Version: 1.7.8.3
 | test_prop_rules.py | 46 | 46 | 0 |
 | test_prop_backup.py | 7 | 7 | 0 |
 | test_fuzz_parsers.py | 17 | 17 | 0 |
-| test_api.py | 116 | 116 | 0 |
+| test_api.py | 135 | 135 | 0 |
 | test_live_fetch.py | 44 | 44 | 0 |
 | test_silo_check.py | 105 | 105 | 0 |
 | test_silo_repair.py | 134 | 134 | 0 |
@@ -74,7 +74,7 @@ Generated: 2026-12-10 11:03 UTC · Version: 1.7.8.3
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
 | test_static.py | 42 | 42 | 0 |
-| **Total** | **10056** | **10056** | **0** |
+| **Total** | **10075** | **10075** | **0** |
 
 ## Modules
 
@@ -82,5 +82,5 @@ Total: 198 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 
 ## Dead Code (Vulture)
 
-Scanned: 2026-12-10 10:57 UTC · Findings: 0 · Whitelisted: 86
+Scanned: 2026-12-10 16:52 UTC · Findings: 0 · Whitelisted: 86
 

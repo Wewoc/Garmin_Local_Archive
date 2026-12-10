@@ -922,6 +922,101 @@ _res, _err, _m = _login(_G, save_token=False, during=lambda: _call_after_renewal
 check("login (SSO): when save_token() failed nothing is watched (the warning says the next run needs a login)",
       _res is not None and _saves(_m) == [])
 
+# -- v1.7.8.4: one INFO line after a login says that the watch runs ---------------------------------------------------------------
+_WATCH_UNCHANGED = "  Token watch active — pair unchanged since login"
+_WATCH_RENEWED = "  Token watch active — pair renewed and saved at login"
+_LOGIN_OK = "  ✓ Login via saved token"
+
+
+def _watch_lines(rec):
+    return [x for x in rec.msgs("info") if x.startswith("  Token watch active")]
+
+
+def _login_logged(garmin_cls, **kw):
+    """login() against the fake library with garmin_api.log recorded: (result, error, mocks, recorder)."""
+    _r = _Rec8()
+    with patch.object(_api7, "log", _r):
+        _a, _b, _c = _login(garmin_cls, **kw)
+    return _a, _b, _c, _r
+
+
+_G, _created = _make_garmin()
+_res, _err, _m, _rec = _login_logged(_G, saved_token=True)
+check("login: a saved token whose pair did not change -> ONE info line says the watch runs and the pair is unchanged, "
+      "right after 'Login via saved token'",
+      _res is not None and _watch_lines(_rec) == [_WATCH_UNCHANGED]
+      and _rec.msgs("info").index(_WATCH_UNCHANGED) == _rec.msgs("info").index(_LOGIN_OK) + 1)
+
+for _what, _kw in (("in login()", {"rotate_on_login": True}), ("in the probe call", {"rotate_on_probe": True}),
+                   ("in login() and in the probe call", {"rotate_on_login": True, "rotate_on_probe": True})):
+    _G, _created = _make_garmin(**_kw)
+    _res, _err, _m, _rec = _login_logged(_G, saved_token=True)
+    check(f"login: the library renewed the pair {_what} and it was saved -> the info line says renewed and saved, not unchanged",
+          _res is not None and _watch_lines(_rec) == [_WATCH_RENEWED])
+
+_G, _created = _make_garmin(rotate_on_login=True)
+_res, _err, _m, _rec = _login_logged(_G, saved_token=True, save_json=[False, True])
+check("login: the first save of a renewed pair failed, the second check saved it -> renewed and saved",
+      _res is not None and _watch_lines(_rec) == [_WATCH_RENEWED])
+_G, _created = _make_garmin(rotate_on_login=True)
+_res, _err, _m, _rec = _login_logged(_G, saved_token=True, save_json=False)
+check("login: a renewed pair that could not be saved -> no 'watch active / unchanged' line (that would be untrue), the login goes on",
+      _res is not None and _watch_lines(_rec) == [])
+
+_G, _created = _make_garmin(inner=False)
+_res, _err, _m, _rec = _login_logged(_G, saved_token=True)
+check("login: a client whose pair cannot be checked (no serializer) -> no info line, the check warning stands alone",
+      _res is not None and _watch_lines(_rec) == [] and any(x.startswith("  Token check failed") for x in _rec.msgs("warning")))
+_G, _created = _make_garmin()
+_res, _err, _m, _rec = _login_logged(_G, saved_token="{broken")
+check("login: a saved token that is not JSON (no watch) -> no info line",
+      _res is not None and _watch_lines(_rec) == []
+      and any("Token pair of the client unknown" in x for x in _rec.msgs("warning")))
+
+_G, _created = _make_garmin(summary_error=_FakeTooMany("429 slow down"))
+_res, _err, _m, _rec = _login_logged(_G, saved_token=True)
+check("login: a probe that fails (rate limit) -> no info line", _err is not None and _watch_lines(_rec) == [])
+_G, _created = _make_garmin(summary_error=RuntimeError("token rejected"))
+_res, _err, _m, _rec = _login_logged(_G, saved_token=True, on_token_expired=lambda: False)
+check("login: a rejected token -> no info line", _res is None and _watch_lines(_rec) == [])
+
+_G, _created = _make_garmin()
+_res, _err, _m, _rec = _login_logged(_G)
+check("login (SSO): after the new token was saved -> the same info line, the pair is unchanged",
+      _res is not None and _watch_lines(_rec) == [_WATCH_UNCHANGED])
+_G, _created = _make_garmin()
+_res, _err, _m, _rec = _login_logged(_G, save_token=False)
+check("login (SSO): when save_token() failed nothing is watched -> no info line",
+      _res is not None and _watch_lines(_rec) == [])
+
+# _log_token_watch() on its own: what it reads, when it stays silent
+_P0, _P1 = ("a1", "r1", "cid"), ("a9", "r9", "cid")
+_full = {"start": _P0, "saved": _P0, "pending": None, "tries": 0, "given_up": None, "error_logged": False}
+
+
+def _watch_for(state):
+    _c = _Client()
+    if state is not None:
+        setattr(_c, _api7._TOKEN_STATE, state)
+    _r = _Rec8()
+    with patch.object(_api7, "log", _r):
+        _api7._log_token_watch(_c)
+    return _watch_lines(_r)
+
+
+check("_log_token_watch: pair equals the start pair -> 'unchanged'", _watch_for(dict(_full)) == [_WATCH_UNCHANGED])
+check("_log_token_watch: saved pair differs from the start pair -> 'renewed and saved'",
+      _watch_for({**_full, "saved": _P1}) == [_WATCH_RENEWED])
+check("_log_token_watch: a pair that waits to be saved -> silent", _watch_for({**_full, "pending": _P1}) == [])
+check("_log_token_watch: a pair that was given up -> silent", _watch_for({**_full, "given_up": _P1}) == [])
+check("_log_token_watch: a failed check was logged -> silent", _watch_for({**_full, "error_logged": True}) == [])
+check("_log_token_watch: a client without watch state and a state that is not a dict -> silent, no error",
+      _watch_for(None) == [] and _watch_for("x") == [])
+_r = _Rec8()
+with patch.object(_api7, "log", _r):
+    _api7._log_token_watch(MagicMock())
+check("_log_token_watch: a MagicMock client -> no line", _watch_lines(_r) == [])
+
 # -- canary: the installed garminconnect still offers what this handling relies on ----------------------------------------------
 # The library is not pinned (requirements.txt), so a new release can change it silently; this check runs against the REAL
 # package and fails — it never skips — when the package is missing or has changed.
