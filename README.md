@@ -305,6 +305,8 @@ and must not sit unprotected on disk.
 
 The token is encrypted at rest. Details on the encryption design and threat model: [SECURITY.md](SECURITY.md)
 
+The Garmin library renews the token by itself while it runs; since v1.7.8.3 the app saves the renewed token as well (before, it was discarded and the saved one could be refused after a few days). `garmin_token_log.json` shows each renewal as a `refreshed` entry.
+
 ---
 
 ### Pipeline

@@ -20,13 +20,22 @@ Encryption key design:
   - AES-256-GCM: authenticated encryption — detects file manipulation
 
 Token format (garminconnect >= 0.2.40):
-  - Library writes garmin_tokens.json to GARMIN_TOKEN_DIR during login
-  - save_token() reads that file, encrypts its contents, writes garmin_token.enc
-  - load_token() decrypts garmin_token.enc, writes garmin_tokens.json back so
-    the library can read it directly — plaintext file removed after library login
-  - Plaintext never persists on disk outside of the library login window
+  - SSO login (first setup): the library writes garmin_tokens.json to GARMIN_TOKEN_DIR;
+    save_token() reads that file, encrypts its contents, writes garmin_token.enc and
+    removes the folder
+  - Every later login: read_token_json() decrypts garmin_token.enc into a string in
+    memory only; garmin_api.login() hands that string to the library — no plaintext
+    folder (v1.7.8.3, issue #25; before, load_token() wrote the plaintext back to the
+    folder for the library and it was removed after the login)
+  - save_token_json() encrypts a token JSON string held in memory — the pair the
+    library rotated during a login or a sync (v1.7.8.3, issue #25)
+  - Plaintext is meant to exist on disk only inside the library's SSO login window.
+    Known limit: after an SSO login the library keeps the token folder as its store, so
+    a renewal later in that session re-creates garmin_tokens.json there until the next
+    login() removes the folder; the renewed pair is saved to garmin_token.enc all the same
 
-No GUI logic. No direct calls to garmin_api or other project modules.
+No GUI logic. No direct calls to garmin_api or other project modules, except the
+leaf helper atomic_io (the one atomic writer of the project).
 """
 
 import json
@@ -35,6 +44,8 @@ import os
 import shutil
 import time
 from datetime import datetime, timezone
+
+import atomic_io
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +125,26 @@ def _derive_aes_key(enc_key: str, salt: bytes) -> bytes:
     return kdf.derive(enc_key.encode("utf-8"))
 
 
+def _write_encrypted(plaintext: bytes, enc_key: str) -> None:
+    """Encrypts plaintext with AES-256-GCM (fresh salt and nonce) and writes
+    garmin_token.enc atomically (file layout: salt 16 + nonce 12 + ciphertext/tag).
+
+    The one place that writes the content of garmin_token.enc, used by
+    save_token() and save_token_json(). Goes through atomic_io.write_atomic: a
+    failed or interrupted write leaves the stored token untouched (the file is the
+    only valid token — a damaged one forces a new SSO login). Raises on any failure.
+    """
+    import garmin_config as cfg
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    salt       = os.urandom(16)   # 128-bit random salt, unique per save
+    aes_key    = _derive_aes_key(enc_key, salt)
+    nonce      = os.urandom(12)   # 96-bit nonce, standard for AES-GCM
+    ciphertext = AESGCM(aes_key).encrypt(nonce, plaintext, None)
+    atomic_io.write_atomic(cfg.GARMIN_TOKEN_FILE, salt + nonce + ciphertext,
+                           fsync=atomic_io.FSYNC_SOFT, attempts=atomic_io.REPLACE_ATTEMPTS)
+
+
 def _clear_token_dir() -> None:
     """Removes GARMIN_TOKEN_DIR and all contents (plaintext cleanup).
 
@@ -160,17 +191,7 @@ def save_token() -> bool:
         return False
 
     try:
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-        plaintext  = token_json.read_bytes()
-        salt       = os.urandom(16)   # 128-bit random salt, unique per save
-        aes_key    = _derive_aes_key(enc_key, salt)
-        nonce      = os.urandom(12)   # 96-bit nonce, standard for AES-GCM
-        aesgcm     = AESGCM(aes_key)
-        ciphertext = aesgcm.encrypt(nonce, plaintext, None)
-
-        cfg.LOG_DIR.mkdir(parents=True, exist_ok=True)
-        cfg.GARMIN_TOKEN_FILE.write_bytes(salt + nonce + ciphertext)
+        _write_encrypted(token_json.read_bytes(), enc_key)
         log.info("  ✓ Token encrypted and saved")
         log_token_event("created", "sso_login")
         return True
@@ -183,23 +204,65 @@ def save_token() -> bool:
         _clear_token_dir()
 
 
-def load_token() -> bool:
+def save_token_json(token_json: str, *, report_failure: bool = True) -> bool:
     """
-    Decrypts garmin_token.enc and writes garmin_tokens.json into GARMIN_TOKEN_DIR
-    so the library can read it directly via garmin.login(token_dir).
-    Plaintext file is removed by _clear_token_dir() after the library has consumed it
-    (called from garmin_api.py after login completes or fails).
-    Returns True on success, False if: file missing, WCM empty, decryption failed.
+    Encrypts a token JSON string held in memory and writes garmin_token.enc.
+    Used for the token pair the library rotated (refresh) during a login or a sync
+    (v1.7.8.3, issue #25): the old refresh token is invalid from that moment, so
+    the new pair has to reach the file. No token folder and no plaintext on disk.
+    Reads enc_key from WCM.
+
+    Never raises — a failure must not stop a sync whose login has worked. Returns
+    True on success (event "refreshed" / "token_refresh_saved"). On failure it
+    returns False; with report_failure=True it also logs a warning and the event
+    "refreshed" / "token_refresh_save_failed" (the caller passes True for the
+    first attempt of a pair and False for the repeats, so a failure is said once, early). The token itself is
+    never put into a log line or an event.
+    """
+    def _failed(detail: str, **extra) -> bool:
+        if report_failure:
+            log.warning(f"  Refreshed token not saved — {detail}")
+            log_token_event("refreshed", "token_refresh_save_failed", detail=detail[:100], **extra)
+        else:
+            log.debug(f"  Refreshed token not saved — {detail} (will be tried again)")
+        return False
+
+    if not isinstance(token_json, str) or not token_json.strip():
+        return _failed("nothing to save")
+
+    enc_key, key_error = get_enc_key_status()
+    if enc_key is None:
+        return _failed(key_error or "encryption key not found in WCM")
+
+    try:
+        _write_encrypted(token_json.encode("utf-8"), enc_key)
+    except Exception as e:
+        return _failed(str(e), exception_type=type(e).__name__)
+
+    log.info("  ✓ Refreshed token encrypted and saved")
+    log_token_event("refreshed", "token_refresh_saved")
+    return True
+
+
+def read_token_json() -> str | None:
+    """
+    Decrypts garmin_token.enc into a string in memory and returns it — the token
+    JSON that garmin_api.login() hands to the library directly (v1.7.8.3). Nothing
+    is written to disk, so no plaintext folder has to be cleaned up afterwards
+    (it replaced load_token(), which wrote the plaintext into GARMIN_TOKEN_DIR).
+    Returns None if: file missing, WCM empty, decryption failed, or the decrypted
+    text is empty (an empty string given to the library would make it fall back
+    to the GARMINTOKENS environment variable).
     """
     import garmin_config as cfg
     if not cfg.GARMIN_TOKEN_FILE.exists():
         log.info("  No saved token found")
-        return False
+        return None
 
     enc_key = get_enc_key()
     if enc_key is None:
         log.warning("  Encryption key not found in WCM — re-entry required")
-        return False
+        return None
 
     try:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -209,18 +272,16 @@ def load_token() -> bool:
         nonce      = data[16:28]
         ciphertext = data[28:]
         aes_key    = _derive_aes_key(enc_key, salt)
-        aesgcm     = AESGCM(aes_key)
-        plaintext  = aesgcm.decrypt(nonce, ciphertext, None)
-
-        cfg.GARMIN_TOKEN_DIR.mkdir(parents=True, exist_ok=True)
-        (cfg.GARMIN_TOKEN_DIR / _TOKEN_JSON).write_bytes(plaintext)
-        log.info("  ✓ Token decrypted successfully")
-        return True
-
+        token_json = AESGCM(aes_key).decrypt(nonce, ciphertext, None).decode("utf-8")
     except Exception as e:
         log.error(f"  Token decryption failed: {e}")
-        _clear_token_dir()
-        return False
+        return None
+
+    if not token_json.strip():
+        log.error("  Token decryption failed: the saved token is empty")
+        return None
+    log.info("  ✓ Token decrypted successfully")
+    return token_json
 
 
 def clear_token() -> bool:
@@ -262,15 +323,20 @@ def log_token_event(event: str, trigger: str, **extra) -> None:
     logging failure must never affect the login flow itself, so all errors
     are caught and merely warned about.
 
-    event   : "created" | "invalidated" | "blocked" | "valid"
+    event   : "created" | "invalidated" | "blocked" | "valid" | "refreshed"
               "blocked" does not mean the token was deleted — used for the
               429/403 rate-limit case, where the token is deliberately kept
               (see garmin_api.py Path 1). Keeping this separate from
               "invalidated" avoids skewing token-lifetime analysis. "valid"
               covers the silent success path — token still valid, no SSO
-              needed (v1.6.5.7.1).
+              needed (v1.6.5.7.1). "refreshed" (v1.7.8.3): the library rotated
+              the token pair (access + refresh token) during a login or a sync
+              and the new pair was (or could not be) saved to garmin_token.enc.
     trigger : "sso_login" | "rejected_by_garmin" | "enc_key_missing_wcm" |
-              "manual_reset" | "rate_limited" | "token_reused"
+              "manual_reset" | "rate_limited" | "token_reused" |
+              "token_refresh_saved" | "token_refresh_save_failed"
+              (the last two belong to "refreshed"; a failed save carries
+              detail=... and, when an exception was caught, exception_type=...)
     extra   : optional additional fields, e.g. exception_type=..., detail=...
               (detail should already be truncated by the caller — this
               function does not truncate).

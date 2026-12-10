@@ -12,8 +12,10 @@ Responsibilities:
   - Execute single API calls with delay and stop-check (api_call)
   - Fetch all raw endpoints for a given date (fetch_raw)
   - Fetch registered device list (get_devices)
+  - Save a token pair the library renewed (persist_token_if_changed, v1.7.8.3)
 
-No file IO, no quality log access, no date strategy logic.
+No file IO of its own (the token file is written by garmin_security), no quality log
+access, no date strategy logic.
 
 Stop-event note:
   The collector registers a threading.Event via set_stop_event() before a run.
@@ -27,6 +29,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
+import json
 import logging
 import random
 import time
@@ -93,6 +96,84 @@ def _cause_fields(e: Exception) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  Token refresh persistence (v1.7.8.3, issue #25)
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# garminconnect renews the DI token pair (access + refresh token) on its own: at login and
+# before any request when less than 15 minutes are left, and again on a 401. Garmin makes the
+# old refresh token invalid at that moment, so the new pair has to reach garmin_token.enc, or the
+# next run is rejected (invalid_grant) and needs a new SSO login. The library offers no callback
+# for a renewal, so the client is compared with the pair it started with after the calls in
+# which a renewal can happen: login(), the probe call and every api_call() — on every way out of
+# api_call(), because the renewal runs before the request and the request may fail afterwards.
+# The state sits on the client object (per client, no module state, nothing to reset in a
+# shared process). Saving never raises: the login has worked, the sync goes on.
+
+_TOKEN_STATE = "_gla_token_state"
+_TOKEN_SAVE_ATTEMPTS = 3      # tries per new pair (one per check); the first failure is reported, then it is given up
+
+
+def _token_pair(token_json):
+    """(di_token, di_refresh_token, di_client_id) of a token JSON string; None if it cannot be read."""
+    try:
+        data = json.loads(token_json)
+        return (data.get("di_token"), data.get("di_refresh_token"), data.get("di_client_id"))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _start_token_watch(client, token_json=None) -> None:
+    """Remembers the pair the client starts with (token_json, or read from the client when None).
+    Without a readable pair nothing is watched — a loud warning, not a silent gap."""
+    pair, why = None, "not readable as JSON"
+    try:
+        if token_json is None:
+            token_json = client.client.dumps()
+        pair = _token_pair(token_json)
+    except Exception as e:
+        why = f"{type(e).__name__}: {e}"
+    if pair is None:
+        log.warning(f"  Token pair of the client unknown ({why}) — a token the library renews will not be saved")
+        return
+    setattr(client, _TOKEN_STATE, {"saved": pair, "pending": None, "tries": 0, "given_up": None,
+                                   "error_logged": False})
+
+
+def persist_token_if_changed(client) -> None:
+    """Saves the client's token pair to garmin_token.enc when it differs from the pair that is
+    already stored (see the block comment above). A client that login() did not set up (no state on
+    it: a test double, a MagicMock) is left alone. Never raises; a failure to look at the client
+    is warned about once per client, a failed save is retried up to _TOKEN_SAVE_ATTEMPTS times
+    per pair and reported (warning + event) at the first failed try, so that a process that ends
+    after one or two checks (a login-only caller) has still said why the pair was lost.
+
+    client.client.dumps() is the library's own serializer (the Garmin wrapper has none). It does not
+    take the library's token lock: with several threads on one client a pair torn by a renewal in
+    that moment is possible; the next check sees the finished pair and corrects it."""
+    state = getattr(client, _TOKEN_STATE, None)
+    if not isinstance(state, dict):
+        return
+    try:
+        import garmin_security
+        token_json = client.client.dumps()
+        pair = _token_pair(token_json)
+        if pair is None or pair == state["saved"] or pair == state["given_up"]:
+            return
+        if pair != state["pending"]:
+            state["pending"], state["tries"] = pair, 0
+        state["tries"] += 1
+        if garmin_security.save_token_json(token_json, report_failure=state["tries"] == 1):
+            state["saved"], state["pending"] = pair, None
+        elif state["tries"] >= _TOKEN_SAVE_ATTEMPTS:
+            state["given_up"] = pair
+    except Exception as e:
+        if not state["error_logged"]:
+            state["error_logged"] = True
+            log.warning(f"  Token check failed ({type(e).__name__}: {e}) — "
+                        f"a token the library renews may not be saved")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  Login
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -103,7 +184,8 @@ def login(on_key_required=None, on_token_expired=None, on_mfa_required=None,
 
     Token flow:
       Path 1 — Token valid:
-        load_token() → garmin.login(token_dir) → probe call → return client
+        read_token_json() → garmin.login(<token JSON string>) → probe call → return client
+        (the token pair the library renews meanwhile is saved: persist_token_if_changed())
       Path 2 — Token expired (probe fails):
         clear_token() → on_token_expired() → Proceed? → SSO (Path 3)
       Path 3 — No token (first setup or after clear):
@@ -112,7 +194,7 @@ def login(on_key_required=None, on_token_expired=None, on_mfa_required=None,
         → MFA required: on_mfa_required() → resume_login()
         → save_token() → return client
       Path 3b — Enc-key missing (WCM empty after Windows update):
-        on_key_required() → re-enter key → retry load_token()
+        on_key_required() → re-enter key → retry read_token_json()
         → success: Path 1 | failure: Path 3
 
     Callbacks (optional):
@@ -147,15 +229,23 @@ def login(on_key_required=None, on_token_expired=None, on_mfa_required=None,
         log.warning("  Saved token cleared — re-login required")
 
     # ── Path 1 — Try saved token ───────────────────────────────────────────────
-    if garmin_security.load_token():
+    # The token goes to the library as a JSON string, straight from memory (v1.7.8.3): no plaintext
+    # folder, and nothing the library could write back to disk after a renewal. The folder is
+    # removed once first: older versions left a garmin_tokens.json in it (see the block comment
+    # "Token refresh persistence").
+    garmin_security._clear_token_dir()
+    token_json = garmin_security.read_token_json()
+    if token_json:
+        client = None
         try:
             client = Garmin()
-            client.login(str(cfg.GARMIN_TOKEN_DIR))
-            client._tokenstore_path = None
-            garmin_security._clear_token_dir()
+            _start_token_watch(client, token_json)
+            client.login(token_json)
+            persist_token_if_changed(client)    # login() renews a token with less than 15 minutes left
             # Probe call — verify token is still accepted by Garmin
             from datetime import date
             client.get_user_summary(date.today().isoformat())
+            persist_token_if_changed(client)    # a 401 on the probe renews it too
             log.info("  ✓ Login via saved token")
             garmin_security.log_token_event("valid", "token_reused")
             return client
@@ -164,16 +254,16 @@ def login(on_key_required=None, on_token_expired=None, on_mfa_required=None,
             err = str(e)
             if isinstance(e, GarminConnectTooManyRequestsError) or "429" in err or "403" in err:
                 log.warning(f"  Token probe failed ({err[:60]}) — not falling back to SSO to protect IP")
+                # The token is kept — and the library may have renewed it before it failed.
+                persist_token_if_changed(client)
                 garmin_security.log_token_event("blocked", "rate_limited",
                                                  exception_type=type(e).__name__, detail=err[:100],
                                                  **_cause_fields(e))
-                garmin_security._clear_token_dir()
                 raise GarminLoginError(f"Token probe failed: {err}")
             log.warning(f"  Saved token rejected by Garmin — token expired ({type(e).__name__}: {e})")
             garmin_security.log_token_event("invalidated", "rejected_by_garmin",
                                              exception_type=type(e).__name__, detail=str(e)[:100],
                                              **_cause_fields(e))
-            garmin_security._clear_token_dir()
             garmin_security.clear_token()
 
             # ── Path 2 — Token expired: warn about 429 risk ───────────────────
@@ -233,6 +323,11 @@ def login(on_key_required=None, on_token_expired=None, on_mfa_required=None,
         if not garmin_security.save_token():
             log.warning("  Login succeeded but token could not be saved — "
                         "next run will require a new login")
+        else:
+            # A pair the library renews later in this session is saved too (the library still
+            # keeps the token folder as its store here: a renewal re-creates garmin_tokens.json
+            # in it until the next login removes it — known limit, issue #25).
+            _start_token_watch(client)
         return client
 
     except GarminLoginError:
@@ -261,7 +356,19 @@ def api_call(client, method: str, *args, label: str = ""):
     — reuses this single log line rather than adding a separate
     progress-callback parameter through the fetch_raw()/_fetch_and_assess()
     chain.
+
+    Token refresh (v1.7.8.3): on every way out — success, 429, another error, a stop
+    request — persist_token_if_changed() saves a token pair the library renewed before
+    or during the call (see "Token refresh persistence"); it never raises.
     """
+    try:
+        return _call_once(client, method, *args, label=label)
+    finally:
+        persist_token_if_changed(client)
+
+
+def _call_once(client, method: str, *args, label: str = ""):
+    """The call itself (stop check, delay, error handling); api_call() adds the token check."""
     if _is_stopped():
         return None, False
     log.debug(f"    Fetching {label or method} ...")

@@ -51,7 +51,7 @@ with patch.dict("sys.modules", {"keyring": mock_kr_fail}):
     check("get_enc_key_status: WCM failure → error text", status_err == "WCM read error")
     check("get_enc_key: wrapper still None on failure",   security.get_enc_key() is None)
 
-# save_token + load_token round-trip
+# save_token + read_token_json round-trip (v1.7.8.3: read_token_json replaced load_token)
 cfg.LOG_DIR.mkdir(parents=True, exist_ok=True)
 TEST_KEY = "local_test_enc_key"
 TEST_PAYLOAD = b'{"oauth1_token": "test", "oauth2_token": "test"}'
@@ -67,17 +67,17 @@ with patch("garmin_security.get_enc_key", return_value=TEST_KEY):
     check("save_token: token dir cleaned",   not cfg.GARMIN_TOKEN_DIR.exists())
 
 with patch("garmin_security.get_enc_key", return_value=TEST_KEY):
-    ok_load = security.load_token()
-    check("load_token: returns True",        ok_load == True)
-    check("load_token: json written",        (cfg.GARMIN_TOKEN_DIR / "garmin_tokens.json").exists())
-    check("load_token: correct content",     (cfg.GARMIN_TOKEN_DIR / "garmin_tokens.json").read_bytes() == TEST_PAYLOAD)
-    security._clear_token_dir()
+    token_read = security.read_token_json()
+    check("read_token_json: returns the saved token text", token_read == TEST_PAYLOAD.decode("utf-8"))
+    check("read_token_json: nothing written to a token folder", not cfg.GARMIN_TOKEN_DIR.exists())
+check("load_token is gone (the plaintext folder is not written for the library any more)",
+      not hasattr(security, "load_token"))
 
 with patch("garmin_security.get_enc_key", return_value="wrong_key"):
-    check("load_token: wrong key → False",   security.load_token() == False)
+    check("read_token_json: wrong key → None", security.read_token_json() is None)
 
 with patch("garmin_security.get_enc_key", return_value=None):
-    check("load_token: no key → False",      security.load_token() == False)
+    check("read_token_json: no key → None",    security.read_token_json() is None)
 
 # clear_token
 mock_kr = MagicMock()
@@ -94,13 +94,13 @@ with patch.dict("sys.modules", {"keyring": mock_kr_clear_fail}):
     check("clear_token: WCM failure → False", security.clear_token() == False)
 
 with patch("garmin_security.get_enc_key", return_value=TEST_KEY):
-    check("load_token: no file → False",     security.load_token() == False)
+    check("read_token_json: no file → None",  security.read_token_json() is None)
 
-# load_token — korrupte .enc Datei → False
+# read_token_json — korrupte .enc Datei → None
 cfg.GARMIN_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
 cfg.GARMIN_TOKEN_FILE.write_bytes(b"not_valid_encrypted_data")
 with patch("garmin_security.get_enc_key", return_value=TEST_KEY):
-    check("load_token: corrupt enc → False", security.load_token() == False)
+    check("read_token_json: corrupt enc → None", security.read_token_json() is None)
 cfg.GARMIN_TOKEN_FILE.unlink(missing_ok=True)
 
 # save_token — garmin_tokens.json fehlt → False
@@ -230,7 +230,7 @@ with _cfg_values(GARMIN_TOKEN_DIR=_td):                                    # doe
     check("7b _clear_token_dir: a token folder that does not exist -> nothing is removed, nothing is logged",
           not _rm.called and _rec.calls == [])
 
-# -- save_token / load_token / clear_token --------------------------------------------------------------------------------
+# -- save_token / read_token_json / clear_token ---------------------------------------------------------------------------
 _b7 = _TMPDIR / "sec7_tokens"
 shutil.rmtree(_b7, ignore_errors=True)
 _PAY = b'{"oauth1_token": "a", "oauth2_token": "b"}'
@@ -272,33 +272,28 @@ with _cfg_values(GARMIN_TOKEN_DIR=_b7 / "work" / "tokdir", LOG_DIR=_logdir7, GAR
           and _lte.call_args.args == ("created", "sso_login") and not (_b7 / "work" / "tokdir").exists()
           and f"  {_OK7} Token encrypted and saved" in _rec.msgs("info"))
 
-    # load: a token folder whose parent does not exist yet, then again into an existing folder
+    # read: the saved token comes back as text; no token folder is created, not even one whose parent is missing
     shutil.rmtree(_b7 / "work", ignore_errors=True)
     with patch.object(security, "get_enc_key", return_value="k"):
-        _l1 = security.load_token()
-        _created = (_b7 / "work" / "tokdir" / "garmin_tokens.json").read_bytes() if _l1 else None
-        _l2 = security.load_token()                                   # the folder is still there
-    check("7b load_token: a token folder with missing parent folders is created, the file holds the decrypted token; "
-          "an already existing folder is no problem",
-          _l1 is True and _created == _PAY and _l2 is True)
-    shutil.rmtree(_b7 / "work", ignore_errors=True)
+        _t1 = security.read_token_json()
+    check("7b read_token_json: the file holds the encrypted token, it comes back as text, no token folder is created",
+          _t1 == _PAY.decode("utf-8") and not (_b7 / "work").exists())
 
     _rec = _Rec7()
     with patch.object(security, "get_enc_key", return_value="wrong"), patch.object(security, "log", _rec):
-        _ok = security.load_token()
-    check("7b load_token: wrong key -> False, an error line, the token folder is cleaned",
-          _ok is False and len(_rec.msgs("error")) == 1 and _rec.msgs("error")[0].startswith("  Token decryption failed: ")
-          and not (_b7 / "work" / "tokdir").exists())
+        _res = security.read_token_json()
+    check("7b read_token_json: wrong key -> None and an error line",
+          _res is None and len(_rec.msgs("error")) == 1 and _rec.msgs("error")[0].startswith("  Token decryption failed: "))
     _rec = _Rec7()
     with patch.object(security, "get_enc_key", return_value=None), patch.object(security, "log", _rec):
-        _ok = security.load_token()
-    check("7b load_token: no encryption key -> False and a warning",
-          _ok is False and _rec.msgs("warning") == [f"  Encryption key not found in WCM {_EM7} re-entry required"])
+        _res = security.read_token_json()
+    check("7b read_token_json: no encryption key -> None and a warning",
+          _res is None and _rec.msgs("warning") == [f"  Encryption key not found in WCM {_EM7} re-entry required"])
     cfg.GARMIN_TOKEN_FILE.unlink()
     _rec = _Rec7()
     with patch.object(security, "get_enc_key", return_value="k"), patch.object(security, "log", _rec):
-        _ok = security.load_token()
-    check("7b load_token: no token file -> False and an info line", _ok is False and _rec.msgs("info") == ["  No saved token found"])
+        _res = security.read_token_json()
+    check("7b read_token_json: no token file -> None and an info line", _res is None and _rec.msgs("info") == ["  No saved token found"])
 
     # clear_token
     cfg.GARMIN_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -467,5 +462,184 @@ with _cfg_values(LOG_DIR=_b7c):
     (_b7c / "garmin_token_log.json").unlink()
     check("7c has_unresolved_mfa_block: no log file -> False", security.has_unresolved_mfa_block() is False)
 shutil.rmtree(_b7c, ignore_errors=True)
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  7d. garmin_security — save_token_json / read_token_json (v1.7.8.3, issue #25):
+#      the token pair the library rotates is saved from memory, atomically and
+#      without a plaintext folder; the token itself never reaches a log line or
+#      an event; save_token() keeps its behaviour and now writes atomically too.
+# ══════════════════════════════════════════════════════════════════════════════
+section("7d. garmin_security — save_token_json / read_token_json")
+import contextlib
+
+_b7d = _TMPDIR / "sec7d"
+shutil.rmtree(_b7d, ignore_errors=True)
+_log7d = _b7d / "x" / "log"
+_TOK1 = '{"di_token": "SECRET-ACCESS-1", "di_refresh_token": "SECRET-REFRESH-1", "di_client_id": "cid"}'
+_TOK2 = '{"di_token": "SECRET-ACCESS-2", "di_refresh_token": "SECRET-REFRESH-2", "di_client_id": "cid"}'
+
+
+def _save7d(token, *, key=("k", None), patches=(), **kw):
+    """save_token_json() with the key lookup, the log and the event recorder replaced."""
+    rec, lte = _Rec7(), MagicMock()
+    with contextlib.ExitStack() as st:
+        st.enter_context(patch.object(security, "get_enc_key_status", return_value=key))
+        st.enter_context(patch.object(security, "log", rec))
+        st.enter_context(patch.object(security, "log_token_event", lte))
+        for p in patches:
+            st.enter_context(p)
+        ok = security.save_token_json(token, **kw)
+    return ok, rec, lte
+
+
+def _leaks7d(rec, lte):
+    """True when a secret of the test tokens appears in a log line or an event."""
+    return "SECRET" in str(rec.calls) + str(lte.call_args_list)
+
+
+with _cfg_values(GARMIN_TOKEN_DIR=_b7d / "x" / "tokdir", LOG_DIR=_log7d, GARMIN_TOKEN_FILE=_log7d / "garmin_token.enc"):
+    _enc = cfg.GARMIN_TOKEN_FILE
+    _tmp = _enc.with_name(_enc.name + ".tmp")
+    _logfile = _log7d / "garmin_token_log.json"
+
+    # -- round trip with the real event log ----------------------------------------------------------------------------
+    _rec = _Rec7()
+    with patch.object(security, "get_enc_key_status", return_value=("k", None)), \
+            patch.object(security, "get_enc_key", return_value="k"), patch.object(security, "log", _rec):
+        _ok = security.save_token_json(_TOK1)
+        _back = security.read_token_json()
+    _blob = _enc.read_bytes()
+    _last = json.loads(_logfile.read_text(encoding="utf-8"))["events"][-1]
+    check("7d save_token_json: True; the file is salt (16) + nonce (12) + ciphertext + tag (16), no plaintext in it; "
+          "a log folder with missing parent folders is created; read_token_json() returns exactly the saved string",
+          _ok is True and len(_blob) == 16 + 12 + len(_TOK1.encode("utf-8")) + 16 and b"SECRET" not in _blob
+          and _back == _TOK1)
+    check("7d save_token_json: the event 'refreshed' / 'token_refresh_saved' is written to garmin_token_log.json, "
+          "the success is logged, the token is in no event and no log line",
+          (_last["event"], _last["trigger"]) == ("refreshed", "token_refresh_saved")
+          and f"  {_OK7} Refreshed token encrypted and saved" in _rec.msgs("info")
+          and "SECRET" not in _logfile.read_text(encoding="utf-8") and "SECRET" not in str(_rec.calls))
+    check("7d save_token_json: no token folder is created and no .tmp is left behind",
+          not cfg.GARMIN_TOKEN_DIR.exists() and not _tmp.exists())
+
+    # -- a second save replaces the first ----------------------------------------------------------------------------
+    _ok, _rec, _lte = _save7d(_TOK2)
+    with patch.object(security, "get_enc_key", return_value="k"):
+        _back = security.read_token_json()
+    check("7d save_token_json: a second save replaces the stored token (salt and nonce are new)",
+          _ok is True and _back == _TOK2 and _enc.read_bytes()[:16] != _blob[:16]
+          and _enc.read_bytes()[16:28] != _blob[16:28])
+
+    # -- the way of writing: atomic, soft fsync, five tries for a locked file --------------------------------------------
+    with patch.object(security.atomic_io, "write_atomic") as _wa:
+        _ok, _rec, _lte = _save7d(_TOK1)
+    check("7d save_token_json: the file is written through atomic_io.write_atomic (fsync 'soft', 5 tries) to GARMIN_TOKEN_FILE",
+          _ok is True and _wa.call_args.args[0] == cfg.GARMIN_TOKEN_FILE
+          and _wa.call_args.kwargs == {"fsync": "soft", "attempts": 5})
+
+    # -- a failure leaves the stored token untouched ------------------------------------------------------------------
+    _ok, _rec, _lte = _save7d(_TOK1)
+    _before = _enc.read_bytes()
+    _ok, _rec, _lte = _save7d(_TOK2, patches=[patch.object(security, "_derive_aes_key", side_effect=RuntimeError("kdf broke"))])
+    check("7d save_token_json: an error while encrypting -> False, the stored file is untouched, no .tmp, no exception",
+          _ok is False and _enc.read_bytes() == _before and not _tmp.exists())
+    check("7d save_token_json: the failure is a warning and the event 'refreshed' / 'token_refresh_save_failed' with the "
+          "reason and the exception type",
+          _rec.msgs("warning") == [f"  Refreshed token not saved {_EM7} kdf broke"]
+          and _lte.call_args.args == ("refreshed", "token_refresh_save_failed")
+          and _lte.call_args.kwargs == {"detail": "kdf broke", "exception_type": "RuntimeError"}
+          and not _leaks7d(_rec, _lte))
+    _ok, _rec, _lte = _save7d(_TOK2, patches=[patch.object(security.atomic_io, "replace_with_retry",
+                                                           side_effect=OSError("disk full"))])
+    check("7d save_token_json: a failing swap (disk full) -> False, the stored file is untouched, the .tmp is removed",
+          _ok is False and _enc.read_bytes() == _before and not _tmp.exists()
+          and _lte.call_args.kwargs == {"detail": "disk full", "exception_type": "OSError"})
+    _ok, _rec, _lte = _save7d(_TOK2, patches=[patch.object(security, "_derive_aes_key", side_effect=RuntimeError("x" * 300))])
+    check("7d save_token_json: the detail of the event is cut to 100 characters",
+          len(_lte.call_args.kwargs["detail"]) == 100)
+
+    # -- an attempt that will be repeated is not reported ---------------------------------------------------------------
+    _ok, _rec, _lte = _save7d(_TOK2, report_failure=False,
+                              patches=[patch.object(security, "_derive_aes_key", side_effect=RuntimeError("kdf broke"))])
+    check("7d save_token_json: report_failure=False -> False, no warning, no event, only a debug line",
+          _ok is False and _rec.msgs("warning") == [] and not _lte.called and len(_rec.msgs("debug")) == 1
+          and "kdf broke" in _rec.msgs("debug")[0])
+
+    # -- no key, an unreadable key store, nothing to save --------------------------------------------------------------
+    _ok, _rec, _lte = _save7d(_TOK2, key=(None, None))
+    check("7d save_token_json: no encryption key -> False, nothing written, the event says so",
+          _ok is False and _enc.read_bytes() == _before
+          and _lte.call_args.args == ("refreshed", "token_refresh_save_failed")
+          and _lte.call_args.kwargs == {"detail": "encryption key not found in WCM"})
+    _ok, _rec, _lte = _save7d(_TOK2, key=(None, "WCM read error"))
+    check("7d save_token_json: a key store that cannot be read -> the reason of the key store is in the event",
+          _ok is False and _lte.call_args.kwargs == {"detail": "WCM read error"})
+    for _bad in ("", "   ", None, b'{"a": 1}', 5):
+        _ok, _rec, _lte = _save7d(_bad)
+        check(f"7d save_token_json: {_bad!r} is not a token string -> False, nothing written, event 'nothing to save'",
+              _ok is False and _enc.read_bytes() == _before and _lte.call_args.kwargs == {"detail": "nothing to save"})
+
+    # -- read_token_json: every way to fail gives None, nothing is written to disk -----------------------------------------
+    _ok, _rec, _lte = _save7d(_TOK1)
+    _rec = _Rec7()
+    with patch.object(security, "get_enc_key", return_value="wrong"), patch.object(security, "log", _rec):
+        _res = security.read_token_json()
+    check("7d read_token_json: wrong key -> None and an error line",
+          _res is None and len(_rec.msgs("error")) == 1 and _rec.msgs("error")[0].startswith("  Token decryption failed: "))
+    _rec = _Rec7()
+    with patch.object(security, "get_enc_key", return_value=None), patch.object(security, "log", _rec):
+        _res = security.read_token_json()
+    check("7d read_token_json: no encryption key -> None and a warning",
+          _res is None and _rec.msgs("warning") == [f"  Encryption key not found in WCM {_EM7} re-entry required"])
+    _keep = _enc.read_bytes()
+    _enc.write_bytes(b"not_valid_encrypted_data")
+    with patch.object(security, "get_enc_key", return_value="k"):
+        check("7d read_token_json: a corrupt file -> None", security.read_token_json() is None)
+    security._write_encrypted(b"  ", "k")
+    _rec = _Rec7()
+    with patch.object(security, "get_enc_key", return_value="k"), patch.object(security, "log", _rec):
+        _res = security.read_token_json()
+    check("7d read_token_json: an empty decrypted text -> None and an error line (an empty string would make the "
+          "library read the GARMINTOKENS variable)",
+          _res is None and _rec.msgs("error") == ["  Token decryption failed: the saved token is empty"])
+    _enc.unlink()
+    _rec = _Rec7()
+    with patch.object(security, "get_enc_key", return_value="k"), patch.object(security, "log", _rec):
+        _res = security.read_token_json()
+    check("7d read_token_json: no token file -> None and an info line",
+          _res is None and _rec.msgs("info") == ["  No saved token found"])
+    check("7d read_token_json: no way of failing creates the token folder", not cfg.GARMIN_TOKEN_DIR.exists())
+
+    # -- the file format is the same for save_token() (SSO login, from the token folder) and save_token_json() ------------------
+    cfg.GARMIN_TOKEN_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.GARMIN_TOKEN_DIR / "garmin_tokens.json").write_bytes(_TOK2.encode("utf-8"))
+    with patch.object(security, "get_enc_key", return_value="k"), patch.object(security, "log_token_event"):
+        _ok = security.save_token()
+        _back = security.read_token_json()
+    check("7d a file written by save_token() is read by read_token_json() (same layout)",
+          _ok is True and _back == _TOK2)
+
+    # -- save_token(): an interrupted swap no longer damages the stored token ------------------------------------------------
+    _before = _enc.read_bytes()
+    cfg.GARMIN_TOKEN_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.GARMIN_TOKEN_DIR / "garmin_tokens.json").write_bytes(_TOK1.encode("utf-8"))
+    _rec = _Rec7()
+    with patch.object(security, "get_enc_key", return_value="k"), patch.object(security, "log", _rec), \
+            patch.object(security, "log_token_event"), \
+            patch.object(security.atomic_io, "replace_with_retry", side_effect=OSError("disk full")):
+        _ok = security.save_token()
+    check("7d save_token: a failing swap -> False and an error line, the stored token is untouched, no .tmp, "
+          "the plaintext folder is still removed",
+          _ok is False and _rec.msgs("error") == ["  Token save failed: disk full"] and _enc.read_bytes() == _before
+          and not _tmp.exists() and not cfg.GARMIN_TOKEN_DIR.exists())
+
+    # -- save_token_json does not touch a token folder of someone else (no plaintext handling at all) ----------------------
+    cfg.GARMIN_TOKEN_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.GARMIN_TOKEN_DIR / "garmin_tokens.json").write_bytes(b"x")
+    _ok, _rec, _lte = _save7d(_TOK2)
+    check("7d save_token_json: an existing token folder is neither read nor removed",
+          _ok is True and (cfg.GARMIN_TOKEN_DIR / "garmin_tokens.json").read_bytes() == b"x")
+    shutil.rmtree(cfg.GARMIN_TOKEN_DIR, ignore_errors=True)
+shutil.rmtree(_b7d, ignore_errors=True)
 
 summary()

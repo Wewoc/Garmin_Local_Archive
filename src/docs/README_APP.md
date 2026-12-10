@@ -1,4 +1,4 @@
-# Garmin Local Archive — Desktop App v1.7.8.2
+# Garmin Local Archive — Desktop App v1.7.8.3
 
 Drei Dokumente:
   QUICKSTART.txt   → first-time setup in a few minutes
@@ -212,7 +212,7 @@ The panel refreshes automatically after every Sync and Bulk Import.
 
 **First login (no saved token)** — the app shows a confirmation dialog before starting the SSO login. This is intentional — garminconnect sends several requests to Garmin during login and may trigger rate limiting if repeated too quickly. An encryption key is generated automatically in the background (no password required). Click **Proceed** to continue or **Cancel** to abort.
 
-**Token expired (sync starts slowly)** — If the log shows repeated `401` errors or `DI token refresh failed` at the start of a sync, the saved token has expired. The app recovers automatically — do not cancel. The re-login sequence takes 3–4 minutes. Wait for `✓ Login successful` before assuming something is wrong.
+**Token expired (sync starts slowly)** — If the log shows repeated `401` errors or `DI token refresh failed` at the start of a sync, the saved token has expired. The app recovers automatically — do not cancel. The re-login sequence takes 3–4 minutes. Wait for `✓ Login successful` before assuming something is wrong. (Until v1.7.8.2 a token that the Garmin library renewed on its own during a run was not saved, so the saved one could be rejected after a few days. Since v1.7.8.3 the renewed token is saved — `✓ Refreshed token encrypted and saved` in the log; if saving ever fails, the log says `Refreshed token not saved`.)
 
 > **Standalone:** If login fails due to captcha or browser verification, download the Standard version, install Python, and run `garmin_collector.py` once in a terminal to complete verification. After that the Standalone version will work normally using the saved session.
 

@@ -6,7 +6,7 @@
 
 ---
 
-**Currently stable — v1.7.8.2**
+**Currently stable — v1.7.8.3**
 
 ---
 

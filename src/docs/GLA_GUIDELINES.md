@@ -584,8 +584,8 @@ and resumed in a `finally` block afterward.
 `garmin_security.py` stores the token encrypted. Principles:
 - Symmetric encryption (AES-GCM)
 - The encryption key lives in Windows Credential Manager (WCM), never on disk
-- The plaintext token is deleted from the temp directory immediately after login
-- Library-side write-back attempts are actively blocked
+- A login with a saved token hands the token to the library as a string from memory: no plaintext token file or folder is created (v1.7.8.3); only the SSO login (first setup) lets the library write `garmin_tokens.json` into a temporary folder, which is removed right after the token is encrypted (and at the start of every later login)
+- A token pair the library renews by itself is saved again, encrypted and atomically (v1.7.8.3, issue #25); a failed save never stops a sync and is reported in the log and in `garmin_token_log.json`. Known limit: after an SSO login a renewal in the same session lets the library re-create the plaintext file until the next login removes it
 
 Algorithms, iteration counts, and implementation detail:
 → [REFERENCE_GARMIN.md](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/REFERENCE_GARMIN.md) · [SECURITY.md](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/SECURITY.md)

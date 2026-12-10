@@ -391,8 +391,8 @@ def get_source_api_log(date_from: str | None = None,
 
 def get_token_log() -> dict:
     """
-    Token event log — created/invalidated/blocked/valid events only,
-    never token content. Path is built locally (no central constant for
+    Token event log — created/invalidated/blocked/valid/mfa/refreshed events
+    only, never token content. Path is built locally (no central constant for
     this file in garmin_config.py, consistent with garmin_security.py's
     existing pattern).
     """

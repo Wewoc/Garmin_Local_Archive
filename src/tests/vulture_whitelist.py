@@ -58,7 +58,6 @@ VULTURE_WHITELIST: dict[tuple[str, str], str] = {
 
     # ── Third-party object attributes, write-only from our side ─────────
     ("clients\\mcp_sql.py", "row_factory"): "sqlite3.Connection API, read internally by the C module",
-    ("garmin\\garmin_api.py", "_tokenstore_path"): "attribute on garminconnect.Garmin instance, not our object",
 
     # ── Called only from compiler/, which is excluded from this scan ────
     ("layouts\\dash_layout_html.py", "get_plotly_sha256"): "called only from compiler/build_all.py (excluded, build-only)",

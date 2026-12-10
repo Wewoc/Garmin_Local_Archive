@@ -12,6 +12,7 @@ Part of the per-module split of the former test_local.py (v1.7.4.0.2);
 shared setup and helpers live in gla_testenv.py.
 """
 
+import json
 import sys
 import threading
 from unittest.mock import MagicMock, patch
@@ -35,42 +36,95 @@ class _FakeTooMany(Exception):
     pass
 
 
-def _make_garmin(login_error=None, summary_error=None):
+# The token the fake library starts with (what read_token_json() hands to login()) and what its
+# serializer (client.client.dumps()) returns until the fake "renews" the pair (v1.7.8.3, issue #25).
+_SAVED = json.dumps({"di_token": "a1", "di_refresh_token": "r1", "di_client_id": "cid"})
+
+
+def _make_garmin(login_error=None, summary_error=None, rotate_on_login=False, rotate_on_probe=False,
+                 inner=True):
     created = []
+
+    class _Inner:
+        def __init__(self):
+            self.di_token, self.di_refresh_token, self.di_client_id = "a1", "r1", "cid"
+
+        def dumps(self):
+            return json.dumps({"di_token": self.di_token, "di_refresh_token": self.di_refresh_token,
+                               "di_client_id": self.di_client_id})
+
+        def renew(self, n):
+            """What the library does when it renews the pair: new access and refresh token."""
+            self.di_token, self.di_refresh_token = f"a{n}", f"r{n}"
+
+        def renew_part(self, access=None, refresh=None):
+            """Only one of the two tokens changes."""
+            self.di_token = access or self.di_token
+            self.di_refresh_token = refresh or self.di_refresh_token
 
     class _Garmin:
         def __init__(self, *a, **kw):
             self.args, self.kwargs = a, kw
-            self._tokenstore_path = "set"
+            self.login_arg = None
+            if inner:
+                self.client = _Inner()
             created.append(self)
 
         def login(self, token_dir=None):
+            self.login_arg = token_dir
+            if rotate_on_login:
+                self.client.renew(2)
             if login_error is not None:
                 raise login_error
 
         def get_user_summary(self, d):
+            if rotate_on_probe:
+                self.client.renew(3)
             if summary_error is not None:
                 raise summary_error
+
+        def get_x(self, d):
+            return {"v": d}
+
+        def get_renewing_then_429(self):
+            self.client.renew(8)
+            raise RuntimeError("HTTP 429 Too Many Requests")
+
+        def get_renewing_then_interrupt(self):
+            self.client.renew(6)
+            raise KeyboardInterrupt()          # not an Exception: _call_once does not catch it
 
     return _Garmin, created
 
 
 def _login(garmin_cls, *, token_file=False, enc_key="key", gen_key=True, store_key=True,
-           load_token=False, unresolved_mfa=False, save_token=True, during=None,
+           saved_token=False, unresolved_mfa=False, save_token=True, save_json=True, during=None,
            token_dir=None, **callbacks):
     """Runs api.login() against the fake garminconnect. Returns (result, error, mocks).
+    saved_token: True -> read_token_json() returns the fake's starting token (_SAVED), False -> None,
+    a string -> that text. save_json: result of save_token_json() (a list: one result per call).
     during: optional callable run while the mocks are still active (e.g. to call the
-    MFA prompt); its outcome is stored in mocks["_during"] as ("ok", value) / ("error", exc)."""
+    MFA prompt); its outcome is stored in mocks["_during"] as ("ok", value) / ("error", exc).
+    mocks["_order"]: the calls in the order they happened ("clear", "read", ("save", json), ("event", kind, reason))."""
+    order = []
+    token_text = _SAVED if saved_token is True else (None if saved_token is False else saved_token)
+    save_results = iter(save_json) if isinstance(save_json, list) else None
+
+    def _save_json(token_json, **kw):
+        order.append(("save", token_json))
+        return next(save_results) if save_results is not None else save_json
+
     mocks = {
         "get_enc_key": MagicMock(return_value=enc_key),
         "generate_enc_key": MagicMock(return_value=gen_key),
         "store_enc_key": MagicMock(return_value=store_key),
-        "load_token": MagicMock(return_value=load_token),
+        "read_token_json": MagicMock(side_effect=lambda: order.append("read") or token_text),
         "clear_token": MagicMock(),
-        "_clear_token_dir": MagicMock(),
-        "log_token_event": MagicMock(),
+        "_clear_token_dir": MagicMock(side_effect=lambda: order.append("clear")),
+        "log_token_event": MagicMock(side_effect=lambda *a, **k: order.append(("event",) + tuple(a[:2]))),
         "has_unresolved_mfa_block": MagicMock(return_value=unresolved_mfa),
         "save_token": MagicMock(return_value=save_token),
+        "save_token_json": MagicMock(side_effect=_save_json),
     }
     fake = _types7.ModuleType("garminconnect")
     fake.Garmin = garmin_cls
@@ -82,7 +136,8 @@ def _login(garmin_cls, *, token_file=False, enc_key="key", gen_key=True, store_k
         _tf.write_text("x", encoding="utf-8")
     result, error = None, None
     mocks["_during"] = None
-    patched = {k: v for k, v in mocks.items() if k != "_during"}
+    mocks["_order"] = order
+    patched = {k: v for k, v in mocks.items() if not k.startswith("_") or k == "_clear_token_dir"}
     with patch.dict(sys.modules, {"garminconnect": fake}), \
          patch.multiple(_gs7, **patched), \
          _cfg_values(GARMIN_TOKEN_FILE=_tf, GARMIN_TOKEN_DIR=token_dir or (_tf.parent / "tokendir"),
@@ -111,12 +166,15 @@ check("login: garminconnect not installed -> GarminLoginError says so",
 
 # -- saved token ----------------------------------------------------------------------------------
 _G, _created = _make_garmin()
-_res, _err, _m = _login(_G, load_token=True)
+_res, _err, _m = _login(_G, saved_token=True)
 check("login: a valid saved token logs in without SSO",
       _res is not None and _err is None and len(_created) == 1 and _created[0].args == ())
-check("login: after a token login the plain token folder is removed again and the event is logged",
-      _m["_clear_token_dir"].called and _m["log_token_event"].call_args.args == ("valid", "token_reused"))
-check("login: the client does not keep a token store path", _res._tokenstore_path is None)
+check("login: a token login ends with the 'valid' event; the token folder is removed once, at the start, and not again afterwards",
+      _m["_order"].count("clear") == 1 and _m["log_token_event"].call_args.args == ("valid", "token_reused"))
+check("login: the saved token goes to the library as the JSON string itself — no token folder path",
+      _created[0].login_arg == _SAVED)
+check("login: the token folder of older versions is removed once, before the token is read",
+      _m["_order"][:2] == ["clear", "read"])
 
 _G, _created = _make_garmin()
 _res, _err, _m = _login(_G, token_file=True, enc_key=None, on_sso_required=lambda: False)
@@ -125,26 +183,27 @@ check("login: token file but no encryption key -> a new key is generated and the
       and ("invalidated", "enc_key_missing_wcm") in [c.args[:2] for c in _m["log_token_event"].call_args_list])
 
 _G, _created = _make_garmin(summary_error=_FakeTooMany("slow down"))
-_res, _err, _m = _login(_G, load_token=True)
-check("login: rate limit while probing the token -> error, no fallback to SSO, token folder cleaned",
+_res, _err, _m = _login(_G, saved_token=True)
+check("login: rate limit while probing the token -> error, no fallback to SSO, the token is kept (not cleared); "
+      "the token folder is removed once, at the start only",
       _err is not None and "Token probe failed" in str(_err) and len(_created) == 1
-      and _m["_clear_token_dir"].called and not _m["clear_token"].called)
+      and _m["_order"].count("clear") == 1 and not _m["clear_token"].called)
 check("login: rate limit is logged as 'blocked'",
       _m["log_token_event"].call_args.args[:2] == ("blocked", "rate_limited"))
 
 _G, _created = _make_garmin(summary_error=RuntimeError("HTTP 403 forbidden"))
-_res, _err, _m = _login(_G, load_token=True)
+_res, _err, _m = _login(_G, saved_token=True)
 check("login: a 403 while probing the token is treated like a rate limit (no SSO)",
       _err is not None and len(_created) == 1)
 
 _G, _created = _make_garmin(summary_error=RuntimeError("token rejected"))
-_res, _err, _m = _login(_G, load_token=True, on_token_expired=lambda: False)
+_res, _err, _m = _login(_G, saved_token=True, on_token_expired=lambda: False)
 check("login: a rejected token is cleared; the user declines a new login -> None",
       _res is None and _err is None and _m["clear_token"].called
       and ("invalidated", "rejected_by_garmin") in [c.args[:2] for c in _m["log_token_event"].call_args_list])
 
 _G, _created = _make_garmin(summary_error=RuntimeError("token rejected"))
-_res, _err, _m = _login(_G, load_token=True, on_token_expired=lambda: True)
+_res, _err, _m = _login(_G, saved_token=True, on_token_expired=lambda: True)
 check("login: a rejected token, the user accepts -> new SSO login succeeds and the token is saved",
       _res is not None and len(_created) == 2 and _m["save_token"].called
       and _created[1].args == ("user@example.com", "pw"))
@@ -516,7 +575,7 @@ _E150 = "429 " + "e" * 146
 _G, _created = _make_garmin(summary_error=_chained8(_E150, "c" * 150))
 _rec = _Rec8()
 with patch.object(_api7, "log", _rec):
-    _res, _err, _m = _login(_G, load_token=True)
+    _res, _err, _m = _login(_G, saved_token=True)
 check("login: the rate-limit log line shows exactly the first 60 characters of the error",
       any(("(" + _E150[:60] + ")") in x for x in _rec.msgs("warning")))
 check("login: the 'blocked' event carries the first 100 characters of the error and of its cause",
@@ -528,7 +587,7 @@ check("login: the error raised afterwards keeps the complete text",
 
 _E2 = "token rejected " + "r" * 150
 _G, _created = _make_garmin(summary_error=_chained8(_E2, "k" * 150))
-_res, _err, _m = _login(_G, load_token=True, on_token_expired=lambda: False)
+_res, _err, _m = _login(_G, saved_token=True, on_token_expired=lambda: False)
 check("login: the 'invalidated' event carries the first 100 characters of the error and of its cause",
       _event8(_m, "invalidated", "rejected_by_garmin") == {
           "exception_type": "RuntimeError", "detail": _E2[:100],
@@ -642,6 +701,253 @@ check("get_devices: logs the count and one line per device (name, first use or '
           "    " + "Fenix 7".ljust(30) + "  first: " + "2022-05-01".ljust(10) + "  last: 2024-05-01",
           "    " + "Edge".ljust(30) + "  first: " + "?".ljust(10) + "  last: unknown"]
       and _rec.msgs("warning") == [])
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  4m. garmin_api — a token pair the library renews is saved (v1.7.8.3, issue #25).
+#      garminconnect renews the DI pair (access + refresh token) at login, before a request and on
+#      a 401, and Garmin makes the old refresh token invalid: the new pair has to reach the file.
+# ══════════════════════════════════════════════════════════════════════════════
+section("4m. garmin_api — a token pair the library renews is saved")
+
+
+def _pair_of(token_json):
+    _d = json.loads(token_json)
+    return _d["di_token"], _d["di_refresh_token"]
+
+
+def _saves(mocks):
+    return [x[1] for x in mocks["_order"] if isinstance(x, tuple) and x[0] == "save"]
+
+
+def _pos(mocks, item):
+    return mocks["_order"].index(item)
+
+
+def _call_after_renewal(created, n, method="get_x", *args):
+    """The fake library renews the pair (generation n), then api_call() makes a call."""
+    created[0].client.renew(n)
+    return _call_plain(created, method, *args)
+
+
+def _call_plain(created, method="get_x", *args):
+    """api_call() on the fake client, the pause patched away."""
+    with patch("garmin_api.time.sleep"):
+        return _api7.api_call(created[0], method, *args)
+
+
+# -- Path 1: the renewal happens inside login() or inside the probe call -------------------------------
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, saved_token=True)
+check("login: the library did not renew the token -> nothing is saved", _res is not None and _saves(_m) == [])
+
+_G, _created = _make_garmin(rotate_on_login=True)
+_res, _err, _m = _login(_G, saved_token=True)
+check("login: the library renewed the pair inside login() -> it is saved once, before the 'valid' event",
+      _res is not None and [_pair_of(s) for s in _saves(_m)] == [("a2", "r2")]
+      and _pos(_m, ("save", _saves(_m)[0])) < _pos(_m, ("event", "valid", "token_reused")))
+
+_G, _created = _make_garmin(rotate_on_probe=True)
+_res, _err, _m = _login(_G, saved_token=True)
+check("login: the pair renewed by the probe call is saved too, before the 'valid' event",
+      [_pair_of(s) for s in _saves(_m)] == [("a3", "r3")]
+      and _pos(_m, ("save", _saves(_m)[0])) < _pos(_m, ("event", "valid", "token_reused")))
+
+_G, _created = _make_garmin(rotate_on_login=True, rotate_on_probe=True)
+_res, _err, _m = _login(_G, saved_token=True)
+check("login: a renewal in login() and another in the probe call -> both pairs are saved, in that order",
+      [_pair_of(s) for s in _saves(_m)] == [("a2", "r2"), ("a3", "r3")])
+
+# -- the renewal happened, then the login failed: the pair is still saved where the token is kept ---------------
+_G, _created = _make_garmin(login_error=_FakeTooMany("429 slow down"), rotate_on_login=True)
+_res, _err, _m = _login(_G, saved_token=True)
+check("login: rate limit right after a renewal -> the renewed pair is saved (before the 'blocked' event) and the error is raised",
+      _err is not None and [_pair_of(s) for s in _saves(_m)] == [("a2", "r2")]
+      and _pos(_m, ("save", _saves(_m)[0])) < _pos(_m, ("event", "blocked", "rate_limited"))
+      and not _m["clear_token"].called)
+_G, _created = _make_garmin(summary_error=_FakeTooMany("429 slow down"), rotate_on_probe=True)
+_res, _err, _m = _login(_G, saved_token=True)
+check("login: rate limit on the probe call after a renewal -> the renewed pair is saved as well",
+      _err is not None and [_pair_of(s) for s in _saves(_m)] == [("a3", "r3")])
+_G, _created = _make_garmin(login_error=RuntimeError("token rejected"), rotate_on_login=True)
+_res, _err, _m = _login(_G, saved_token=True, on_token_expired=lambda: False)
+check("login: a rejected token is cleared, nothing is saved for it",
+      _res is None and _saves(_m) == [] and _m["clear_token"].called)
+
+# -- a failing save never stops the login ---------------------------------------------------------------------------------
+_G, _created = _make_garmin(rotate_on_login=True)
+_res, _err, _m = _login(_G, saved_token=True, save_json=False)
+check("login: the renewed pair cannot be saved -> the login still succeeds and returns the client",
+      _res is _created[0] and _err is None
+      and _m["log_token_event"].call_args.args == ("valid", "token_reused"))
+_reports = [c.kwargs.get("report_failure") for c in _m["save_token_json"].call_args_list]
+check("login: a login-only caller checks a failing pair twice and the first failure is already the reported one "
+      "(a process that ends after the login must not lose the pair silently)",
+      _reports == [True, False])
+
+# -- api_call() saves a renewal that happens during the sync -------------------------------------------------------------
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, saved_token=True, during=lambda: (
+    _call_after_renewal(_created, 9, "get_x", "2024-05-01"), _call_after_renewal(_created, 9, "get_x", "2024-05-02")))
+check("api_call: a pair renewed during the sync is saved once; the next call with the same pair saves nothing",
+      _m["_during"][0] == "ok" and _m["_during"][1][0] == ({"v": "2024-05-01"}, True)
+      and [_pair_of(s) for s in _saves(_m)] == [("a9", "r9")])
+
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, saved_token=True, during=lambda: _call_after_renewal(_created, 9, "get_renewing_then_429"))
+check("api_call: a 429 after the library renewed the pair -> (None, False), and the new pair is saved anyway",
+      _m["_during"] == ("ok", (None, False)) and [_pair_of(s) for s in _saves(_m)] == [("a8", "r8")])
+
+_G, _created = _make_garmin()
+_ev_s = threading.Event()
+_ev_s.set()
+_api7.set_stop_event(_ev_s)
+
+
+def _stopped_call():
+    _created[0].client.renew(7)
+    return _api7.api_call(_created[0], "get_x", "2024-05-01")
+
+
+_res, _err, _m = _login(_G, saved_token=True, during=_stopped_call)
+_api7.set_stop_event(None)
+check("api_call: even a call that is not made because of a stop request saves a pair that is waiting",
+      _m["_during"] == ("ok", (None, False)) and [_pair_of(s) for s in _saves(_m)] == [("a7", "r7")])
+
+# an exit that is not an Exception (the thread is interrupted) passes through api_call() and still saves the pair:
+# this is what the try/finally in api_call() is for (a "save after a normal return" would lose the renewed pair)
+_G, _created = _make_garmin()
+
+
+def _interrupted_call():
+    try:
+        _call_plain(_created, "get_renewing_then_interrupt")
+    except KeyboardInterrupt:
+        return "interrupted"
+    return "returned"
+
+
+_res, _err, _m = _login(_G, saved_token=True, during=_interrupted_call)
+check("api_call: an interruption (not an Exception) leaves api_call() with the exception and the renewed pair is "
+      "saved on the way out",
+      _m["_during"] == ("ok", "interrupted") and [_pair_of(s) for s in _saves(_m)] == [("a6", "r6")])
+
+# -- a failing save is tried up to three times per pair, reported at the first failed try ------------------------------------
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, saved_token=True, save_json=False, during=lambda: [
+    _call_after_renewal(_created, 9) for _ in range(5)])
+_reports = [c.kwargs.get("report_failure") for c in _m["save_token_json"].call_args_list]
+check("api_call: a save that keeps failing is tried 3 times (reported only on the first), then given up for this pair",
+      _reports == [True, False, False])
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, saved_token=True, save_json=[False, True, True], during=lambda: [
+    _call_after_renewal(_created, 9), _call_after_renewal(_created, 9), _call_after_renewal(_created, 9),
+    _call_after_renewal(_created, 10)])
+_reports = [c.kwargs.get("report_failure") for c in _m["save_token_json"].call_args_list]
+check("api_call: a retry that works ends the retries; a later new pair starts again with a fresh count",
+      [_pair_of(s) for s in _saves(_m)] == [("a9", "r9"), ("a9", "r9"), ("a10", "r10")] and _reports == [True, False, True])
+
+# -- clients that login() did not set up are left alone -----------------------------------------------------------------------
+_rec = _Rec8()
+with patch.object(_gs7, "save_token_json") as _sj, patch.object(_api7, "log", _rec), patch("garmin_api.time.sleep"):
+    _mm = MagicMock()
+    _api7.api_call(_mm, "get_x", "d")
+    _api7.api_call(_Client(get_x=lambda d: d), "get_x", "d")
+check("api_call: a MagicMock client or a plain object without token state -> no check (the serializer is not even "
+      "called), no save, no log line",
+      not _sj.called and not _mm.client.dumps.called and _rec.msgs("warning") == [] and _rec.msgs("critical") == [])
+
+# -- one changed token is enough to save (the pair is compared field by field) ------------------------------------------------
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, saved_token=True, during=lambda: (
+    _created[0].client.renew_part(access="a20"), _call_plain(_created, "get_x", "d")))
+check("api_call: only the access token changed -> the pair is saved", [_pair_of(s) for s in _saves(_m)] == [("a20", "r1")])
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, saved_token=True, during=lambda: (
+    _created[0].client.renew_part(refresh="r21"), _call_plain(_created, "get_x", "d")))
+check("api_call: only the refresh token changed -> the pair is saved", [_pair_of(s) for s in _saves(_m)] == [("a1", "r21")])
+
+# -- a client without the library's serializer: one loud warning, never an error ---------------------------------------
+_G, _created = _make_garmin(inner=False)
+_rec = _Rec8()
+with patch.object(_api7, "log", _rec):
+    _res, _err, _m = _login(_G, saved_token=True, during=lambda: [
+        _api7.api_call(_created[0], "get_x", "d") for _ in range(3)])
+check("api_call: a client without client.dumps() -> the calls go on, ONE warning for the whole client, nothing saved",
+      _res is not None and _err is None and _m["_during"][0] == "ok"
+      and len([x for x in _rec.msgs("warning") if x.startswith("  Token check failed")]) == 1
+      and _saves(_m) == [])
+
+# -- a token text that is not JSON: the login goes on, the missing watch is announced -----------------------------------------
+_G, _created = _make_garmin()
+_rec = _Rec8()
+with patch.object(_api7, "log", _rec):
+    _res, _err, _m = _login(_G, saved_token="{broken", during=lambda: _call_after_renewal(_created, 9))
+check("login: a saved token that cannot be read as JSON -> the library gets it as it is, a warning says that a renewal "
+      "will not be saved, and nothing is saved",
+      _created[0].login_arg == "{broken"
+      and any("Token pair of the client unknown" in x for x in _rec.msgs("warning")) and _saves(_m) == [])
+
+# -- an empty token text is no token ----------------------------------------------------------------------------------------
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, saved_token="", on_sso_required=lambda: False)
+check("login: read_token_json() returning an empty text is treated like no token (it would make the library read "
+      "GARMINTOKENS)", _res is None and _created == [])
+
+# -- no token text in any log line of garmin_api (the fake tokens look like 'a1', 'r2', ...) ---------------------------------------
+import re as _re7
+
+_rec = _Rec8()
+with patch.object(_api7, "log", _rec):
+    _G, _created = _make_garmin(inner=False)
+    _login(_G, saved_token=True, during=lambda: _call_plain(_created))
+    _G, _created = _make_garmin()
+    _login(_G, saved_token="{broken")
+    _G, _created = _make_garmin(login_error=_FakeTooMany("429 slow down"), rotate_on_login=True)
+    _login(_G, saved_token=True, save_json=False)
+    _G, _created = _make_garmin()
+    _login(_G, saved_token=True, save_json=False, during=lambda: [_call_after_renewal(_created, 9) for _ in range(4)])
+_text7 = " ".join(_rec.msgs())
+check("garmin_api: the warnings of the token handling (no serializer, unreadable token, failed saves, rate limit) name no "
+      "token value and no token key",
+      len(_rec.msgs("warning")) >= 3 and not _re7.search(r"\b[ar][0-9]{1,2}\b", _text7)
+      and "di_token" not in _text7 and "di_refresh_token" not in _text7)
+
+# -- Path 3 (SSO): the pair of the new login is watched once it is saved ---------------------------------------------------------
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, during=lambda: _call_after_renewal(_created, 9))
+check("login (SSO): after save_token() worked, a pair renewed later in the session is saved too",
+      _m["save_token"].called and [_pair_of(s) for s in _saves(_m)] == [("a9", "r9")])
+_G, _created = _make_garmin()
+_res, _err, _m = _login(_G, save_token=False, during=lambda: _call_after_renewal(_created, 9))
+check("login (SSO): when save_token() failed nothing is watched (the warning says the next run needs a login)",
+      _res is not None and _saves(_m) == [])
+
+# -- canary: the installed garminconnect still offers what this handling relies on ----------------------------------------------
+# The library is not pinned (requirements.txt), so a new release can change it silently; this check runs against the REAL
+# package and fails — it never skips — when the package is missing or has changed.
+import inspect as _inspect7
+try:
+    import garminconnect as _real_gc
+    _real_inner = _real_gc.Garmin().client
+    _canary = {
+        "Garmin.login() takes a tokenstore argument (path or JSON string)":
+            "tokenstore" in _inspect7.signature(_real_gc.Garmin.login).parameters,
+        "the inner client has dumps() and loads()":
+            callable(getattr(_real_inner, "dumps", None)) and callable(getattr(_real_inner, "loads", None)),
+    }
+    _real_inner.loads(_SAVED)
+    _canary["dumps() returns the pair that loads() was given"] = (
+        _pair_of(_real_inner.dumps()) == ("a1", "r1")
+        and json.loads(_real_inner.dumps()).get("di_client_id") == "cid")
+    _canary["a client loaded from a JSON string has no token store path (the library writes nothing on a renewal)"] = (
+        getattr(_real_inner, "_tokenstore_path", "missing") is None)
+    _canary_err = None
+except Exception as _e:        # noqa: BLE001 - reported by the check below
+    _canary, _canary_err = {}, f"{type(_e).__name__}: {_e}"
+check("canary: the real garminconnect can be imported and its client created" + (f" ({_canary_err})" if _canary_err else ""),
+      _canary_err is None)
+for _what, _ok in _canary.items():
+    check(f"canary: {_what}", _ok is True)
 
 # -- the module directory is put in front of sys.path on import (last test: it reloads the module) ------
 _sp_saved = list(sys.path)

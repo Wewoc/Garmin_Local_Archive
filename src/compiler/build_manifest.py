@@ -326,7 +326,7 @@ SCRIPT_SIGNATURES_BASE = {
     "garmin/garmin_quality.py":    ["from quality._maint import", "QUALITY_LOCK", "record_bulk_intraday", "unmarked_bulk_days", "catch_up_bulk_intraday",
                                    "record_bulk_aggregates", "catch_up_bulk_aggregates"],
     "garmin/garmin_config.py":     ["GARMIN_EMAIL"],
-    "garmin/garmin_security.py":   ["def load_token", "def save_token"],
+    "garmin/garmin_security.py":   ["def read_token_json", "def save_token_json", "def save_token"],
     "garmin/garmin_normalizer.py": ["def normalize", "def summarize", "def own_day_prediction"],
     "garmin/garmin_validator.py":  ["def validate", "def reload_schema", "def current_version"],
     "garmin/garmin_writer.py":     ["def write_day", "def read_raw", "def read_summary", "def rebuild_summary", "def resolve_preview", "def restore_day_files"],

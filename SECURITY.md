@@ -25,6 +25,8 @@ The Garmin OAuth token grants access to your Garmin Connect account and is treat
 - Encryption key stored in **Windows Credential Manager** — never on disk in plaintext
 - A fresh random salt on every save — same key produces different ciphertext each time
 - Tampered token files are detected on load (authenticated encryption)
+- The token is written atomically (a temporary file, then a swap): an interrupted save leaves the stored token untouched
+- A login with a saved token hands the token to the Garmin library from memory — no plaintext token file or folder is created (v1.7.8.3). Only the first SSO login lets the library write a temporary plaintext file, which is removed as soon as the token is encrypted. The token that the library renews on its own is saved encrypted again (v1.7.8.3); after an SSO login a renewal in the same session can leave the library's plaintext file until the next login removes it
 
 | Threat | Protected? |
 |---|---|
@@ -35,8 +37,8 @@ The Garmin OAuth token grants access to your Garmin Connect account and is treat
 
 ### Token Event Log (v1.6.5.2, extended v1.6.5.7.1)
 
-`garmin_token_log.json` records when and why a token was created, reused, or
-invalidated (timestamp, event/trigger type, app version, which of the app's
+`garmin_token_log.json` records when and why a token was created, reused,
+renewed and saved (`refreshed`, v1.7.8.3) or invalidated (timestamp, event/trigger type, app version, which of the app's
 entry points triggered it, exception type name, a truncated error string) —
 introduced to measure actual token lifetime instead of guessing it. Routine
 reuse (`valid`/`token_reused`, v1.6.5.7.1) carries no exception type or

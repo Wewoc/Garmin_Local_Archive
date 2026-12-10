@@ -681,7 +681,7 @@ def get_archive_metadata(kind: str, date_from: str | None = None,
     - "quality_log": per-day quality register.
     - "source_api_log": one record per data fetch (time, source, validator
       status, endpoints fetched).
-    - "token_log": token events (created/invalidated/blocked/valid), never
+    - "token_log": token events (created/invalidated/blocked/valid/mfa/refreshed), never
       token contents.
     - "capability_config": which optional Garmin endpoints are enabled
       (may be empty).

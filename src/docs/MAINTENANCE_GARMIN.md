@@ -50,7 +50,7 @@ only covers the scan's own separate entry.
 
 ### Atomic writes (v1.7.8.2)
 
-Every file the program writes "atomically" (temporary file, then swap) goes through `garmin/atomic_io.py`; the rules are in `REFERENCE_INVARIANTS.md` ("Atomic writes") and `REFERENCE_GARMIN.md` (`atomic_io.py`). To write a new file the same way: `import atomic_io as aio` (flat, in `garmin/`), then `aio.write_atomic(dst, payload, fsync=..., attempts=..., tmp=...)` inside the caller's own `try` (the helper raises, the caller logs and returns its usual failure value). Choose the mode by the kind of file: archive data `aio.FSYNC_SOFT` and `aio.REPLACE_ATTEMPTS`; a file that can be made again `fsync` off and one attempt; keep the old temporary name with `tmp=` when a test or a reader depends on it.
+Every file the program writes "atomically" (temporary file, then swap) goes through `garmin/atomic_io.py`; the rules are in `REFERENCE_INVARIANTS.md` ("Atomic writes") and `REFERENCE_GARMIN.md` (`atomic_io.py`). To write a new file the same way: `import atomic_io as aio` (flat, in `garmin/`), then `aio.write_atomic(dst, payload, fsync=..., attempts=..., tmp=...)` inside the caller's own `try` (the helper raises, the caller logs and returns its usual failure value). Choose the mode by the kind of file: archive data `aio.FSYNC_SOFT` and `aio.REPLACE_ATTEMPTS` (also `garmin_token.enc`, written by `garmin_security._write_encrypted()` since v1.7.8.3 — `garmin_security.py` imports `atomic_io` at module level, which is findable from `garmin/`; note that the `python -I` import probe of `tests/test_atomic_io.py` works from a fixed module list that does not contain `garmin_security`, so that import path is covered by reading, not by that probe); a file that can be made again `fsync` off and one attempt; keep the old temporary name with `tmp=` when a test or a reader depends on it.
 Two files swapped one after the other (`garmin_writer.write_day`): `aio.write_tmp` for both, then `aio.replace_with_retry` for both, and the caller's own cleanup of the temporary files in its `except` block.
 Do not copy the pattern into another module: `tests/test_static.py` section 7 fails on a new `os.replace`, `os.rename`, `os.fsync`, one-argument `.replace` / `.rename` or `except PermissionError` outside `atomic_io.py` (its exception list names the three ZIP writers, `crash_handler.py` and `diary_writer._remove`, each with an exact count and a reason). A module of `garmin/` may import at module level only what is found from `garmin/` alone (the collector subprocess); a new leaf node that imports `atomic_io` needs an entry in `_LEAF_NODE_FILE_EXCEPTIONS` there.
 When a test has to make a write fail or a file look locked, patch `os.replace` or `os.fsync` (the helper uses the `os` module, so a patch on the module name works) and `time.sleep` (the retry pauses); a patch of `Path.write_text` or `json.dump` of the old code no longer reaches the write.
@@ -79,7 +79,7 @@ of scope.
 |---|---|
 | `garmin_writer.py` | `raw/` and `summary/` (since v1.7.6.1 `summary/` is resolved from the API data and the day's aggregates) |
 | `garmin_quality.py` (facade → `quality/`) | `quality_log.json` and `device_table.json` |
-| `garmin_security.py` | `garmin_token.enc` |
+| `garmin_security.py` | `garmin_token.enc` (the content only through `_write_encrypted()`, via `atomic_io`) and `garmin_token_log.json` (`log_token_event()`) |
 | `garmin_backup.py` | `garmin_data/backup/raw/` + `backup/log/` (v1.6.0.4: split with garmin_backup_source); the raw-file part is a thin shell over `garmin_backup_common` since v1.7.6.2.1 |
 | `garmin_backup_source.py` | `garmin_data/backup/source/` (v1.6.0.4) — a thin shell over `garmin_backup_common` since v1.7.6.2.1 |
 | `garmin_backup_bulk.py` | `garmin_data/backup/bulk/` (v1.7.6.2) — reads the bulk store, never writes it; nothing raises |
@@ -289,7 +289,15 @@ Desktop GUI built with PyQt6. Target 2 is distributed as a PyInstaller `.exe` �
 
 **Password security** — stored in Windows Credential Manager via `keyring`. Never written to disk. Passed to subprocesses via `GARMIN_PASSWORD` env var only.
 
-**Token persistence** — after first SSO login, `garmin_security.save_token()` encrypts the OAuth token with AES-256-GCM. Library writes `garmin_tokens.json` to `GARMIN_TOKEN_DIR` — `save_token()` reads, encrypts, writes `.enc`, removes dir. On subsequent runs, `load_token()` decrypts and writes the file back for the library — removed immediately after login. The encryption key is stored in WCM under `GarminLocalArchive / token_enc_key`.
+**Token persistence** — after first SSO login, `garmin_security.save_token()` encrypts the OAuth token with AES-256-GCM. Library writes `garmin_tokens.json` to `GARMIN_TOKEN_DIR` — `save_token()` reads, encrypts, writes `.enc` (through `_write_encrypted()`, atomic), removes dir. On subsequent runs `garmin_api.login()` takes the decrypted token from `garmin_security.read_token_json()` — a string in memory — and hands it to the library as a JSON string: nothing is written to disk and the library keeps no token store path (v1.7.8.3; before, `load_token()` wrote the plaintext file back for the library and removed it after the login). The encryption key is stored in WCM under `GarminLocalArchive / token_enc_key`.
+
+**Token renewal (v1.7.8.3, issue #25)** — `garminconnect` renews the token pair (access + refresh token) by itself, at login and before a request when less than 15 minutes are left and after a 401; Garmin invalidates the old refresh token at that moment. Everything that makes sure the new pair reaches `garmin_token.enc` is in two places: `garmin_api.persist_token_if_changed(client)` (compares the client's pair, `client.client.dumps()`, with the one it started with; state in the attribute `_gla_token_state` on the client object, no module state) and `garmin_security.save_token_json()` (encrypts and writes, never raises). `persist_token_if_changed()` runs after `client.login()`, after the probe call, before the `blocked` event on 429/403, and in the `finally` of `api_call()` — so on every way out. Things to keep in mind when changing this:
+- **Never let a save stop the sync.** Both functions catch everything; a failed save is reported at the first failed try of a pair (warning + event `refreshed` / `token_refresh_save_failed`), retried at the next checks up to `_TOKEN_SAVE_ATTEMPTS` (3), then given up for that pair. A login-only caller (the connection tests) checks a pair twice at most, which is why the first failure is the reported one.
+- **Do not log or store a token value.** Log lines and events carry fixed texts, the exception type and text, and at most 100 characters of detail; `tests/test_api.py` section 4m and `tests/test_security.py` section 7d check that no token text appears.
+- **Pass the token to the library as a JSON string, not as a path.** With a folder path the library keeps `_tokenstore_path` and writes the plaintext back after a renewal (this was the second bug of issue #25). Path 3 (SSO) still logs in with the folder, so there a renewal re-creates `garmin_tokens.json` until the next `login()` removes the folder — a known limit.
+- **A new call site that uses the client directly** (outside `api_call()`) does not check the pair; a renewal there is saved at the next `api_call()` or `login()`. If such a call can run long on its own, call `persist_token_if_changed(client)` after it.
+- **`garminconnect` is not pinned** (`requirements.txt`) and `client.client.dumps()` is a library detail. `tests/test_api.py` section 4m has a canary that runs against the installed library (no network): it checks that `Garmin.login` still takes the `tokenstore` argument, that the inner client has `dumps()` and `loads()`, that `dumps()` returns the pair `loads()` was given, and that a client loaded from a JSON string has no token store path — and fails (not skips) when one of these no longer holds. A red canary after a library update means: read what changed in `garminconnect/api/base.py` and `client/tokens.py` before changing anything here.
+- **Reading the result of a real run:** `refreshed` / `token_refresh_saved` entries in `garmin_token_log.json`, `valid` / `token_reused` on the next day without an `invalidated` in between. A `refreshed` entry with `token_refresh_save_failed` means the pair was lost for the next run (the next login needs SSO and MFA).
 
 **Pitfall — lazy cfg in garmin_security:** `garmin_config` is imported lazily inside each function, not at module level. Reason: the GUI sets `GARMIN_OUTPUT_DIR` and calls `importlib.reload(cfg)` after the module is first imported — a module-level import would freeze the wrong path. Any future function added to `garmin_security.py` that needs `cfg` must follow this pattern: `import garmin_config as cfg` as the first line of the function body, never at module level.
 
@@ -309,7 +317,7 @@ No subprocesses — runs collector in a thread via `_run_module()`. Uses `import
 
 ## `test_local.py`
 
-> **Since v1.7.4.0.2 the sections below live in one file per module** (see `MAINTENANCE_GLOBAL.md`, "Test suite"); the numbers and letters (1–16, A–L, 4b–4l) are the historical section labels, still used in test comments and the changelog. Mapping: 1, 2, 8 → `test_basics.py`; 3 → `test_normalizer.py`; 4, 4b–4e, A → `test_quality.py`; 4f, B, F → `test_backup.py`; D → `test_source_writer.py`; 4g, C, C2, C3 → `test_container_mirror.py`; 4h, C4 → `test_import_mirror.py`; 4i, 4j, 6, 15, E, E2–E5, 16 → `test_collector.py`; 4k and Fix 3 → `test_garmin_import.py`; 4l, J → `test_api.py`; K → `test_api_capability.py`; H → `test_live_fetch.py`; 5, 5b, 10 → `test_writer.py`; 7 → `test_security.py`; R → `test_redact.py`; 9, 9b, 14 → `test_validator.py`; G → `test_silo_check.py`; I, I2 → `test_silo_repair.py`; L → `test_force_refetch.py`; 11, 12, 13 → `test_local.py` (cross-module).
+> **Since v1.7.4.0.2 the sections below live in one file per module** (see `MAINTENANCE_GLOBAL.md`, "Test suite"); the numbers and letters (1–16, A–L, 4b–4m) are the historical section labels, still used in test comments and the changelog. Mapping: 1, 2, 8 → `test_basics.py`; 3 → `test_normalizer.py`; 4, 4b–4e, A → `test_quality.py`; 4f, B, F → `test_backup.py`; D → `test_source_writer.py`; 4g, C, C2, C3 → `test_container_mirror.py`; 4h, C4 → `test_import_mirror.py`; 4i, 4j, 6, 15, E, E2–E5, 16 → `test_collector.py`; 4k and Fix 3 → `test_garmin_import.py`; 4l, 4l2, 4m, J → `test_api.py`; K → `test_api_capability.py`; H → `test_live_fetch.py`; 5, 5b, 10 → `test_writer.py`; 7, 7b–7d → `test_security.py`; R → `test_redact.py`; 9, 9b, 14 → `test_validator.py`; G → `test_silo_check.py`; I, I2 → `test_silo_repair.py`; L → `test_force_refetch.py`; 11, 12, 13 → `test_local.py` (cross-module).
 
 `compare_source` truth table (8 checks — +2 für unreadable→skip_warn, v1.6.0.4.9)
 `unlock_meta` / `fulfill_order` / `detect_source` error-path tests (18 checks — v1.6.0.4.9.3)
@@ -330,7 +338,8 @@ python tests/test_local.py
 7. `garmin_validator` — schema load, all issue types, status escalation
 8. `garmin_writer` — `read_raw()` edge cases, `_should_write()`, `_is_stopped()`
 9. `garmin_validator` — schema load, all issue types, status escalation, Fail-Closed when schema absent (v1.5.6.3)
-10. `garmin_security` — AES key derivation, save/load round-trip, wrong key, clear
+10. `garmin_security` — AES key derivation, `save_token()` / `read_token_json()` round-trip, wrong key, clear (sections 7, 7b); the token event log, the MFA block (7c); `save_token_json()` and `read_token_json()` (7d, v1.7.8.3): the stored file layout, the atomic swap through `write_atomic` (soft `fsync`, five attempts; a failing swap leaves the stored token untouched and no `.tmp`), no token text in any event or log line, a failed save reported with `report_failure=True` and only as a debug line with `False`; section 7 also checks that `load_token()` no longer exists
+10b. `garmin_api` token renewal (`test_api.py` section 4m, v1.7.8.3) — a pair renewed inside `login()`, inside the probe call or during the sync (`api_call()`, also after a 429, a stop request and an interruption that is no `Exception`) is saved once and in order; an unchanged pair saves nothing; one changed token of the two counts as a new pair; a failing save never stops the login or the sync and is reported at the first try (`[True, False, False]` per pair, a login-only caller `[True, False]`); clients without state (a `MagicMock`, a plain object) are left alone; the log hygiene check; and the canary against the real installed `garminconnect`
 11. `garmin_utils` — `parse_device_date()`, `parse_sync_dates()`, `extract_date_from_filename()`
 11. `INVARIANTS` — `fetch_raw` return type, `_process_day` tuple length, write-only ownership
 12. `ROBUSTNESS` — empty raw, corrupt JSON, stop event, non-dict input
@@ -907,28 +916,24 @@ T. **Export Scan (v1.7.7, removable).** The window that shows what the user's ex
 ### What is NOT tested
 
 - GUI (tkinter) — verified manually before release
-- `garmin_api` — requires live Garmin Connect credentials for the login
-  cascade itself (`login()`, `api_call()`, `fetch_raw()`, `get_devices()`).
-  Exception: `_is_mfa_no_callback_error()` and `_cause_fields()` (v1.6.5.9)
-  are pure helpers, no credentials needed — dedicated coverage in Section J
-  (`test_local.py`)
+- `garmin_api` against the real Garmin Connect — no test talks to Garmin. The
+  login paths, `api_call()`, `fetch_raw()` and `get_devices()` run against a fake
+  `garminconnect` (`test_api.py` sections 4l, 4l2, 4m, no network, no Credential
+  Manager); the pure helpers `_is_mfa_no_callback_error()` and `_cause_fields()`
+  (v1.6.5.9) have their own coverage in section J. What stays open (v1.7.8.3):
+  the login with a token JSON string and a real renewal of the token pair at
+  Garmin — only the canary of section 4m (the installed library, no network) and
+  a real run show it (`refreshed` events in `garmin_token_log.json` over the days)
 - `garmin_import` — requires actual Garmin GDPR export ZIP
 - Export scripts in `export/`
 - Full end-to-end with real API data
-- `garmin_security.log_token_event()` (v1.6.5.2) — no dedicated test coverage yet;
-  existing Section 7 checks (`save_token`/`load_token`/`clear_token`) confirmed
-  passing alongside it (1399/1399), but the function itself — event/trigger
-  values, `garmin_token_log.json` append behaviour, best-effort exception
-  handling — is unverified by the test suite. Same gap now also covers the
-  `valid`/`token_reused` event pair, `_format_event()`'s mixed
-  compact/`indent=2` serialization, and the new `caller` field (all added in
-  v1.6.5.7.1) — existing Section 7 checks confirmed passing alongside it
-  (536/536), but none of these three additions have dedicated coverage.
-  Same gap now also covers the `mfa`/`challenge_presented` event and the
-  `cause_type`/`cause_detail`/`solved` extra fields (v1.6.5.9) — logged but
-  not asserted. `has_unresolved_mfa_block()` (v1.6.5.9), the read-side
-  counterpart, DOES have dedicated coverage (Section 7, 4 checks) — the
-  write side (`log_token_event()` itself) remains the open gap
+- `garmin_security.log_token_event()` — covered by `test_security.py` section 7c
+  (the entries, the compact `valid` line against the `indent=2` others, the
+  `caller` field, the extra fields; the read side `has_unresolved_mfa_block()`
+  too) and, for the `refreshed` events of v1.7.8.3, section 7d. (An earlier
+  version of this list named it as an open gap; that was true when it was
+  written, v1.6.5.2 to v1.6.5.9.) What no test can show is the real Windows
+  Credential Manager: the tests patch the key query
 
 ### When to run
 

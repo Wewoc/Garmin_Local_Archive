@@ -37,8 +37,8 @@ Note: `garmin_extended_anaysis.py` (an Easter Egg module, separately licensed un
 | `garmin_api_capability.py` | Sole owner of the API capability scan config — discovers which optional Garmin endpoints (beyond the standard fields) return real data for your account, and lets you selectively enable them. (v1.6.8) |
 | `garmin_config.py` | All configuration — ENV variables, paths, constants |
 | `garmin_utils.py` | Shared utilities — date parsing, no project-module dependencies |
-| `garmin_api.py` | Login and all Garmin Connect API calls |
-| `garmin_security.py` | Token encryption/decryption — AES-256-GCM, key stored in Windows Credential Manager |
+| `garmin_api.py` | Login and all Garmin Connect API calls; since v1.7.8.3 it also saves a token pair the library renewed (`persist_token_if_changed()` after the login, the probe call and every `api_call()`), through `garmin_security` |
+| `garmin_security.py` | Token encryption/decryption — AES-256-GCM, key stored in Windows Credential Manager; since v1.7.8.3 `read_token_json()` (token as a string in memory, no plaintext folder), `save_token_json()` (a renewed pair) and the one atomic writer `_write_encrypted()`; `load_token()` is gone |
 | `garmin_validator.py` | Structural validation against `garmin_dataformat.json` — detects API changes before they reach the normalizer |
 | `garmin_normalizer.py` | Unified data schema across sources + summary extraction |
 | `garmin_quality.py` | Quality assessment — sole owner of `quality_log.json`. Checksum-protected, auto-restore on mismatch |
@@ -64,7 +64,7 @@ Note: `garmin_extended_anaysis.py` (an Easter Egg module, separately licensed un
 | `garmin_silo_check.py` | Read-only silo drift detection — scans raw/, summary/, source/, and quality_log.json for inconsistencies. Surfaces gaps that the live pipeline does not catch: orphan files, missing summaries, unlogged raw days, source files without raw. Repair delegated to `garmin_silo_repair.py`. Since v1.7.6.2: finding #8 (a bulk file the quality log marks is lost) and #9 (an original an intraday day file names is missing); a day with a lost aggregates file is not an orphan. |
 | `garmin_silo_repair.py` | Headless-callable core for the four repair paths that `garmin_silo_check.py` detects. Extracted from `panel_archive.py`'s `_on_silo_repair()` closure so repair is callable without a live GUI instance. Not a Leaf-Node — delegates to the existing Sole-Write-Authority modules; performs no direct file writes itself. Since v1.7.6.2: five paths — #8 and #9 restore bulk files from `backup/bulk`; #9 restores the FIT and, since v1.7.6.2.1, the JSON originals. |
 | `garmin_catchup_predictions.py` | Removable catch-up (v1.7.6.11.2) of the race predictions: asks Garmin for days that hold none in range calls of at most 365 days (newest first, the start of Garmin's history found from the answers), stores an entry only for exactly its own date, never overwrites a prediction a day holds, marks days answered empty (`field_backfill_attempts`, give-up count 2). Writes only through `garmin_writer.write_day()`, `garmin_source_writer.patch_source_field()` and `garmin_quality` (`touch_last_checked()`, `record_field_labels()`, `record_field_given_up()`) under one `QUALITY_LOCK` hold and only after a checked safety copy. Not a Leaf-Node. Trigger: popup in `PanelArchive._check_prediction_catchup()` → `GARMIN_PREDICTION_CATCHUP=1` → `main()` steps 3j / 5f; `daily_update.py` step 4f only warns |
-| `atomic_io.py` | Leaf-Node (v1.7.8.2), standard library only, in `garmin/`. The one shared helper for atomic writes (`write_atomic`, `write_atomic_stream`, `write_tmp`, `replace_with_retry`, `remove_quietly`, `sync_file`): temporary file, `fsync` by mode (off / soft / strict), swap, a locked file tried again (5 attempts). Used by thirteen writers; a guard in `tests/test_static.py` reports every other copy of the pattern. Rules in `REFERENCE_INVARIANTS.md` ("Atomic writes"), how to use it in `MAINTENANCE_GARMIN.md`. |
+| `atomic_io.py` | Leaf-Node (v1.7.8.2), standard library only, in `garmin/`. The one shared helper for atomic writes (`write_atomic`, `write_atomic_stream`, `write_tmp`, `replace_with_retry`, `remove_quietly`, `sync_file`): temporary file, `fsync` by mode (off / soft / strict), swap, a locked file tried again (5 attempts). Used by fourteen writers (`garmin_security` for `garmin_token.enc` since v1.7.8.3); a guard in `tests/test_static.py` reports every other copy of the pattern. Rules in `REFERENCE_INVARIANTS.md` ("Atomic writes"), how to use it in `MAINTENANCE_GARMIN.md`. |
 | `garmin_export_scan.py` | Leaf-Node (its one project import is `atomic_io`, v1.7.8.2), removable (v1.7.7). Export Scan, JSON side: what the user's export holds and how complete it is (`scan`, `scan_field`, `read_values`, `read_rows` (the rows of several fields by date), `read_windows`, the text and JSON report). Reads only; no file name and no value in any result or report |
 | `garmin_export_scan_fit.py` | Removable (v1.7.7). Export Scan, FIT side: the FIT files of an export by type and year (`scan_fit`), with the walk and the reader of the bulk import |
 | `garmin_export_scan_day.py` | Removable (v1.7.7). Export Scan, the heart rate of one local day (`prepare`, `read_day`) with the day plan and the sample collector of the bulk import |
@@ -358,7 +358,7 @@ Both build scripts run `validate_scripts()` before PyInstaller starts:
 | `garmin_writer.py` | `def write_day`, `def read_raw`, `def read_summary`, `def rebuild_summary`, `def resolve_preview`, `def restore_day_files` |
 | `garmin_quality.py` | `def _upsert_quality`, `record_bulk_intraday`, `unmarked_bulk_days`, `catch_up_bulk_intraday`, `record_bulk_aggregates`, `catch_up_bulk_aggregates` |
 | `garmin_config.py` | `GARMIN_EMAIL` |
-| `garmin_security.py` | `def load_token`, `def save_token` |
+| `garmin_security.py` | `def read_token_json`, `def save_token_json`, `def save_token` |
 | `garmin_normalizer.py` | `def normalize`, `def summarize` |
 | `garmin_validator.py` | `def validate`, `def reload_schema`, `def current_version` |
 | `garmin_writer.py` | `def write_day`, `def read_raw` |
@@ -509,9 +509,9 @@ Shared setup and helpers live in `tests/gla_testenv.py`; `test_local.py` stays a
 | File | Module(s) under test |
 |---|---|
 | `test_basics.py` | `garmin_config`, `garmin_sync`, `garmin_utils` |
-| `test_security.py` | `garmin_security` (crypto layer) |
+| `test_security.py` | `garmin_security` (crypto layer, keys, token folder, event log and MFA block; `save_token_json` / `read_token_json` since v1.7.8.3) |
 | `test_redact.py` | `garmin_redact` (secret redaction for log output) |
-| `test_api.py`, `test_api_capability.py`, `test_live_fetch.py` | `garmin_api`, `garmin_api_capability`, `garmin_live_fetch` |
+| `test_api.py`, `test_api_capability.py`, `test_live_fetch.py` | `garmin_api` (login paths, `api_call`, `fetch_raw`, token renewal and the canary against the installed library, section 4m, v1.7.8.3), `garmin_api_capability`, `garmin_live_fetch` |
 | `test_normalizer.py`, `test_validator.py`, `test_writer.py` | `garmin_normalizer`, `garmin_validator`, `garmin_writer` |
 | `test_quality.py` | `garmin_quality`, `quality/*` |
 | `test_backup.py` | `garmin_backup`, `garmin_backup_source` |
