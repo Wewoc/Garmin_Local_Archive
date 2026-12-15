@@ -2,7 +2,7 @@
 
 Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 
-## v1.7.8 – v1.7.8.4 — Diary
+## v1.7.8 – v1.7.8.5 — Diary
 
 - New "Diary" tab: a note per day and your own values (blood pressure, hydration, weight, medication, cycle, anything you define), typed in by hand; they sit next to the Garmin values and never replace them.
 - Your own fields with numbers, yes/no or text, an optional time, alternatives such as steps or distance, and start templates for common cases; earlier days can be changed, and the state before is kept in a history you can put back.

@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-10 17:00 UTC · Version: 1.7.8.4
+Generated: 2026-12-15 19:24 UTC · Version: 1.7.8.5
 
 ## Test Counts
 
@@ -36,7 +36,7 @@ Generated: 2026-12-10 17:00 UTC · Version: 1.7.8.4
 | test_bulk_rebuild.py | 58 | 58 | 0 |
 | test_prop_bulk_store.py | 18 | 18 | 0 |
 | test_prop_bulk_normalizer.py | 19 | 19 | 0 |
-| test_prop_rules.py | 46 | 46 | 0 |
+| test_prop_rules.py | 49 | 49 | 0 |
 | test_prop_backup.py | 7 | 7 | 0 |
 | test_fuzz_parsers.py | 17 | 17 | 0 |
 | test_api.py | 135 | 135 | 0 |
@@ -45,7 +45,7 @@ Generated: 2026-12-10 17:00 UTC · Version: 1.7.8.4
 | test_silo_repair.py | 134 | 134 | 0 |
 | test_repair_resting_hr.py | 60 | 60 | 0 |
 | test_repair_devices.py | 81 | 81 | 0 |
-| test_repair_predictions.py | 107 | 107 | 0 |
+| test_repair_predictions.py | 108 | 108 | 0 |
 | test_catchup_predictions.py | 84 | 84 | 0 |
 | test_export_scan.py | 244 | 244 | 0 |
 | test_export_scan_fit.py | 54 | 54 | 0 |
@@ -74,7 +74,7 @@ Generated: 2026-12-10 17:00 UTC · Version: 1.7.8.4
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
 | test_static.py | 42 | 42 | 0 |
-| **Total** | **10075** | **10075** | **0** |
+| **Total** | **10079** | **10079** | **0** |
 
 ## Modules
 
@@ -82,5 +82,5 @@ Total: 198 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 
 ## Dead Code (Vulture)
 
-Scanned: 2026-12-10 16:52 UTC · Findings: 0 · Whitelisted: 86
+Scanned: 2026-12-15 19:18 UTC · Findings: 0 · Whitelisted: 86
 

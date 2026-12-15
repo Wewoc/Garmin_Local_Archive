@@ -872,7 +872,8 @@ export is imported again.
   answer, the day without it and rated `failed`, an own-date answer kept and `medium`), the label rule in `assess_quality_fields`
   (also `None == None` on a raw without a date), `record_field_labels`, `find_candidates` (placed on the own day, removed copies, own
   prediction not replaced, differing copies, a date without a raw day, no date, a carrier that is itself a target and is listed as
-  replaced, identical copies, broken file and bad file name, explicit folder), `repair_predictions` (dry run writes nothing, the real
+  replaced, identical copies, broken file and bad file name, explicit folder; since v1.7.8.5 also a conflict that a replaced carrier had
+  caused, settled in the same plan, with the copy that is left placed and its donor removed), `repair_predictions` (dry run writes nothing, the real
   run field by field, only that field changed, untouched days byte-identical, summaries only for changed days, one `QUALITY_LOCK` hold,
   labels and `last_checked`, one safety copy with the days as they were, second run changes nothing, a waiting day placed once its raw
   day exists, way back, shared quality log, refused copy, stop before and during the loop, a day that cannot be written, a log that
