@@ -151,9 +151,9 @@ steps. No new features.
 
 ---
 
-### v1.7.11 — Health Summary PDF (Doctor Report)
+### v1.7.11 — Health Summary PDF
 
-A second, independent PDF report aimed at handing health data to a third party (e.g. a doctor). Separate from the v1.8.4 PDF Report: own button in the Outputs section, own dialog, own output folder. Health data only, fully deterministic — **no LLM step, no MCP dependency**.
+A second, independent PDF report aimed at handing health data to a third party. Separate from the v1.8.4 PDF Report: own button in the Outputs section, own dialog, own output folder. Health data only, fully deterministic — **no LLM step, no MCP dependency**.
 
 **Report levels (one A4 page per level):**
 
