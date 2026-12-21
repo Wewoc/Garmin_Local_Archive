@@ -985,4 +985,31 @@ with patch.object(silo_repair.backup_bulk, "read_original_copy", return_value=b"
 check("I9 #9: any answer of the writer that is not written or present is a refusal (an error, counted as failed)",
       [i["status"] for i in _r9b["items"]] == ["error"] and _r9b["failed"] == 1 and "refused" in _r9b["items"][0]["reason"])
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  I10. The summary of a day the Personal store holds is not removed (v1.7.9.4, P3c-1)
+# ══════════════════════════════════════════════════════════════════════════════
+section("I10. garmin_silo_repair — the summary of a Personal day is no orphan (#5)")
+from gla_testenv import _cfg_values as _cv10
+
+with _iso_env3("sr10_personal") as _b, _cv10(PERSONAL_RAW_DIR=_b / "personal" / "raw"):
+    cfg.SUMMARY_DIR = _b / "summary"
+    _pday = cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}2026-01-05.json"
+    _psum = cfg.SUMMARY_DIR / "garmin_2026-01-05.json"
+    _orph = cfg.SUMMARY_DIR / "garmin_2026-01-06.json"
+    _put3(_pday, {"date": "2026-01-05"})
+    _put3(_psum, {"date": "2026-01-05", "stats": {"totalSteps": 1000}})
+    _put3(_orph, {"date": "2026-01-06"})
+    _found = _sc10.check_silos()
+    check("I10 #5: the check names the real orphan only, not the day the Personal store holds",
+          _found["summary_without_raw"] == [_dt3("2026-01-06")])
+    _rep = silo_repair.repair_silos(_found)
+    check("I10 #5: one repair run removes the orphan and leaves the summary and the Personal day file of the Personal day",
+          _rep["items"] == [{"category": "5", "date": "2026-01-06", "status": "repaired"}] and (_rep["ok"], _rep["failed"]) == (1, 0)
+          and _psum.exists() and _pday.exists() and not _orph.exists()
+          and json.loads(_psum.read_text(encoding="utf-8"))["stats"] == {"totalSteps": 1000})
+    _again = _sc10.check_silos()
+    check("I10 #5: a second check finds nothing and a second repair does nothing",
+          _again["summary_without_raw"] == [] and silo_repair.repair_silos(_again)["items"] == [] and _psum.exists())
+
+
 summary()

@@ -688,6 +688,46 @@ check("timer_run_fill: does not include raw-present date",
       _fill_result is None or
       _dt.date.fromisoformat(_high_date) not in _fill_result)
 
+# P3c-3 Ist-Stand (P3.3a point 2, decision D5 of 2026-12-06): the fill timer treats a day with a quality-log entry as known, whatever its
+# source, and takes the oldest known day as the start. Nothing here is changed for Personal days; whether the fill timer should
+# know the Personal silo is decided with the A/B switch (P6).
+_p3c3_n = [0]
+
+
+def _p3c3_fill(entries, raw_days=(), personal_files=()):
+    """timer_run_fill() on a fresh archive: quality-log entries (day offset, source), raw files and Personal-silo files (day offsets)."""
+    _p3c3_n[0] += 1
+    base = _TMPDIR / f"p3c3_fill_{_p3c3_n[0]}"
+    (base / "garmin_data" / "log").mkdir(parents=True, exist_ok=True)
+    (base / "garmin_data" / "raw").mkdir(parents=True, exist_ok=True)
+    (base / "garmin_data" / "personal" / "raw").mkdir(parents=True, exist_ok=True)
+    day = lambda n: (_dt.date.today() - _dt.timedelta(days=n))   # noqa: E731
+    (base / "garmin_data" / "log" / "quality_log.json").write_text(json.dumps({"days": [
+        {"date": day(n).isoformat(), "quality": "high", "source": src, "write": src == "api", "recheck": False} for n, src in entries]}),
+        encoding="utf-8")
+    for n in raw_days:
+        (base / "garmin_data" / "raw" / f"garmin_raw_{day(n).isoformat()}.json").write_text("{}", encoding="utf-8")
+    for n in personal_files:
+        (base / "garmin_data" / "personal" / "raw" / f"garmin_personal_{day(n).isoformat()}.json").write_text("{}", encoding="utf-8")
+    return controller_mod.timer_run_fill({"base_dir": str(base)}), day
+
+
+_p3c3_a, _p3c3_day = _p3c3_fill([(6, "personal")], raw_days=(10,))
+_p3c3_b, _ = _p3c3_fill([(6, "bulk")], raw_days=(10,))
+check("P3c-3 Ist-Stand (P3.3a point 2): a pure Personal day (entry source personal, no raw file) is known to the fill timer: it is no gap, "
+      "the other days between the raw day and yesterday are",
+      _p3c3_day(6) not in _p3c3_a and set(_p3c3_a) == {_p3c3_day(n) for n in (9, 8, 7, 5, 4, 3, 2, 1)})
+check("P3c-3 Ist-Stand (P3.3a point 2): a Personal entry and a bulk entry on the same day give the same list of gaps (no source rule)",
+      _p3c3_a == _p3c3_b)
+_p3c3_c, _p3c3_day = _p3c3_fill([], raw_days=(10,), personal_files=(6,))
+check("P3c-3 Ist-Stand (P3.3a point 2): a Personal day that has a file in personal/raw but NO log entry is a gap for the fill timer "
+      "(the timer reads raw/ and the log only)", _p3c3_day(6) in _p3c3_c)
+_p3c3_d, _p3c3_day = _p3c3_fill([(40, "personal")], raw_days=(10,))
+_p3c3_e, _ = _p3c3_fill([(40, "bulk")], raw_days=(10,))
+check("P3c-3 Ist-Stand (P3.3a point 2): a very old Personal entry (40 days back) moves the start back: every day between it and the "
+      "raw day without raw and without entry is a gap, like for a bulk entry",
+      {_p3c3_day(n) for n in range(11, 40)} <= set(_p3c3_d) and _p3c3_day(40) not in _p3c3_d and _p3c3_d == _p3c3_e)
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  18. Controller — timer_run_source_backfill
 # ══════════════════════════════════════════════════════════════════════════════

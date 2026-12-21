@@ -955,4 +955,375 @@ with _iso9("writer_5z") as _b9:
     check("5z restore_day_files: a failing raw backup trigger is logged and the restore is still True",
           _r_bk is True and any("raw backup trigger failed" in str(c.args[0]) for c in _lg.error.call_args_list))
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  P3b.0 garmin_writer — the state before the Personal source (v1.7.9.4, block P3b). A day WITHOUT a Personal day
+#  comes out byte for byte as it did before P3b, on all four ways. The expected values were measured on the module
+#  before the change (line endings normalised: atomic_io writes CRLF on Windows and LF elsewhere).
+# ══════════════════════════════════════════════════════════════════════════════
+section("P3b.0 garmin_writer — a day without a Personal day: the bytes of all four ways are the state before P3b")
+
+import contextlib as _cl3b
+import copy as _copy3b
+import hashlib as _hl3b
+import garmin_backup as _gb3b
+import garmin_bulk_writer as _bw3b
+from gla_testenv import _isolated_log_env as _iso3b, _cfg_values as _cv3b
+
+_H3B = "ab" * 32
+_D3B = "2024-05-10"
+_API3B = {"date": _D3B,
+          "sleep": {"dailySleepDTO": {"sleepTimeSeconds": 28800, "deepSleepSeconds": 7200}},
+          "heart_rates": {"restingHeartRate": 52, "heartRateValues": [[1715300000000, 60], [1715300060000, 70]]},
+          "user_summary": {"totalSteps": 1000}}
+_AGGS3B = {"date": _D3B,
+           "user_summary": {"totalSteps": 9000, "restingHeartRate": 55, "totalKilocalories": 2500},
+           "stress": {"averageStressLevel": 30, "maxStressLevel": 80},
+           "sleep": {"dailySleepDTO": {"sleepTimeSeconds": 20000}},
+           "training_readiness": {"level": "HIGH"}}
+_OWN3B = {"date": _D3B, "marker": "the summary that was passed in"}
+
+
+def _sha3b(path):
+    if not Path(path).exists():
+        return "absent"
+    return _hl3b.sha256(Path(path).read_bytes().replace(bytes([13, 10]), bytes([10]))).hexdigest()
+
+
+def _shaj3b(obj):
+    return _hl3b.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _paths3b(d):
+    return cfg.RAW_DIR / f"garmin_raw_{d}.json", cfg.SUMMARY_DIR / f"garmin_{d}.json"
+
+
+@_cl3b.contextmanager
+def _day3b(name, aggregates=False):
+    """An isolated archive WITH its own empty Personal folders (the helper does not move them) and, if asked, the aggregates of _D3B."""
+    with _iso3b(name) as _b:
+        with _cv3b(SUMMARY_DIR=_b / "summary", PERSONAL_RAW_DIR=_b / "personal" / "raw", PERSONAL_SOURCE_DIR=_b / "personal" / "source"):
+            if aggregates:
+                assert _bw3b.write_aggregates(_D3B, _copy3b.deepcopy(_AGGS3B), [_H3B]) == _bw3b.WRITTEN
+            yield _b
+
+
+def _state3b(result):
+    return (result, _sha3b(_paths3b(_D3B)[0]), _sha3b(_paths3b(_D3B)[1]))
+
+
+def _capture3b():
+    out = {}
+    with patch.object(_gb3b, "backup_raw"):
+        with _day3b("p3b0_g1"):
+            out["write_day, no aggregates"] = _state3b(writer.write_day(_copy3b.deepcopy(_API3B), _copy3b.deepcopy(_OWN3B), _D3B))
+        with _day3b("p3b0_g2", aggregates=True):
+            out["write_day, aggregates"] = _state3b(writer.write_day(_copy3b.deepcopy(_API3B), _copy3b.deepcopy(_OWN3B), _D3B))
+        with _day3b("p3b0_g3", aggregates=True):
+            writer.write_day(_copy3b.deepcopy(_API3B), _copy3b.deepcopy(_OWN3B), _D3B)
+            _paths3b(_D3B)[1].unlink()
+            out["write_summary_only, aggregates + raw"] = _state3b(writer.write_summary_only(_copy3b.deepcopy(_OWN3B), _D3B))
+        with _day3b("p3b0_g4"):
+            out["write_summary_only, no aggregates"] = _state3b(writer.write_summary_only(_copy3b.deepcopy(_OWN3B), _D3B))
+        with _day3b("p3b0_g5"):
+            writer.write_day(_copy3b.deepcopy(_API3B), _copy3b.deepcopy(_OWN3B), _D3B)
+            _paths3b(_D3B)[1].unlink()
+            out["rebuild_summary, raw only"] = _state3b(writer.rebuild_summary(_D3B))
+        with _day3b("p3b0_g6", aggregates=True):
+            writer.write_day(_copy3b.deepcopy(_API3B), _copy3b.deepcopy(_OWN3B), _D3B)
+            _paths3b(_D3B)[1].unlink()
+            out["rebuild_summary, raw + aggregates"] = _state3b(writer.rebuild_summary(_D3B))
+        with _day3b("p3b0_g7", aggregates=True):
+            out["rebuild_summary, aggregates only"] = _state3b(writer.rebuild_summary(_D3B))
+        with _day3b("p3b0_g8"):
+            out["rebuild_summary, nothing"] = _state3b(writer.rebuild_summary(_D3B))
+        with _day3b("p3b0_g9"):
+            out["resolve_preview, none"] = _shaj3b(writer.resolve_preview(_copy3b.deepcopy(_API3B), _D3B))
+        with _day3b("p3b0_g10", aggregates=True):
+            out["resolve_preview, ok"] = _shaj3b(writer.resolve_preview(_copy3b.deepcopy(_API3B), _D3B))
+            out["resolve_preview, ok, no api"] = _shaj3b(writer.resolve_preview(None, _D3B))
+    return out
+
+
+_GOLD3B = {
+    'write_day, no aggregates': (True, '226005ab35b9d72bd21b5fee489cc10b0d89fc3095c6572f0df74f021c3a10ce', 'a6ec8793afb90e32aa93c5ee5b7e08923ad6d6ec1b8c2e8b0087b3bf8415e65c'),
+    'write_day, aggregates': (True, '226005ab35b9d72bd21b5fee489cc10b0d89fc3095c6572f0df74f021c3a10ce', '089be0b9331bcf15355dbc7e10a56af4297e295ec5c816be8620e45ed7f22304'),
+    'write_summary_only, aggregates + raw': (True, '226005ab35b9d72bd21b5fee489cc10b0d89fc3095c6572f0df74f021c3a10ce', '089be0b9331bcf15355dbc7e10a56af4297e295ec5c816be8620e45ed7f22304'),
+    'write_summary_only, no aggregates': (True, 'absent', 'a6ec8793afb90e32aa93c5ee5b7e08923ad6d6ec1b8c2e8b0087b3bf8415e65c'),
+    'rebuild_summary, raw only': (True, '226005ab35b9d72bd21b5fee489cc10b0d89fc3095c6572f0df74f021c3a10ce', 'b39d9fee8f704f310f683306e8eaa74705c4cb843c0d517ba8e338d9a096e314'),
+    'rebuild_summary, raw + aggregates': (True, '226005ab35b9d72bd21b5fee489cc10b0d89fc3095c6572f0df74f021c3a10ce', '089be0b9331bcf15355dbc7e10a56af4297e295ec5c816be8620e45ed7f22304'),
+    'rebuild_summary, aggregates only': (True, 'absent', '5f99979b8c4d47ee74c81b8309da37e3c760ec8eae8cfbaf69fa4678138cef7e'),
+    'rebuild_summary, nothing': (False, 'absent', 'absent'),
+    'resolve_preview, none': '930663eeec2e39aec48acb41517b92203388eafb1993aaa026500276ec52af55',
+    'resolve_preview, ok': '72707121b7c9f5d3bcaabddd71d855fcf9818b8194038565f83eeaf259472fbd',
+    'resolve_preview, ok, no api': '1727c3ca64ff46af24aa5b98adf4871c1110a5111b2def66f94f53477246f085',
+}
+
+_got3b = _capture3b()
+for _name3b, _want3b in _GOLD3B.items():
+    check(f"P3b.0 {_name3b}: the bytes are those of the module before P3b", _got3b.get(_name3b) == _want3b)
+check("P3b.0 the scenarios are exactly the expected ones (none missing, none extra)", set(_got3b) == set(_GOLD3B))
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  P3b.1 garmin_writer — the Personal day joins the API data of raw/ (v1.7.9.4, block P3b). Per top-level key
+#  garmin_density.merge_sides decides, raw/ first; then the export fills as before. All fixtures are made through the
+#  sole writer garmin_personal_writer (what the reader reads is what the writer writes) in a Personal folder of
+#  their own (_isolated_log_env does not move personal/).
+# ══════════════════════════════════════════════════════════════════════════════
+section("P3b.1 garmin_writer — the Personal day joins the API data: stage, real values, tie, one side only")
+
+import garmin_personal_writer as _pw3b
+
+_HR_ARR3B = [[1715300000000, 60], [1715300060000, 70]]
+_API_A = {"date": _D3B,
+          "heart_rates": {"restingHeartRate": 52, "heartRateValues": _HR_ARR3B},
+          "user_summary": {"totalSteps": 1000, "floorsAscended": 5},
+          "sleep": {"dailySleepDTO": {"sleepTimeSeconds": 28800}}}
+_PER_A = {"heart_rates": {"restingHeartRate": 50, "maxHeartRate": 150, "minHeartRate": 40, "x1": 1, "x2": 2, "x3": 3},
+          "hrv": {"hrvSummary": {"lastNightAvg": 40, "weeklyAvg": 45}},
+          "user_summary": {"totalSteps": 9000, "totalKilocalories": 2500, "restingHeartRate": 55, "dailyStepGoal": 8000},
+          "sleep": {"dailySleepDTO": {"sleepTimeSeconds": 20000}}}
+
+
+def _put3b(d, raw):
+    """Stores a Personal day through the sole writer."""
+    assert _pw3b.write_day(d, {"hrv_day": {"v": 1}}, {"date": d, **raw}) == _pw3b.WRITTEN
+
+
+def _hand3b(d, **over):
+    """A Personal day file by hand (the envelope of the sole writer), for what the sole writer refuses to write."""
+    doc = {"date": d, "schema_version": 1, "generated_by": "x", "origin": "personal_api", "fetched_at": "2024-09-02T10:00:00",
+           "raw": {"date": d, "hrv": {"hrvSummary": {"lastNightAvg": 40}}}}
+    doc.update(over)
+    cfg.PERSONAL_RAW_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}{d}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _sum3b(api, d=_D3B):
+    return writer.resolve_preview(_copy3b.deepcopy(api), d)["summary"]
+
+
+with _day3b("p3b1_a"):
+    _put3b(_D3B, _PER_A)
+    _api_before3b = _copy3b.deepcopy(_API_A)
+    _pfile3b = cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}{_D3B}.json"
+    _pbytes3b = _pfile3b.read_bytes()
+    _sa = writer.resolve_preview(_API_A, _D3B)
+    _s = _sa["summary"]
+    check("P3b.1 a Personal day alone makes the state 'none' (export and migration do not see it), summary includes it",
+          set(_sa) == {"state", "export", "summary"} and _sa["state"] == "none" and _sa["export"] is None and _s["sleep"]["hrv_last_night_ms"] == 40)
+    check("P3b.1 higher stage wins: raw/ heart rate with a series (high) beats the Personal one (medium) although that has more real values",
+          _s["heartrate"]["resting_bpm"] == 52 and _s["heartrate"]["avg_bpm"] == 65.0)
+    check("P3b.1 the winner is filled field by field from the loser (maximum 150 and minimum 40 come from the Personal heart rate)",
+          _s["heartrate"]["max_bpm"] == 150 and _s["heartrate"]["min_bpm"] == 40)
+    check("P3b.1 a key only the Personal day holds comes from it (HRV 40)", _s["sleep"]["hrv_last_night_ms"] == 40 and _s["sleep"]["hrv_weekly_avg_ms"] == 45)
+    check("P3b.1 a key without a stage (user_summary): more real values win (Personal 4 against raw/ 2): steps 9000, calories 2500, goal 8000",
+          _s["day"]["steps"] == 9000 and _s["day"]["calories_total"] == 2500 and _s["day"]["steps_goal"] == 8000)
+    check("P3b.1 ... and the loser fills what the winner lacks (floors 5 from raw/)", _s["day"]["floors_climbed"] == 5)
+    check("P3b.1 a tie (same stage, same number of real values) goes to raw/: sleep 28800 s = 8.0 h, not the Personal 20000 s", _s["sleep"]["duration_h"] == 8.0)
+    check("P3b.1 the whole summary is the one of the hand-built day",
+          _s == normalizer.summarize({
+              "date": _D3B,
+              "heart_rates": {**_API_A["heart_rates"], "maxHeartRate": 150, "minHeartRate": 40, "x1": 1, "x2": 2, "x3": 3},
+              "user_summary": {**_PER_A["user_summary"], "floorsAscended": 5},
+              "sleep": _API_A["sleep"], "hrv": _PER_A["hrv"]}))
+    check("P3b.1 neither the passed raw/ day nor the stored Personal day is changed",
+          _API_A == _api_before3b and _pfile3b.read_bytes() == _pbytes3b)
+    check("P3b.1 the date of the day is raw/'s", _s["date"] == _D3B)
+
+    # -- write_day: raw/ keeps only what was passed in, the passed summary is replaced ----------------------------------
+    with patch.object(_gb3b, "backup_raw") as _br3b:
+        _okw = writer.write_day(_copy3b.deepcopy(_API_A), {"date": _D3B, "marker": "passed in"}, _D3B)
+    _rp3b, _sp3b = _paths3b(_D3B)
+    _stored3b = json.loads(_sp3b.read_text(encoding="utf-8"))
+    check("P3b.1 write_day: True, the backup is triggered once", _okw is True and _br3b.call_count == 1)
+    check("P3b.1 write_day: raw/ holds exactly the passed day, nothing of the Personal day (no hrv)",
+          json.loads(_rp3b.read_text(encoding="utf-8")) == _API_A)
+    check("P3b.1 write_day: the summary is the resolved one, the passed summary is replaced (no marker)",
+          _stored3b == _s and "marker" not in _stored3b)
+
+    # -- write_summary_only: raw/ is read (also without aggregates), nothing else is touched --------------------------------
+    _sp3b.unlink()
+    _rbytes3b = _rp3b.read_bytes()
+    check("P3b.1 write_summary_only (no aggregates, Personal day ok): True, the resolved summary, raw/ byte for byte unchanged",
+          writer.write_summary_only({"date": _D3B, "marker": "passed in"}, _D3B) is True
+          and json.loads(_sp3b.read_text(encoding="utf-8")) == _s and _rp3b.read_bytes() == _rbytes3b)
+    _rp3b.write_text("{ not json", encoding="utf-8")
+    _before_sum3b = _sp3b.read_bytes()
+    check("P3b.1 write_summary_only: a raw/ file that cannot be read with a Personal day ok: False, summary/ stays as it is",
+          writer.write_summary_only({"date": _D3B}, _D3B) is False and _sp3b.read_bytes() == _before_sum3b)
+    _rp3b.write_bytes(_rbytes3b)
+
+    # -- rebuild_summary: raw/ plus Personal day ---------------------------------------------------------------------------
+    _sp3b.unlink()
+    check("P3b.1 rebuild_summary (raw/ and a Personal day, no aggregates): True, the resolved summary",
+          writer.rebuild_summary(_D3B) is True and json.loads(_sp3b.read_text(encoding="utf-8")) == _s)
+
+# -- stages: the Personal day wins by stage even with fewer real values; one level deep only ---------------------------
+with _day3b("p3b1_stage"):
+    _api_s = {"date": _D3B, "sleep": {"dailySleepDTO": {"sleepTimeSeconds": 28800, "deepSleepSeconds": 7200, "remSleepSeconds": 5000}}}
+    _put3b(_D3B, {"sleep": {"dailySleepDTO": {"sleepTimeSeconds": 20000}, "sleepLevels": [{"startGMT": "t", "activityLevel": 1}]}})
+    _ss = _sum3b(_api_s)
+    check("P3b.1 the Personal sleep with a level series (high) beats the raw/ one (medium) with more real values: 20000 s = 5.56 h",
+          _ss["sleep"]["duration_h"] == 5.56)
+    check("P3b.1 the filling is one level deep: dailySleepDTO of the winner stays whole (deep sleep of raw/ is not carried over)",
+          _ss["sleep"]["deep_h"] == 0.0)
+
+# -- the keys that raw/ wins whenever it holds anything: body_battery and activities ------------------------------------
+_pb3b = [[1, 40], [2, 41], [3, 42]]
+_ab3b = {"bodyBatteryValuesArray": [[1, "x", 50]]}
+_pa3b = [{"activityName": "p", "duration": 1, "distance": 2, "calories": 3}]
+_aa3b = [{"activityName": "a"}]
+_per3b = {"date": _D3B, "body_battery": _pb3b, "activities": _pa3b}
+check("P3b.1 body_battery: raw/ holds something, raw/ wins although the Personal pairs have more values",
+      writer._merge_personal({"date": _D3B, "body_battery": _ab3b}, _per3b)["body_battery"] == _ab3b)
+check("P3b.1 body_battery: raw/ holds nothing (missing, None, [], {}, empty text), the Personal day fills",
+      writer._merge_personal({"date": _D3B}, _per3b)["body_battery"] == _pb3b
+      and all(writer._merge_personal({"date": _D3B, "body_battery": e}, _per3b)["body_battery"] == _pb3b for e in (None, [], {}, "")))
+check("P3b.1 body_battery: 0 is a value (not empty): raw/ keeps it", writer._merge_personal({"date": _D3B, "body_battery": 0}, _per3b)["body_battery"] == 0)
+check("P3b.1 activities: raw/ list wins whole; an empty raw/ list or none is filled from the Personal day",
+      writer._merge_personal({"date": _D3B, "activities": _aa3b}, _per3b)["activities"] == _aa3b
+      and writer._merge_personal({"date": _D3B, "activities": []}, _per3b)["activities"] == _pa3b
+      and writer._merge_personal({"date": _D3B}, _per3b)["activities"] == _pa3b)
+check("P3b.1 neither side holds the key: the merged day does not get it", "activities" not in writer._merge_personal({"date": _D3B}, {"date": _D3B, "hrv": {"a": 1}}))
+check("P3b.1 an empty key of raw/ stays when the Personal day lacks the key too",
+      writer._merge_personal({"date": _D3B, "activities": []}, {"date": _D3B, "hrv": {"a": 1}})["activities"] == [])
+
+# -- the filling of the winner (also when the API side lost) and the documented mixed sections ---------------------------
+_api_m = {"date": _D3B, "stress": {"stressValuesArray": [[1, 20], [2, 40]], "averageStressLevel": None},
+          "spo2": {"averageSpO2": 95, "spO2HourlyAverages": [[1, 94], [2, 96]]}}
+_per_m = {"date": _D3B, "stress": {"averageStressLevel": 25, "maxStressLevel": 60},
+          "spo2": {"averageSpO2": 96, "lowestSpO2": 90, "x": 1}}
+_mm = writer._merge_personal(_api_m, _per_m)
+check("P3b.1 stress: raw/ (series, high) wins and takes the Personal average where its own is None; the summary still computes from the series",
+      _mm["stress"]["averageStressLevel"] == 25 and _mm["stress"]["maxStressLevel"] == 60 and _mm["stress"]["stressValuesArray"] == [[1, 20], [2, 40]]
+      and normalizer.summarize(_mm)["stress"]["stress_avg"] == 30.0)
+check("P3b.1 spo2 with other names: raw/ values stay, the Personal-only names are added next to them (the known compromise)",
+      _mm["spo2"] == {"averageSpO2": 95, "spO2HourlyAverages": [[1, 94], [2, 96]], "lowestSpO2": 90, "x": 1})
+check("P3b.1 neither input is changed by the merge",
+      _api_m["stress"]["averageStressLevel"] is None and "lowestSpO2" not in _api_m["spo2"] and _per_m["spo2"] == {"averageSpO2": 96, "lowestSpO2": 90, "x": 1})
+check("P3b.1 raw/ that is no dict (None, text, list) counts as empty: the merged day is the Personal day",
+      all(writer._merge_personal(a, _per_m) == _per_m for a in (None, "x", [1], {})))
+check("P3b.1 the stages leave out the reserved key _downgrade_reasons and hold text labels only",
+      (lambda st: st and all(isinstance(v, str) for v in st.values()) and "_downgrade_reasons" not in st and "heart_rates" in st)(
+          writer._stages({"date": _D3B, "heart_rates": {"heartRateValues": ["bad"]}})))
+
+# -- the export fills after the Personal day; the Personal day before the export; a day only the Personal store holds ---
+with _day3b("p3b1_bulk", aggregates=True):
+    _put3b(_D3B, {"user_summary": {"totalSteps": 7777}, "hrv": {"hrvSummary": {"lastNightAvg": 41}}})
+    _ok_rb = writer.rebuild_summary(_D3B)
+    _sb = json.loads(_paths3b(_D3B)[1].read_text(encoding="utf-8"))
+    check("P3b.1 a day only the Personal store and the export hold (no raw/): rebuild_summary True, no raw/ file is made",
+          _ok_rb is True and not _paths3b(_D3B)[0].exists())
+    check("P3b.1 the Personal day stands before the export: steps 7777 (not the export's 9000); the export fills the rest (calories 2500, stress 30)",
+          _sb["day"]["steps"] == 7777 and _sb["day"]["calories_total"] == 2500 and _sb["stress"]["stress_avg"] == 30 and _sb["sleep"]["hrv_last_night_ms"] == 41)
+    _sbp = writer.resolve_preview(_copy3b.deepcopy(_API3B), _D3B)
+    check("P3b.1 resolve_preview with export and Personal day: state 'ok', export is the normalised export, summary has both (steps 1000: a tie in real values goes to raw/)",
+          _sbp["state"] == "ok" and _sbp["export"] == normalizer.normalize(_copy3b.deepcopy(_AGGS3B), source="bulk")
+          and _sbp["summary"]["sleep"]["hrv_last_night_ms"] == 41 and _sbp["summary"]["day"]["steps"] == 1000)
+
+with _day3b("p3b1_pure"):
+    _put3b(_D3B, _PER_A)
+    check("P3b.1 a pure Personal day (no raw/, no aggregates): rebuild_summary True, summary is summarize() of the Personal day, no raw/ file",
+          writer.rebuild_summary(_D3B) is True and not _paths3b(_D3B)[0].exists()
+          and json.loads(_paths3b(_D3B)[1].read_text(encoding="utf-8")) == normalizer.summarize({"date": _D3B, **_PER_A}))
+    _paths3b(_D3B)[1].unlink()
+    check("P3b.1 write_summary_only for it (no raw/ file): True, the same summary",
+          writer.write_summary_only({"date": _D3B}, _D3B) is True
+          and json.loads(_paths3b(_D3B)[1].read_text(encoding="utf-8")) == normalizer.summarize({"date": _D3B, **_PER_A}))
+    check("P3b.1 resolve_preview(None, day) with a Personal day: no error, the Personal summary",
+          writer.resolve_preview(None, _D3B)["summary"] == normalizer.summarize({"date": _D3B, **_PER_A}))
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  P3b.2 — the states of the Personal day: none, not usable, unreadable, and a missing module
+# ══════════════════════════════════════════════════════════════════════════════
+section("P3b.2 garmin_writer — the states of the Personal day: none, not usable, unreadable")
+
+with _day3b("p3b2_states"):
+    check("P3b.2 no file: ('none', None)", writer._usable_personal(_D3B) == ("none", None))
+    cfg.PERSONAL_RAW_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}{_D3B}.json").write_text("{ not json", encoding="utf-8")
+    check("P3b.2 a damaged file counts as none", writer._usable_personal(_D3B) == ("none", None))
+    _hand3b(_D3B)
+    check("P3b.2 a usable file: ('ok', the raw day)", writer._usable_personal(_D3B) == ("ok", {"date": _D3B, "hrv": {"hrvSummary": {"lastNightAvg": 40}}}))
+    _bad = {"schema_version 2 (newer)": {"schema_version": 2}, "schema_version 0": {"schema_version": 0},
+            "schema_version True": {"schema_version": True}, "schema_version text": {"schema_version": "1"},
+            "schema_version None": {"schema_version": None},
+            "raw is no dict": {"raw": "x"}, "raw of another day": {"raw": {"date": "2024-05-11", "hrv": {"a": 1}}},
+            "raw without a date": {"raw": {"hrv": {"a": 1}}},
+            "raw holds nothing besides its date": {"raw": {"date": _D3B}},
+            "raw holds only empty values": {"raw": {"date": _D3B, "hrv": {}, "sleep": None, "x": ""}}}
+    for _label, _over in _bad.items():
+        _hand3b(_D3B, **_over)
+        with patch.object(writer, "log") as _lg:
+            _res = writer._usable_personal(_D3B)
+        check(f"P3b.2 not usable ({_label}): ('none', None) with a warning that names no value",
+              _res == ("none", None) and len(_lg.warning.call_args_list) == 1 and "not used" in str(_lg.warning.call_args_list[0].args[0]))
+    _hand3b(_D3B, raw={"date": _D3B, "x": 0})
+    check("P3b.2 0 is a value: a day with only a 0 besides its date is usable", writer._usable_personal(_D3B)[0] == "ok")
+
+# -- unreadable: nothing is written on any of the four ways ---------------------------------------------------------------
+with _day3b("p3b2_unreadable"):
+    _put3b(_D3B, _PER_A)
+    with patch.object(_gb3b, "backup_raw"):
+        writer.write_day(_copy3b.deepcopy(_API_A), {"date": _D3B}, _D3B)
+    _rp, _sp = _paths3b(_D3B)
+    _b_raw, _b_sum = _rp.read_bytes(), _sp.read_bytes()
+    _pf = cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}{_D3B}.json"
+    _real_rt3b = Path.read_text
+
+    def _locked3b(self, *a, **k):
+        if self == _pf:
+            raise PermissionError("locked by another process")
+        return _real_rt3b(self, *a, **k)
+
+    with patch.object(Path, "read_text", _locked3b):
+        _u_state = writer._usable_personal(_D3B)
+        with patch.object(_gb3b, "backup_raw") as _br3b:
+            _u_wd = writer.write_day(_copy3b.deepcopy(_API_A), {"date": _D3B, "marker": "new"}, _D3B)
+        _u_ws = writer.write_summary_only({"date": _D3B, "marker": "new"}, _D3B)
+        _u_rb = writer.rebuild_summary(_D3B)
+        _u_pv = writer.resolve_preview(_copy3b.deepcopy(_API_A), _D3B)
+    check("P3b.2 unreadable Personal day: _usable_personal says 'unreadable'", _u_state == ("unreadable", None))
+    check("P3b.2 unreadable: write_day, write_summary_only and rebuild_summary give False, the backup is not triggered",
+          _u_wd is False and _u_ws is False and _u_rb is False and _br3b.call_count == 0)
+    check("P3b.2 unreadable: raw/ and summary/ stay byte for byte as they were, no .tmp is left", _rp.read_bytes() == _b_raw and _sp.read_bytes() == _b_sum
+          and not list(cfg.RAW_DIR.glob("*.tmp")) and not list(cfg.SUMMARY_DIR.glob("*.tmp")))
+    check("P3b.2 unreadable: resolve_preview is exactly the unreadable answer", _u_pv == {"state": "unreadable", "export": None, "summary": None})
+
+# -- the two unreadable together with a usable other source ------------------------------------------------------------------
+with _day3b("p3b2_both", aggregates=True):
+    _put3b(_D3B, _PER_A)
+    _agg_file3b = cfg.BULK_AGG_DIR / f"garmin_bulk_agg_{_D3B}.json"
+    _real_rt2 = Path.read_text
+
+    def _locked_agg3b(self, *a, **k):
+        if self == _agg_file3b:
+            raise PermissionError("locked by another process")
+        return _real_rt2(self, *a, **k)
+
+    with patch.object(Path, "read_text", _locked_agg3b), patch.object(_gb3b, "backup_raw"):
+        check("P3b.2 aggregates unreadable and a Personal day ok: False on all ways, nothing written",
+              writer.write_day(_copy3b.deepcopy(_API_A), {"date": _D3B}, _D3B) is False and writer.rebuild_summary(_D3B) is False
+              and writer.write_summary_only({"date": _D3B}, _D3B) is False
+              and not _paths3b(_D3B)[0].exists() and not _paths3b(_D3B)[1].exists()
+              and writer.resolve_preview(_copy3b.deepcopy(_API_A), _D3B)["state"] == "unreadable")
+
+# -- a missing module is loud, a day without a Personal day never imports quality or the stages ------------------------------
+with _day3b("p3b2_import"):
+    with patch.dict(sys.modules, {"garmin_personal_writer": None}):
+        _raised = False
+        try:
+            writer._usable_personal(_D3B)
+        except ImportError:
+            _raised = True
+        with patch.object(_gb3b, "backup_raw"):
+            _wd_imp = writer.write_day(_copy3b.deepcopy(_API3B), {"date": _D3B}, _D3B)
+    check("P3b.2 a missing garmin_personal_writer is an ImportError (loud), write_day writes nothing and says False",
+          _raised and _wd_imp is False and not _paths3b(_D3B)[0].exists() and not _paths3b(_D3B)[1].exists())
+
+with patch.object(writer, "_stages", side_effect=AssertionError("must not run without a Personal day")), \
+        patch.object(writer, "_merge_personal", side_effect=AssertionError("must not run without a Personal day")):
+    _again3b = _capture3b()
+check("P3b.2 without a Personal day neither the stages nor the merge run, and the bytes are still those of P3b.0", _again3b == _GOLD3B)
+
 summary()

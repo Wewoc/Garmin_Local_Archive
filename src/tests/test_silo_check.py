@@ -691,4 +691,80 @@ with _iso_env("sc7_backup") as _b:
           silo_check._collect_backup_original_hashes() == ({"ac" + "f" * 62}, set()))
 
 
+# -- Personal store (v1.7.9.4, P3c-1): a day the Personal store holds is no orphan summary (#5) ---------------------------------
+# The repair removes every summary of #5 (garmin_silo_repair); the Personal run (P3c-2) makes the summary of a day that only
+# the Personal store holds. The check looks at the file names of personal/raw only (Leaf: no import of the writer).
+section("G8. garmin_silo_check — Personal store: its days are no orphan summaries (#5)")
+from gla_testenv import _cfg_values as _g8_cfg
+
+_G8_P = cfg.PERSONAL_FILE_PREFIX
+_g8_d = lambda *ns: [_date(2025, 8, n) for n in ns]          # noqa: E731
+
+with _iso_env("sc8_personal") as _b, _g8_cfg(PERSONAL_DIR=_b / "personal", PERSONAL_RAW_DIR=_b / "personal" / "raw",
+                                             PERSONAL_SOURCE_DIR=_b / "personal" / "source"):
+    cfg.SUMMARY_DIR = _b / "summary"
+    for _dir in (cfg.RAW_DIR, cfg.SUMMARY_DIR, cfg.BULK_AGG_DIR, cfg.PERSONAL_RAW_DIR, cfg.PERSONAL_SOURCE_DIR):
+        _dir.mkdir(parents=True, exist_ok=True)
+    check("G8 _collect_personal_dates: an empty folder -> empty set", silo_check._collect_personal_dates() == set())
+    for _n in (1, 2, 3, 5, 6, 10):
+        (cfg.SUMMARY_DIR / f"garmin_2025-08-{_n:02d}.json").write_text("{}", encoding="utf-8")
+    (cfg.RAW_DIR / "garmin_raw_2025-08-03.json").write_text("{}", encoding="utf-8")
+    (cfg.BULK_AGG_DIR / f"{cfg.BULK_AGG_FILE_PREFIX}2025-08-05.json").write_text("{}", encoding="utf-8")
+    for _n in (1, 4, 5):
+        (cfg.PERSONAL_RAW_DIR / f"{_G8_P}2025-08-{_n:02d}.json").write_text("{}", encoding="utf-8")
+    for _junk in (f"{_G8_P}junk.json", f"{_G8_P}2025-08-09.json.tmp", f"{cfg.PERSONAL_SOURCE_FILE_PREFIX}2025-08-10.json",
+                  f"{cfg.BULK_FILE_PREFIX}2025-08-10.json", "2025-08-10.json", "notes.txt"):
+        (cfg.PERSONAL_RAW_DIR / _junk).write_text("{}", encoding="utf-8")
+    (cfg.PERSONAL_SOURCE_DIR / f"{cfg.PERSONAL_SOURCE_FILE_PREFIX}2025-08-06.json").write_text("{}", encoding="utf-8")   # source only, no day file
+    (cfg.PERSONAL_DIR / cfg.PERSONAL_EMPTY_FILE_NAME).write_text("{}", encoding="utf-8")                                  # the counter file
+    _files_before = sorted(str(f) for f in _b.rglob("*") if f.is_file())
+    check("G8 _collect_personal_dates: the dates of the day files in personal/raw by name; junk, a temporary file, the source file name, "
+          "another store's name and other files are no days; the source folder and the counter file do not count",
+          silo_check._collect_personal_dates() == set(_g8_d(1, 4, 5)))
+    _r = silo_check.check_silos()
+    check("G8 check_silos: the summary of a day the Personal store holds is no orphan; a summary without a Personal day file is "
+          "(day 1, 5: Personal; day 3: raw; day 5 also export data; day 2, 6, 10: orphans, day 6 has a source file only, day 10 a junk name only)",
+          _r["summary_without_raw"] == _g8_d(2, 6, 10))
+    check("G8 check_silos: a Personal day without a summary is no finding #7 (the content of the Personal store is for P4)",
+          _r["raw_without_summary"] == [])
+    check("G8 check_silos: no new result keys; totals and counts keep their names and count as before",
+          set(_r["totals"]) == {"raw", "summary", "source", "aggregates", "quality_days"}
+          and _r["totals"] == {"raw": 1, "summary": 6, "source": 0, "aggregates": 1, "quality_days": 0}
+          and _r["counts"]["summary_without_raw"] == 3 and _r["counts"]["raw_without_summary"] == 0)
+    check("G8 check_silos: the check only looks, no file is created, changed or removed",
+          sorted(str(f) for f in _b.rglob("*") if f.is_file()) == _files_before)
+
+with _iso_env("sc8_no_personal") as _b, _g8_cfg(PERSONAL_RAW_DIR=_b / "personal" / "raw"):
+    cfg.SUMMARY_DIR = _b / "summary"
+    cfg.SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.SUMMARY_DIR / "garmin_2025-08-05.json").write_text("{}", encoding="utf-8")
+    _r = silo_check.check_silos()
+    check("G8 check_silos: without a personal folder nothing changes: the summary is an orphan, nothing is created",
+          _r["summary_without_raw"] == _g8_d(5) and not cfg.PERSONAL_RAW_DIR.exists() and not (_b / "personal").exists())
+
+
+with _iso_env("sc8_other_findings") as _b, _g8_cfg(PERSONAL_DIR=_b / "personal", PERSONAL_RAW_DIR=_b / "personal" / "raw"):
+    # the protection of a Personal day is for #5 only: the day still shows up in #1, #3, #7 and #8 when it has the cause for them
+    cfg.SUMMARY_DIR = _b / "summary"
+    for _dir in (cfg.RAW_DIR, cfg.SUMMARY_DIR, cfg.SOURCE_DIR, cfg.PERSONAL_RAW_DIR):
+        _dir.mkdir(parents=True, exist_ok=True)
+    for _n in (11, 12, 13, 14):
+        (cfg.PERSONAL_RAW_DIR / f"{_G8_P}2025-08-{_n}.json").write_text("{}", encoding="utf-8")
+    (cfg.RAW_DIR / "garmin_raw_2025-08-11.json").write_text("{}", encoding="utf-8")            # raw, no summary, no log entry
+    (cfg.SOURCE_DIR / "garmin_source_2025-08-12.json").write_text("{}", encoding="utf-8")      # source without raw
+    (cfg.SUMMARY_DIR / "garmin_2025-08-13.json").write_text("{}", encoding="utf-8")
+    _g4_log([{"date": "2025-08-13", "bulk": {"aggregates": "2025-10-01"}},                      # marked, the aggregates file is missing
+             {"date": "2025-08-14", "bulk": {"intraday": "2025-10-01"}}])                        # marked, the day file is missing
+    _r = silo_check.check_silos()
+    check("G8 check_silos: a Personal day with a raw file and no summary is still a finding #7",
+          _r["raw_without_summary"] == _g8_d(11))
+    check("G8 check_silos: a Personal day with a raw file and no log entry is still a finding #1",
+          _r["raw_without_quality"] == _g8_d(11))
+    check("G8 check_silos: a Personal day with a source file and no raw file is still a finding #3",
+          _r["source_without_raw"] == _g8_d(12))
+    check("G8 check_silos: a Personal day marked in the log with a lost aggregates file or a lost intraday file is still a finding #8",
+          _r["bulk_lost_aggregates"] == _g8_d(13) and _r["bulk_lost_intraday"] == _g8_d(14))
+    check("G8 check_silos: none of these days is an orphan summary (#5)", _r["summary_without_raw"] == [])
+
+
 summary()

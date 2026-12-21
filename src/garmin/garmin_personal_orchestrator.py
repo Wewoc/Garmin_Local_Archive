@@ -3,17 +3,17 @@
 # Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
-garmin_personal_orchestrator.py — the Personal API run (v1.7.9.3, block P2c-2b-2)
+garmin_personal_orchestrator.py — the Personal API run (v1.7.9.3, block P2c-2b-2; the finish step v1.7.9.4, block P3c-2c)
 
-One run of Build B: which days, connect, the loop over the days, the marks in the quality log, the result and
-the exit code. A thin orchestrator over shared leaf modules; there is no branch in the collector's main().
+One run of Build B: which days, connect, the loop over the days, the finish step (summary/, quality-log entries and
+marks), the result and the exit code. A thin orchestrator over shared leaf modules; there is no branch in the collector's main().
 Nothing here is wired to the app or to a process start yet (P6.5): no sys.exit, no session log, no print.
 
     result = run_personal(stop_event=None)        # a threading.Event (or anything with is_set()) or None
 
 run_personal() never raises an Exception: every failure ends in the result (exit_code, stop_reason, message).
 This holds for a valid stop_event (None, or an object with a callable is_set()): an is_set() that itself raises is
-not caught, it leaves run_personal after the connection is closed and the marks are written, like a
+not caught, it leaves run_personal after the connection is closed and the finish step has run, like a
 BaseException (KeyboardInterrupt).
 
 Steps
@@ -26,16 +26,24 @@ Steps
     from a backup, like in the collector) and quality._set_first_day(data, None) works out the first day
     in memory only (devices, GARMIN_SYNC_FALLBACK, the oldest day of the log; no account profile in Build B). It is
     NOT saved: Build B never writes the root fields of the quality log (the collector saves first_day in its own run).
+    The entries with source "personal" (made by the finish step, step 8) are left out of that calculation: otherwise the
+    oldest day of the first run would become the start of the next run in mode auto and the days before it would never
+    be fetched (decision E10, 2026-12-07). The copy is made in memory; the log is not changed.
     Without any source resolve_date_range falls back to 90 days (a warning). _set_first_day logs "first_day set" although
     nothing is saved here; that line is misleading in Build B and is left as it is.
  3. garmin_sync.resolve_date_range(first_day) gives the range (GARMIN_SYNC_MODE recent / range / auto).
  4. garmin_personal_run.select_days chooses the days (newest first): `own` = the days of the Personal store,
     `elsewhere` = the days that have a raw file in raw/ and in the bulk store (bulk/raw), `empties` = the counters of
     the store. summary/ and the legacy folder do not count (the bulk import makes a summary/ for every aggregate day).
+    The raw days come from garmin_personal_finish.day_files (file names only); a raw/ that cannot be listed is a start
+    error (exit 1), a raw/ that does not exist has no day. The same holds for the days of the Personal store (personal/raw,
+    _own_days): the store's own list_days() reads a listing error as "no day" and is not used here (audit P3c, F1).
     A day that only the bulk aggregates hold counts as "no source" (decided 2026-12-06: it is fetched again,
     nothing can break: Build B writes only its own store). The budget is GARMIN_MAX_DAYS_PER_SESSION (0 = unlimited);
     a second call without the budget only counts the days that wait for the next run.
- 5. No day: a message and exit 0, no connect, no PersonalApi.
+ 5. No day: a message and exit 0, no connect, no PersonalApi. The finish step (step 8) still runs, with no day of this
+    run, so that days of an earlier run that were stored but not finished are made good. The same holds for an empty
+    date range. It does not run after a start error (exit 1).
  6. PersonalApi(max_calls=...) and connect(). A stop error there (key, 429, 401, budget) is exit 2; any other
     failure to connect is exit 3.
  7. The loop: before each day stop_event.is_set() (a stop by the user is exit 0). garmin_personal_day.process_day
@@ -44,11 +52,18 @@ Steps
     Three days in a row without a usable answer (all 8 endpoints failed, or an exception) end the run (exit 3,
     stop_reason outage / errors; when both kinds are mixed, the third day decides the reason). Every other result
     of a day (stored, empty, not stored, some endpoints failed) starts the count again.
- 8. Always at the end (also after a stop, an error or a KeyboardInterrupt): api.close(), then the marks: the
-    days stored in this run are marked with quality.record_personal_days on a freshly loaded log, under
-    QUALITY_LOCK for the time from load to save, and the log is saved once, only if at least one entry was marked
-    (a log that is damaged or empty is never written over). A failure of the marks sets had_errors and hides
-    nothing else.
+ 8. Always at the end (also after a stop, an error or a KeyboardInterrupt): api.close(), then the finish step
+    (garmin_personal_finish): the days of the Personal store get their summary/ file, their entry in the quality log
+    (source "personal", only a day that has no entry and no raw file of the API) and the mark entry["personal"]. The
+    days of the store are listed again here, not taken from the start of the run; a personal/raw that cannot be listed
+    leaves the step out like an unusable log (finish_saved False, had_errors), it is never read as "no day". The quality log is loaded once and
+    saved once, under QUALITY_LOCK for the time from load to save, and only if an entry was made or a mark set. Nothing
+    is loaded when this run stored no day and the store holds none.
+    The log is changed only if it is demonstrably readable (garmin_personal_finish.log_is_usable: a new archive, or a
+    file with days or a first_day, and no "log unreadable" warning of the loader). Otherwise the whole step is left
+    out: nothing is made, not even the summary/ files, the days stay pending for the next run, the log is written
+    about loudly and had_errors is set (decision E8). summary/ is written only for a day that has none (E9). A failure
+    of the step (an exception, a save that fails) sets had_errors and hides nothing else.
 
 Exit codes: 0 the run ended normally (also with problems on single days, like the collector; also a stop by the user
 and an empty date range), 1 the start failed (nothing was fetched), 2 a stop by the key, Garmin or the call budget,
@@ -58,9 +73,11 @@ Result (dict): exit_code, stop_reason (None, "config", "connect", "key", "rate_l
 "outage", "errors"), message (a fixed text), selected (days chosen for this run), waiting (days left for later runs),
 given_up_before (days left out because they are given up), processed, stored, empty, endpoint_failed, write_failed,
 errors, given_up_now (days that reached the limit in this run), counter_unwritable, stored_incomplete (stored although
-an endpoint failed), marks (the dict of record_personal_days or None), marks_saved (None: nothing to save, True, False:
-the marks could not be saved), had_errors (errors, days the store refused, counters that could not be written, marks failed),
-had_incomplete (days with a failed endpoint, stored or not): what the session log of the collector keeps as
+an endpoint failed), finish (the counts of garmin_personal_finish.apply_personal: summaries, entries, existing, marked,
+no_entry, failed_days, skipped; None when the step did not run or had nothing to do), finish_saved (None: nothing to save
+or not run, True, False: the log was not usable, the step failed or the log could not be saved), had_errors (errors, days
+the store refused, counters that could not be written, a finish step that failed or was left out, days the finish step
+could not enter), had_incomplete (days with a failed endpoint, stored or not): what the session log of the collector keeps as
 "had errors" and "had incomplete" (the entry point of P6.5 uses them the same way).
 
 Known limits (decided with the maintainer on 2026-12-06)
@@ -72,8 +89,15 @@ Known limits (decided with the maintainer on 2026-12-06)
    not stored, no counter) stays at the top of the newest-first list and uses a place of the day budget each time. With as
    many such days as the budget (GARMIN_MAX_DAYS_PER_SESSION, 30 by default) the older days are never reached. The result
    shows it (waiting, had_errors, had_incomplete); a counter for such days is left to P4/P5.
- - A hard abort (power loss) loses the marks of the run's days; the days stay stored. Marking them later belongs to the
-   silo check (P4).
+ - A hard abort (power loss) loses the entries and marks of the run's days; the days stay stored. A day that has no
+   summary/ or no entry is finished again by the next run; a mark that is missing on a day that has an entry belongs
+   to the silo check (P4).
+ - A quality log that the loader restored from a backup says "log unreadable" and stays closed to this step until
+   another program has saved it (decision E8). The same holds for a file that reads as empty.
+ - A summary/ file that exists is never made again here (E9): a day whose summary/ was made from the bulk aggregates
+   gets its Personal values with the resolver of P6 or with regenerate_summaries.
+ - summary/ is written under QUALITY_LOCK (as in garmin_collector._finish_aggregates); a large backlog holds the lock
+   for as long as it takes.
  - The abort after three days and the stop at the call budget are hard stops in a background run (also the stop at a
    missing key, 401 and 429): the documentation round names them as an exception to "No hard stop in background
    pipelines" in GLA_GUIDELINES.md (not yet done, decided with the maintainer on 2026-12-06).
@@ -84,6 +108,7 @@ Nothing in a log line or in the result is a value of a day, the key or a token: 
 fixed texts of the access module.
 """
 
+import copy
 import logging
 from datetime import date, timedelta
 
@@ -91,6 +116,7 @@ import garmin_bulk_writer as bulk
 import garmin_config as cfg
 import garmin_personal_api as papi
 import garmin_personal_day as day_mod
+import garmin_personal_finish as fin
 import garmin_personal_run as prun
 import garmin_personal_writer as writer
 import garmin_quality as quality
@@ -143,7 +169,7 @@ def _new_result() -> dict:
         "selected": 0, "waiting": 0, "given_up_before": 0,
         "processed": 0, "stored": 0, "empty": 0, "endpoint_failed": 0, "write_failed": 0, "errors": 0,
         "given_up_now": 0, "counter_unwritable": 0, "stored_incomplete": 0,
-        "marks": None, "marks_saved": None, "had_errors": False, "had_incomplete": False,
+        "finish": None, "finish_saved": None, "had_errors": False, "had_incomplete": False,
     }
 
 
@@ -175,27 +201,24 @@ def _config_problem(stop_event):
 
 
 def _first_day():
-    """The first day of the archive, worked out in memory only (see the module docstring, step 2)."""
+    """The first day of the archive, worked out in memory only (see the module docstring, step 2). The entries with
+    source "personal" are left out: a shallow copy of the log gets a list without them, the log itself is not changed.
+    A log whose "days" is not a list is handed on as it is (_set_first_day fails on it as before: a start error)."""
     with quality.QUALITY_LOCK:
         data = quality._load_quality_log()
+        days = data.get("days")
+        if isinstance(days, list):
+            data = copy.copy(data)
+            data["days"] = [e for e in days if not (isinstance(e, dict) and e.get("source") == "personal")]
         quality._set_first_day(data, None)
     return data.get("first_day")
 
 
-def _raw_days() -> set:
-    """The ISO days that have a raw file (garmin_raw_YYYY-MM-DD.json) in raw/, from the file names only. Not
-    garmin_sync.get_local_dates: that one also counts summary/ and the legacy folder, and the bulk import makes a
-    summary/ for every day that only the bulk aggregates hold (such a day is no source for the Personal run). A name
-    whose date part is not exactly an ISO day is skipped. An unreadable folder raises OSError (a start error)."""
-    days = set()
-    for path in cfg.RAW_DIR.glob(f"{cfg.RAW_FILE_PREFIX}*.json"):
-        text = path.stem[len(cfg.RAW_FILE_PREFIX):]
-        try:
-            if date.fromisoformat(text).isoformat() == text:
-                days.add(text)
-        except ValueError:
-            pass
-    return days
+def _own_days() -> list:
+    """The days of the Personal store (sorted ISO days), from the file names of personal/raw only. A folder that does not
+    exist has no day; every other listing error is raised (OSError), never read as "no day": an empty answer would let
+    the finish step leave out the days of the store without a word. writer.list_days() is not used: it swallows the error."""
+    return sorted(fin.day_files(cfg.PERSONAL_RAW_DIR, cfg.PERSONAL_FILE_PREFIX))
 
 
 def _prepare(result: dict, stop_event, today: date):
@@ -211,8 +234,8 @@ def _prepare(result: dict, stop_event, today: date):
             _end(result, EXIT_OK, None, _TXT_RANGE_EMPTY)
             return None
 
-        own = writer.list_days()
-        elsewhere = _raw_days() | set(bulk.list_days())
+        own = _own_days()
+        elsewhere = fin.day_files(cfg.RAW_DIR, cfg.RAW_FILE_PREFIX) | set(bulk.list_days())
         empties = writer.load_empty_answers()
         try:
             days, given_up = prun.select_days(today, start, cfg.PERSONAL_WINDOW_DAYS, own, elsewhere, empties,
@@ -308,27 +331,43 @@ def _loop(result: dict, api, days: list, stop_event, today: date, stored: list) 
             return
 
 
-def _mark(result: dict, stored: list) -> None:
-    """Marks the stored days in the quality log: one load, one save, only if an entry was marked. Never raises an Exception."""
-    if not stored:
-        return
+def _finish(result: dict, stored: list) -> None:
+    """The finish step (module docstring, step 8): one load, one save, only if something changed, never over a log that
+    is not usable. Never raises an Exception; the result carries `finish` and `finish_saved`."""
     try:
+        own = _own_days()
+        if not stored and not own:
+            return
         with quality.QUALITY_LOCK:
+            existed = cfg.QUALITY_LOG_FILE.exists()
             data = quality._load_quality_log()
-            marks = quality.record_personal_days(data, stored)
+            if not fin.log_is_usable(data, existed):
+                log.error("  The quality log is not usable (damaged, restored from a backup or empty): the Personal days "
+                          "are stored, but nothing was entered; the next run tries again")
+                result["finish_saved"] = False
+                return
+            changed, counts = fin.apply_personal(data, stored, own)
             saved = True
-            if marks["marked"] > 0:
+            if changed:
                 saved = quality._save_quality_log(data) is not False
     except Exception as e:                                  # noqa: BLE001
-        log.error(f"  The marks in the quality log failed ({type(e).__name__})")
-        result["marks_saved"] = False
+        log.error(f"  The finish step failed ({type(e).__name__})")
+        result["finish_saved"] = False
         return
-    result["marks"] = marks
-    result["marks_saved"] = saved
+    result["finish"] = counts
+    result["finish_saved"] = saved if changed else None
     if not saved:
-        log.error("  The quality log could not be saved (the marks of this run are lost; the days are stored)")
+        log.error("  The quality log could not be saved (the entries and marks of this run are lost; the days are stored)")
     else:
-        log.info(f"  Marks: {marks['marked']} day(s) marked, {marks['no_entry']} without an entry in the quality log")
+        log.info(f"  Finish: {counts['summaries']} summary file(s), {counts['entries']} entry(ies) made, "
+                 f"{counts['marked']} day(s) marked, {counts['failed_days']} day(s) failed")
+
+
+def _flags(result: dict) -> None:
+    """had_errors and had_incomplete, the two flags the entry point of P6.5 hands on (see the module docstring)."""
+    result["had_errors"] = bool(result["errors"] or result["write_failed"] or result["counter_unwritable"]
+                                or result["finish_saved"] is False or (result["finish"] or {}).get("failed_days"))
+    result["had_incomplete"] = bool(result["endpoint_failed"] or result["stored_incomplete"])
 
 
 def _close(api) -> None:
@@ -356,6 +395,9 @@ def run_personal(stop_event=None) -> dict:
     today = date.today()
     days = _prepare(result, stop_event, today)
     if days is None:
+        if result["exit_code"] == EXIT_OK:                  # nothing to fetch, or an empty range: not a start error
+            _finish(result, [])
+            _flags(result)
         return result
 
     api, stored = None, []
@@ -375,11 +417,9 @@ def run_personal(stop_event=None) -> dict:
             _loop(result, api, days, stop_event, today, stored)
     finally:
         _close(api)
-        _mark(result, stored)
+        _finish(result, stored)
 
-    result["had_errors"] = bool(result["errors"] or result["write_failed"] or result["counter_unwritable"]
-                                or result["marks_saved"] is False)
-    result["had_incomplete"] = bool(result["endpoint_failed"] or result["stored_incomplete"])
+    _flags(result)
     if not result["message"]:
         result["message"] = _summary_line(result)
     log.info(f"  {_summary_line(result)}")

@@ -14,7 +14,8 @@ Responsibilities:
     (bulk/aggregates, v1.7.6.1)
 
 No other module writes to raw/ or summary/ directly.
-No API logic, no quality log access, no date strategy logic.
+No API logic, no quality log access, no date strategy logic. (The one use of garmin_quality is the pure
+function assess_quality_fields(), which reads no file; it gives the stages of P3b below.)
 
 Every file is written through atomic_io (the shared atomic-write helper in garmin/): a .tmp file, fsync where
 the file system supports it, os.replace, tried up to five times when the file is locked for a moment. write_day()
@@ -38,6 +39,29 @@ State of the aggregates file:
   unreadable (lock, no access)                  -> nothing is written, False: a summary without the
                                                    export's values must not replace a complete one
 
+Personal source (v1.7.9.4, P3b): a day the Personal store (personal/raw/, garmin_personal_writer, read only here)
+also holds is joined with the API data of raw/ first, then the export fills as above. Per top-level key of the raw
+day garmin_density.merge_sides decides, raw/ first: the higher stage (high, medium, low, failed, from
+quality.assess_quality_fields) wins, at the same stage the side with more real values, a tie goes to raw/. The
+density rule holds between raw/ and the Personal day only; API before export stays. Exceptions: "body_battery" and
+"activities" are not compared, raw/ wins when the key holds anything and the Personal day only fills a gap (the
+Personal form and units are not proven equal; summarize() does not read the Personal body battery). A section both
+sides hold as a dict is then filled field by field from the side that lost (never "activities" and "body_battery":
+they are not compared). With mixed shapes a field of the loser can sit next to the winner's (spo2 with other names;
+max_metrics generic.vo2MaxPreciseValue against a top-level vo2MaxPreciseValue, which summarize() reads first), and a
+section of a loser that belongs to another day (race_predictions) is filled from as well (summarize() does not read
+it). raw/ keeps only what was passed in; the Personal day never reaches raw/. A day with no Personal day (none, damaged, newer schema,
+another date, no value) comes out byte for byte as before P3b.
+State of the Personal day: missing -> as if missing, no message; damaged (the loader warns), newer or unknown
+schema, other date, no value besides the date (this module warns for these three) -> as if missing; unreadable (I/O)
+-> nothing is written, False (resolve_preview: state "unreadable", which garmin_track_migration reports as
+"aggregates_unreadable"). A missing garmin_personal_writer module is an ImportError in _usable_personal() and
+resolve_preview() (loud, never "none"); write_day(), write_summary_only() and rebuild_summary() catch it like any
+error: False, logged. With a Personal day the summary passed to write_day() is replaced, as it is with
+aggregates: a caller's own changes to the summary (a repair, a mirror archive's summary) do not survive for that day.
+resolve_preview() still gives {"state", "export", "summary"}: state and export follow the aggregates only, so a
+Personal day alone is state "none" and a migration does not see it; summary includes the Personal day.
+
 Public functions:
   write_day(normalized, summary, date_str) -> bool
   write_summary_only(summary, date_str)    -> bool
@@ -55,6 +79,7 @@ from datetime import date as _date
 
 import atomic_io as aio
 import garmin_config as cfg
+import garmin_density as density
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +110,32 @@ def _usable_aggregates(date_str: str):
                     f"not usable) — summary derived from the API data only")
         return "none", None
     return "ok", aggregates
+
+
+def _usable_personal(date_str: str):
+    """
+    ("none" | "ok" | "unreadable", raw day | None) of the Personal store for a day (v1.7.9.4, P3b).
+
+    "none": no Personal day, a damaged one (logged by the loader), or one that is not usable: written by a
+    schema this program does not read, naming another day, or without a value besides its date (a warning
+    for these). The day is treated as having none. "unreadable": the file cannot be read for an I/O reason;
+    the caller must not write a summary that lacks the Personal values. "ok": the raw day of the store.
+    A missing garmin_personal_writer module is an ImportError, not "none" (loud, like garmin_bulk_writer).
+    """
+    import garmin_personal_writer as pw
+    state, doc = pw.load_day(date_str)
+    if state == "unreadable":
+        return "unreadable", None
+    if state != "ok":
+        return "none", None
+    version, raw = doc.get("schema_version"), doc.get("raw")
+    if (isinstance(version, bool) or not isinstance(version, int) or version < 1 or version > pw.PERSONAL_SCHEMA_VERSION
+            or not isinstance(raw, dict) or raw.get("date") != date_str
+            or all(_is_empty(v) for k, v in raw.items() if k != "date")):
+        log.warning(f"  Writer: Personal day of {date_str} not used (schema_version {version!r}, date or content "
+                    f"not usable) — summary derived without it")
+        return "none", None
+    return "ok", raw
 
 
 # Sections that keep the whole-key rule (API wins as a whole when not empty, else the export's value):
@@ -136,6 +187,62 @@ def _summarize_resolved(api_raw: dict, aggregates: dict) -> dict:
     return normalizer.summarize(_resolve(api_raw, aggregates))
 
 
+# Keys the Personal day does not win by content (v1.7.9.4, P3b): the form of "body_battery" and the units of
+# "activities" in the Personal answers are not proven equal to the API's, and summarize() does not read the Personal
+# body battery. raw/ wins when the key holds anything; the Personal day only fills a gap. "Holds anything" is this
+# module's _is_empty (0 and False are values), not the truthiness garmin_merge.merge_field uses.
+_FIRST_WINS = ("activities", "body_battery")
+
+
+def _stages(raw: dict) -> dict:
+    """{key: label} of quality.assess_quality_fields(raw): the text labels only (the reserved key _downgrade_reasons holds a dict)."""
+    import garmin_quality as quality
+    return {k: v for k, v in quality.assess_quality_fields(raw).items() if isinstance(v, str)}
+
+
+def _merge_personal(api_raw, personal_raw: dict) -> dict:
+    """
+    The day as one raw dict: the API data of raw/ (api_raw, may be empty or no dict) joined with the Personal day.
+    Per top-level key garmin_density.merge_sides decides, raw/ first (stage, then real values, a tie goes to raw/);
+    the _FIRST_WINS keys are not compared. A section both sides hold as a dict is then filled field by field from
+    the side that lost (_fill_fields, not "activities"): the winner's values stay, only fields it lacks or holds
+    empty come from the other. Neither argument is changed.
+    """
+    api = api_raw if isinstance(api_raw, dict) else {}
+    merged, winners = density.merge_sides(
+        {k: v for k, v in api.items() if k not in _FIRST_WINS},
+        {k: v for k, v in personal_raw.items() if k not in _FIRST_WINS},
+        _stages(api), _stages(personal_raw))
+    for key in _FIRST_WINS:
+        if key in api and not _is_empty(api[key]):
+            merged[key] = api[key]
+        elif key in personal_raw:
+            merged[key] = personal_raw[key]
+        elif key in api:
+            merged[key] = api[key]
+    for key, side in winners.items():
+        if key == "date" or key in _WHOLE_KEY_ONLY:
+            continue
+        won = merged[key]
+        lost = (personal_raw if side == "first" else api).get(key)
+        if isinstance(won, dict) and won and isinstance(lost, dict) and lost:
+            merged[key] = _fill_fields(won, lost)
+    return merged
+
+
+def _summarize_day(api_raw, aggregates, personal_raw) -> dict:
+    """
+    summarize() of the day resolved from the API data, the Personal day (None: there is none) and the export's
+    values (None: there are none). The Personal day joins the API data first, the export fills after.
+    """
+    import garmin_normalizer as normalizer
+    if personal_raw is not None:
+        api_raw = _merge_personal(api_raw, personal_raw)
+    if aggregates is not None:
+        return _summarize_resolved(api_raw, aggregates)
+    return normalizer.summarize(api_raw if isinstance(api_raw, dict) else {})
+
+
 def _raw_for_resolve(date_str: str):
     """(ok, raw): ok is False when a raw file exists but cannot be read (nothing may be derived then)."""
     if not (cfg.RAW_DIR / f"garmin_raw_{date_str}.json").exists():
@@ -172,8 +279,14 @@ def write_day(normalized: dict, summary: dict, date_str: str) -> bool:
             log.error(f"  Writer: {date_str} not written — the aggregates file of the day cannot be read; "
                       f"raw/ and summary/ stay as they are")
             return False
-        if agg_state == "ok":
-            summary = _summarize_resolved(normalized, aggregates)
+        personal_state, personal = _usable_personal(date_str)
+        if personal_state == "unreadable":
+            log.error(f"  Writer: {date_str} not written — the Personal day cannot be read; "
+                      f"raw/ and summary/ stay as they are")
+            return False
+        if agg_state == "ok" or personal_state == "ok":
+            summary = _summarize_day(normalized, aggregates if agg_state == "ok" else None,
+                                     personal if personal_state == "ok" else None)
 
         cfg.RAW_DIR.mkdir(parents=True, exist_ok=True)
         cfg.SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
@@ -240,6 +353,8 @@ def write_summary_only(summary: dict, date_str: str) -> bool:
     v1.7.6.1: a day with an aggregates file in the bulk store gets the resolved summary (API data
     read from raw/, plus the export's values), not the one passed in; an aggregates file that cannot
     be read, or a raw file that exists and cannot be read, writes nothing (False).
+    v1.7.9.4 (P3b): a Personal day of the date joins the API data read from raw/ as in write_day() (raw/ is then
+    read also without aggregates); a Personal day that cannot be read writes nothing (False).
 
     Returns
     -------
@@ -251,12 +366,18 @@ def write_summary_only(summary: dict, date_str: str) -> bool:
             log.error(f"  Writer: summary of {date_str} not written — the aggregates file of the day "
                       f"cannot be read; summary/ stays as it is")
             return False
-        if agg_state == "ok":
+        personal_state, personal = _usable_personal(date_str)
+        if personal_state == "unreadable":
+            log.error(f"  Writer: summary of {date_str} not written — the Personal day cannot be read; "
+                      f"summary/ stays as it is")
+            return False
+        if agg_state == "ok" or personal_state == "ok":
             raw_ok, api_raw = _raw_for_resolve(date_str)
             if not raw_ok:
                 log.error(f"  Writer: summary of {date_str} not written — raw/ cannot be read")
                 return False
-            summary = _summarize_resolved(api_raw, aggregates)
+            summary = _summarize_day(api_raw, aggregates if agg_state == "ok" else None,
+                                     personal if personal_state == "ok" else None)
     except Exception as e:
         log.error(f"  Writer: failed to resolve the summary for {date_str}: {e}")
         return False
@@ -267,12 +388,13 @@ def rebuild_summary(date_str: str) -> bool:
     """
     Derives summary/ of a day from what the archive holds and writes only summary/: the API data
     from raw/ (if the day has a raw file) and the export's values from the bulk store (if the day
-    has an aggregates file), resolved as in write_day(). raw/ and its backup are never touched.
+    has an aggregates file) and the Personal day (if the Personal store holds one), resolved as in write_day().
+    raw/ and its backup are never touched.
 
     This is the way to a summary for a day without a raw file (an imported export day) and to a
     summary that has to be made again (schema migration, repair). Nothing to derive from (neither a
-    raw file nor usable aggregates), an aggregates or raw file that cannot be read, or a write
-    error: False (logged). A date that is no date: False.
+    raw file nor usable aggregates nor a Personal day), an aggregates, Personal or raw file that cannot be
+    read, or a write error: False (logged). A date that is no date: False.
     """
     try:
         _date.fromisoformat(date_str)
@@ -284,15 +406,20 @@ def rebuild_summary(date_str: str) -> bool:
         if agg_state == "unreadable":
             log.error(f"  Writer: summary of {date_str} not rebuilt — the aggregates file of the day cannot be read")
             return False
+        personal_state, personal = _usable_personal(date_str)
+        if personal_state == "unreadable":
+            log.error(f"  Writer: summary of {date_str} not rebuilt — the Personal day cannot be read")
+            return False
         raw_ok, api_raw = _raw_for_resolve(date_str)
         if not raw_ok:
             log.error(f"  Writer: summary of {date_str} not rebuilt — raw/ cannot be read")
             return False
-        if agg_state != "ok" and not api_raw:
+        if agg_state != "ok" and personal_state != "ok" and not api_raw:
             log.debug(f"  Writer.rebuild_summary: nothing to derive a summary from for {date_str}")
             return False
-        if agg_state == "ok":
-            summary = _summarize_resolved(api_raw, aggregates)
+        if agg_state == "ok" or personal_state == "ok":
+            summary = _summarize_day(api_raw, aggregates if agg_state == "ok" else None,
+                                     personal if personal_state == "ok" else None)
         else:
             import garmin_normalizer as normalizer
             summary = normalizer.summarize(api_raw)
@@ -311,20 +438,25 @@ def resolve_preview(api_raw: dict, date_str: str) -> dict:
       state    "ok"          the day has a usable aggregates file; "export" holds its values normalised
                              like an import day, "summary" the resolved summary write_day() would write
                "none"        no usable aggregates file (missing, damaged, newer schema): "export" None,
-                             "summary" is summarize() of api_raw alone
-               "unreadable"  the aggregates file cannot be read (I/O): "export" and "summary" are None —
-                             write_day() would write nothing
+                             "summary" is summarize() of api_raw alone (plus the Personal day, see below)
+               "unreadable"  the aggregates file or the Personal day cannot be read (I/O): "export" and "summary"
+                             are None — write_day() would write nothing
+    v1.7.9.4 (P3b): "summary" includes the Personal day of the date when the store holds a usable one; "state" and
+    "export" follow the aggregates only (a Personal day alone is state "none").
     """
     import garmin_normalizer as normalizer
     state, aggregates = _usable_aggregates(date_str)
     if state == "unreadable":
         return {"state": "unreadable", "export": None, "summary": None}
+    personal_state, personal = _usable_personal(date_str)
+    if personal_state == "unreadable":
+        return {"state": "unreadable", "export": None, "summary": None}
+    personal_raw = personal if personal_state == "ok" else None
     if state == "ok":
         return {"state": "ok",
                 "export": normalizer.normalize(copy.deepcopy(aggregates), source="bulk"),
-                "summary": _summarize_resolved(api_raw, aggregates)}
-    return {"state": "none", "export": None,
-            "summary": normalizer.summarize(api_raw if isinstance(api_raw, dict) else {})}
+                "summary": _summarize_day(api_raw, aggregates, personal_raw)}
+    return {"state": "none", "export": None, "summary": _summarize_day(api_raw, None, personal_raw)}
 
 
 def restore_day_files(date_str: str, raw_bytes=None, summary_bytes=None) -> bool:
