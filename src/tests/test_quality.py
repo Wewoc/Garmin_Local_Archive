@@ -852,6 +852,93 @@ with patch.object(sys.modules["quality._io"], "_save_quality_log") as _ag_sv:
           and _ag3["days"][0]["bulk"] == {"aggregates": _tl_today} and quality.record_bulk_aggregates(_ag3, []) == 0
           and _ag_sv.call_count == 0)
 
+# record_personal_days (v1.7.9.3, P2b) — the mark of the personal store, in a key of its own; never creates an entry
+import datetime as _dt_pd
+_pd = json.loads(json.dumps(_tl_orig))
+_pd["days"][0]["personal"] = {"fetched": "2026-10-01", "note": "x"}      # a dict: keeps its other keys, fetched is renewed
+_pd["days"][1]["personal"] = "garbage"                                   # not a dict: replaced, never crashes
+_pd["days"][2]["bulk"] = {"intraday": "2026-10-01"}                      # another mark must survive
+_pd_orig = json.loads(json.dumps(_pd))
+_pd_sum_before = quality._compute_checksum(_pd)
+_pd_asked = [date(2019, 1, 1), "2019-01-02", "2019-01-03", "2030-01-01"]
+with patch.object(sys.modules["quality._io"], "_save_quality_log") as _pd_sv:
+    _pd_r = quality.record_personal_days(_pd, _pd_asked)
+    check("record_personal_days: returns marked 3, no_entry 1 (2030-01-01), skipped 0",
+          _pd_r == {"marked": 3, "no_entry": 1, "skipped": 0})
+    check("record_personal_days: the mark is {'fetched': today}; a dict keeps its other keys, a non-dict is replaced, last_checked is today",
+          _pd["days"][0]["personal"] == {"fetched": _tl_today, "note": "x"}
+          and _pd["days"][1]["personal"] == {"fetched": _tl_today}
+          and _pd["days"][2]["personal"] == {"fetched": _tl_today}
+          and all(e["last_checked"] == _tl_today for e in _pd["days"]))
+    check("record_personal_days: nothing but personal and last_checked changes (quality, reason, source, write, recheck, attempts, fields, bulk), no entry is created",
+          all({k: v for k, v in a.items() if k not in ("personal", "last_checked")} == {k: v for k, v in b.items() if k not in ("personal", "last_checked")}
+              for a, b in zip(_pd["days"], _pd_orig["days"]))
+          and _pd["days"][2]["bulk"] == {"intraday": "2026-10-01"} and len(_pd["days"]) == 3)
+    check("record_personal_days: the log checksum (date/quality/source/write) stays the same",
+          quality._compute_checksum(_pd) == _pd_sum_before)
+    check("record_personal_days: a second call marks the same days again with the same result (idempotent)",
+          quality.record_personal_days(_pd, _pd_asked) == _pd_r and _pd["days"][0]["personal"] == {"fetched": _tl_today, "note": "x"})
+    check("record_personal_days: an empty list marks nothing and reports nothing",
+          quality.record_personal_days(_pd, []) == {"marked": 0, "no_entry": 0, "skipped": 0})
+    check("record_personal_days: a day listed twice marks its entry once; a date object and the same ISO text are one day",
+          quality.record_personal_days({"days": [{"date": "2019-01-01"}]}, [date(2019, 1, 1), "2019-01-01"])
+          == {"marked": 1, "no_entry": 0, "skipped": 0})
+    _pd_dup = {"days": [{"date": "2019-01-01"}, {"date": "2019-01-01"}]}
+    check("record_personal_days: two entries of the same date are both marked (as the bulk marks do)",
+          quality.record_personal_days(_pd_dup, ["2019-01-01"]) == {"marked": 2, "no_entry": 0, "skipped": 0}
+          and all(e["personal"] == {"fetched": _tl_today} for e in _pd_dup["days"]))
+    _pd_empty = {}
+    check("record_personal_days: a log without a 'days' key: nothing is created, the day counts as without entry",
+          quality.record_personal_days(_pd_empty, ["2019-01-01"]) == {"marked": 0, "no_entry": 1, "skipped": 0} and _pd_empty == {})
+    _pd_ok = False
+    for _pd_bad_days in ({"a": 1}, None, "2019-01-01", 5):
+        try:
+            quality.record_personal_days({"days": _pd_bad_days}, ["2019-01-01"])
+        except TypeError:
+            _pd_ok = True
+        else:
+            _pd_ok = False
+            break
+    check("record_personal_days: a log whose 'days' is not a list (dict, None, text, number) raises TypeError", _pd_ok)
+
+    # input that is no calendar day: skipped, counted, never marks, never logged with its value
+    _pd_e = {"days": [{"date": "2026-01-01", "quality": "high", "source": "api"}]}
+    _pd_e_orig = json.loads(json.dumps(_pd_e))
+    _pd_bad = [_dt_pd.datetime(2026, 1, 1, 10, 0), "2026-W01-1", "20260101", " 2026-01-01", "2026-01-01 ", "2026-1-1",
+               "\u0662\u0660\u0662\u0666-\u0660\u0661-\u0660\u0661", "", None, 3, b"2026-01-01", 20260101, "2026-02-30"]
+    with patch.object(sys.modules["quality._maint"], "log") as _pd_log:
+        _pd_br = quality.record_personal_days(_pd_e, _pd_bad)
+    check("record_personal_days: a datetime, a week date, basic format, blanks, short form, other digits, empty, None, numbers, bytes and an impossible day are all skipped (13)",
+          _pd_br == {"marked": 0, "no_entry": 0, "skipped": 13} and _pd_e == _pd_e_orig)
+    _pd_msg = " ".join(str(c.args[0]) for c in _pd_log.warning.call_args_list)
+    check("record_personal_days: the skip is logged once, with the number and without any of the values",
+          _pd_log.warning.call_count == 1 and "13" in _pd_msg and "2026-W01-1" not in _pd_msg and "2026-02-30" not in _pd_msg)
+    with patch.object(sys.modules["quality._maint"], "log") as _pd_log2:
+        quality.record_personal_days({"days": []}, ["2019-01-01"])
+    check("record_personal_days: nothing is logged when nothing is skipped", _pd_log2.warning.call_count == 0)
+    with patch.object(sys.modules["quality._maint"], "log") as _pd_log3:
+        _pd_r3 = quality.record_personal_days({"days": [{"date": "2019-01-01"}]}, ["2019-01-01", "bad"])
+    check("record_personal_days: a single skipped item is logged too, once",
+          _pd_r3 == {"marked": 1, "no_entry": 0, "skipped": 1} and _pd_log3.warning.call_count == 1)
+    check("record_personal_days: never saves the log (the caller saves once)", _pd_sv.call_count == 0)
+
+# the mark survives save, load and a later regular upsert (a switch from B back to A on the same day), and the log is not flagged as damaged
+with _isolated_log_env("personal_mark_survives"):
+    _pdl = {"first_day": "2019-01-01", "devices": [], "days": [
+        {"date": "2019-01-01", "quality": "high", "source": "api", "write": True, "recheck": False, "attempts": 0,
+         "last_checked": "2024-01-01", "last_attempt": None, "fields": {"steps": "high"}, "device_id": None, "device_name": ""}]}
+    quality.record_personal_days(_pdl, ["2019-01-01"])
+    _pdl_sum = quality._compute_checksum(_pdl)
+    quality._save_quality_log(_pdl)
+    _pdl_loaded = quality._load_quality_log()
+    check("record_personal_days: the mark survives save and load, the log is not flagged as damaged, the stored checksum is the one without the mark",
+          _pdl_loaded["days"][0]["personal"] == {"fetched": _tl_today} and _pdl_loaded["integrity_warnings"] == []
+          and _pdl_loaded["_checksum"] == _pdl_sum)
+    quality.record_attempt(_pdl_loaded, date(2019, 1, 1), "high", "again", written=True, source="api")
+    quality._save_quality_log(_pdl_loaded)
+    check("record_personal_days: a later regular upsert of the same day (Build A fetches again) keeps the mark",
+          quality._load_quality_log()["days"][0]["personal"] == {"fetched": _tl_today})
+
 # E17: a per-day field the log does not know survives load, save and the regular upsert
 with _isolated_log_env("bulk_field_e17"):
     _e17 = {"first_day": "2019-01-01", "devices": [], "days": [

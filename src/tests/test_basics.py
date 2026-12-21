@@ -61,12 +61,45 @@ check("bulk day file name cannot clash with a raw day file name",
       cfg.BULK_FILE_PREFIX != cfg.RAW_FILE_PREFIX and not cfg.RAW_FILE_PREFIX.startswith(cfg.BULK_FILE_PREFIX)
       and not cfg.BULK_FILE_PREFIX.startswith(cfg.RAW_FILE_PREFIX))
 
+# v1.7.9.3 — Personal store paths (sole owner: garmin_personal_writer.py)
+check("PERSONAL_DIR derived",            cfg.PERSONAL_DIR == _TMPDIR / "garmin_data" / "personal")
+check("PERSONAL_RAW_DIR derived",        cfg.PERSONAL_RAW_DIR == _TMPDIR / "garmin_data" / "personal" / "raw")
+check("PERSONAL_SOURCE_DIR derived",     cfg.PERSONAL_SOURCE_DIR == _TMPDIR / "garmin_data" / "personal" / "source")
+check("PERSONAL_FILE_PREFIX",            cfg.PERSONAL_FILE_PREFIX == "garmin_personal_")
+check("PERSONAL_SOURCE_FILE_PREFIX",     cfg.PERSONAL_SOURCE_FILE_PREFIX == "garmin_personal_source_")
+# v1.7.9.3 (P2c-1) — the counter file of the Personal run and the window of its access
+check("PERSONAL_EMPTY_FILE_NAME is a plain name, not a day file name, and is not derived from PERSONAL_DIR",
+      cfg.PERSONAL_EMPTY_FILE_NAME == "personal_empty_answers.json"
+      and cfg.PERSONAL_EMPTY_FILE_NAME == Path(cfg.PERSONAL_EMPTY_FILE_NAME).name
+      and not cfg.PERSONAL_EMPTY_FILE_NAME.startswith(cfg.PERSONAL_FILE_PREFIX))
+check("PERSONAL_WINDOW_DAYS is 130 (concept decision 9) and an int",
+      cfg.PERSONAL_WINDOW_DAYS == 130 and isinstance(cfg.PERSONAL_WINDOW_DAYS, int) and not isinstance(cfg.PERSONAL_WINDOW_DAYS, bool))
+check("personal store is separate from the API store and the bulk store (not inside raw/source/summary/bulk)",
+      cfg.PERSONAL_DIR.parent == cfg.GARMIN_DIR
+      and all(d != p and d not in p.parents
+              for d in (cfg.RAW_DIR, cfg.SOURCE_DIR, cfg.SUMMARY_DIR, cfg.BULK_DIR)
+              for p in (cfg.PERSONAL_DIR, cfg.PERSONAL_RAW_DIR, cfg.PERSONAL_SOURCE_DIR)))
+check("personal raw and source folders are two folders inside the personal store",
+      cfg.PERSONAL_RAW_DIR != cfg.PERSONAL_SOURCE_DIR
+      and cfg.PERSONAL_DIR in cfg.PERSONAL_RAW_DIR.parents and cfg.PERSONAL_DIR in cfg.PERSONAL_SOURCE_DIR.parents)
+check("personal day file names cannot clash with the raw or the bulk day file names",
+      cfg.PERSONAL_FILE_PREFIX not in (cfg.RAW_FILE_PREFIX, cfg.BULK_FILE_PREFIX, cfg.BULK_AGG_FILE_PREFIX)
+      and not cfg.RAW_FILE_PREFIX.startswith(cfg.PERSONAL_FILE_PREFIX) and not cfg.PERSONAL_FILE_PREFIX.startswith(cfg.RAW_FILE_PREFIX)
+      and not cfg.BULK_FILE_PREFIX.startswith(cfg.PERSONAL_FILE_PREFIX) and not cfg.PERSONAL_FILE_PREFIX.startswith(cfg.BULK_FILE_PREFIX))
+
 # SYNC_DATES parsing
 os.environ["GARMIN_SYNC_DATES"] = "2024-01-01,2024-01-02,bad-date"
 importlib.reload(cfg)
 check("SYNC_DATES: 2 valid parsed",     cfg.SYNC_DATES is not None and len(cfg.SYNC_DATES) == 2)
 check("SYNC_DATES: invalid skipped",    date(2024, 1, 1) in cfg.SYNC_DATES)
 os.environ["GARMIN_SYNC_DATES"] = ""
+importlib.reload(cfg)
+
+# PERSONAL_WINDOW_DAYS is a constant, not an environment variable (a variable would need an entry in the controller's lists)
+os.environ["_".join(["GARMIN", "PERSONAL", "WINDOW", "DAYS"])] = "7"
+importlib.reload(cfg)
+check("PERSONAL_WINDOW_DAYS ignores the environment (a constant)", cfg.PERSONAL_WINDOW_DAYS == 130)
+del os.environ["_".join(["GARMIN", "PERSONAL", "WINDOW", "DAYS"])]
 importlib.reload(cfg)
 
 # ENV reload — BASE_DIR folgt GARMIN_OUTPUT_DIR nach reload
@@ -77,6 +110,8 @@ check("config reload: BASE_DIR follows ENV",        cfg.BASE_DIR == _TMPDIR2)
 check("config reload: GARMIN_TOKEN_FILE under BASE", str(cfg.GARMIN_TOKEN_FILE).startswith(str(_TMPDIR2)))
 check("config reload: bulk dirs follow ENV",         cfg.BULK_RAW_DIR == _TMPDIR2 / "garmin_data" / "bulk" / "raw"
                                                      and cfg.BULK_SOURCE_DIR == _TMPDIR2 / "garmin_data" / "bulk" / "source")
+check("config reload: personal dirs follow ENV",     cfg.PERSONAL_RAW_DIR == _TMPDIR2 / "garmin_data" / "personal" / "raw"
+                                                     and cfg.PERSONAL_SOURCE_DIR == _TMPDIR2 / "garmin_data" / "personal" / "source")
 os.environ["GARMIN_OUTPUT_DIR"] = str(_TMPDIR)
 importlib.reload(cfg)
 shutil.rmtree(_TMPDIR2, ignore_errors=True)

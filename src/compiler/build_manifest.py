@@ -88,6 +88,10 @@ SHARED_SCRIPTS = [
     "garmin/garmin_personal_key.py",   # v1.7.9.2 — the encrypted Personal API key store (P1a)
     "garmin/garmin_personal_api.py",   # v1.7.9.2 — the Personal API access module (P1b)
     "garmin/garmin_personal_adapter.py",   # v1.7.9.2 — the adapter from Personal API answers into the raw day (P1c)
+    "garmin/garmin_personal_writer.py",    # v1.7.9.3 — the Personal store, sole writer of personal/ (P2a)
+    "garmin/garmin_personal_run.py",       # v1.7.9.3 — the Personal run: which days to fetch (P2c-1)
+    "garmin/garmin_personal_day.py",       # v1.7.9.3 — the Personal run: one day, fetch + judge + store (P2c-2a)
+    "garmin/garmin_personal_orchestrator.py",  # v1.7.9.3 — the Personal run: days, connect, loop, marks, exit code (P2c-2b-2)
     "garmin/garmin_validator.py",
     "garmin/garmin_normalizer.py",
     "garmin/garmin_quality.py",
@@ -327,12 +331,17 @@ SCRIPT_SIGNATURES_BASE = {
                                           "def store_day", "def empty_summary", "def inventory_lines", "def compare_day", "def comparison_lines"],
     "garmin/garmin_bulk_rebuild.py": ["def run_aggregates_rebuild", "def format_summary"],
     "garmin/garmin_quality.py":    ["from quality._maint import", "QUALITY_LOCK", "record_bulk_intraday", "unmarked_bulk_days", "catch_up_bulk_intraday",
-                                   "record_bulk_aggregates", "catch_up_bulk_aggregates"],
+                                   "record_bulk_aggregates", "catch_up_bulk_aggregates", "record_personal_days"],
     "garmin/garmin_config.py":     ["GARMIN_EMAIL"],
     "garmin/garmin_security.py":   ["def load_token", "def save_token"],
     "garmin/garmin_personal_key.py": ["def store_key", "def load_key", "def get_key_status"],  # v1.7.9.2
     "garmin/garmin_personal_api.py": ["def connect", "def fetch_day", "def fetch_range"],      # v1.7.9.2 (P1b)
     "garmin/garmin_personal_adapter.py": ["def build_raw", "def device_ids"],                  # v1.7.9.2 (P1c)
+    "garmin/garmin_personal_writer.py": ["def write_day", "def load_day", "def load_source", "def list_days", "def list_source_days",
+                                         "def load_empty_answers", "def record_empty_answer", "def reset_empty_answer"],  # v1.7.9.3 (P2a, P2c-1)
+    "garmin/garmin_personal_run.py": ["def select_days"],                                                                # v1.7.9.3 (P2c-1)
+    "garmin/garmin_personal_day.py": ["def fetch_answers", "def process_day"],                                           # v1.7.9.3 (P2c-2a)
+    "garmin/garmin_personal_orchestrator.py": ["def run_personal"],                                                      # v1.7.9.3 (P2c-2b-2)
     "garmin/garmin_normalizer.py": ["def normalize", "def summarize", "def own_day_prediction"],
     "garmin/garmin_validator.py":  ["def validate", "def reload_schema", "def current_version"],
     "garmin/garmin_writer.py":     ["def write_day", "def read_raw", "def read_summary", "def rebuild_summary", "def resolve_preview", "def restore_day_files"],

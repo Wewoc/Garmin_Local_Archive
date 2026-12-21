@@ -1442,6 +1442,46 @@ _k2_pa_src = Path(_ROOT / "app" / "panel_archive.py").read_text(encoding="utf-8"
 check("K2 panel_archive: the Source line has no literal window ('/180d' or '/130d')",
       "/180d" not in _k2_pa_src and "/130d" not in _k2_pa_src and "def _source_status_text(" in _k2_pa_src)
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  28. P2b (v1.7.9.3) — the personal mark changes no timer's candidates
+# ══════════════════════════════════════════════════════════════════════════════
+section("28. P2b — record_personal_days leaves the candidate lists of all seven timers as they are")
+
+import copy as _copy_p2b
+
+_p2b_entries = [
+    {"date": _k2_day(20).isoformat(), "source": "api", "quality": "failed", "recheck": True},                 # repair, source_backfill
+    {"date": _k2_day(21).isoformat(), "source": "bulk", "quality": "standard", "recheck": True},               # bulk_recheck
+    {"date": _k2_day(22).isoformat(), "source": "api", "quality": "standard", "recheck": True},                # quality, source_backfill
+    {"date": _k2_day(23).isoformat(), "source": "api", "quality": "high", "fields": {"heart_rates": "high"}},  # source_backfill, steps_backfill
+    {"date": _k2_day(24).isoformat(), "source": "bulk", "quality": "standard", "fields": {}},                  # bulk_field_backfill
+    {"date": _k2_day(25).isoformat(), "source": "personal", "quality": "standard", "recheck": True},           # quality (K2 pins it)
+    {"date": _k2_day(26).isoformat(), "source": "legacy", "quality": "high", "write": False},                  # no timer
+]
+_p2b_timers = ("timer_run_repair", "timer_run_bulk_recheck", "timer_run_quality", "timer_run_source_backfill",
+               "timer_run_steps_backfill", "timer_run_bulk_field_backfill", "timer_run_fill")
+
+
+def _p2b_lists(name, entries):
+    s = _k2_base(name, entries)
+    return {t: getattr(controller_mod, t)(s) for t in _p2b_timers}
+
+
+_p2b_before = _p2b_lists("p2b_before", _p2b_entries)
+_p2b_log = {"days": _copy_p2b.deepcopy(_p2b_entries)}
+_p2b_ret = _gq.record_personal_days(_p2b_log, [e["date"] for e in _p2b_entries] + [_k2_day(40).isoformat()])
+_p2b_after = _p2b_lists("p2b_after", _p2b_log["days"])
+check("P2b the guard: every entry carries the mark and a mark of today, the extra day without an entry was counted and not created",
+      _p2b_ret == {"marked": 7, "no_entry": 1, "skipped": 0} and len(_p2b_log["days"]) == 7
+      and all(e["personal"] == {"fetched": _dt.date.today().isoformat()} for e in _p2b_log["days"]))
+check("P2b every timer had candidates before the mark (the comparison is not empty)",
+      all(_p2b_before[t] for t in _p2b_timers))
+check("P2b repair, bulk_recheck and quality: the written-out candidates",
+      _p2b_before["timer_run_repair"] == [_k2_day(20)] and _p2b_before["timer_run_bulk_recheck"] == [_k2_day(21)]
+      and _p2b_before["timer_run_quality"] == [_k2_day(25), _k2_day(22)])
+check("P2b the mark changes no candidate list of the seven timers (repair, bulk_recheck, quality, source_backfill, steps_backfill, bulk_field_backfill, fill)",
+      _p2b_after == _p2b_before)
+
 # ── Cleanup ────────────────────────────────────────────────────────────────────
 shutil.rmtree(_TMPDIR, ignore_errors=True)
 

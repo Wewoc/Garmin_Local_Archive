@@ -108,6 +108,20 @@ BULK_RAW_BACKUP_DIR    = BULK_BACKUP_DIR / "raw"
 BULK_AGG_BACKUP_DIR    = BULK_BACKUP_DIR / "aggregates"
 BULK_SOURCE_BACKUP_DIR = BULK_BACKUP_DIR / "source"
 
+# Personal store (sole owner: garmin_personal_writer.py, v1.7.9.3)
+# Data of the Personal API, kept apart from the API store and the bulk store: one JSON file per day in
+# personal/source/ (the answers as they came) and in personal/raw/ (the raw day built from them). Written
+# only by the Personal API run; raw/, source/, summary/ and bulk/ stay untouched by it.
+# PERSONAL_EMPTY_FILE_NAME is the file of the empty-answer counters of the Personal run: a name only, it sits in
+# the root of PERSONAL_DIR (not in raw/ or source/). The path is built by garmin_personal_writer (its sole
+# owner) when it is used, so that a changed PERSONAL_DIR is followed.
+PERSONAL_DIR                = GARMIN_DIR / "personal"
+PERSONAL_RAW_DIR            = PERSONAL_DIR / "raw"
+PERSONAL_SOURCE_DIR         = PERSONAL_DIR / "source"
+PERSONAL_FILE_PREFIX        = "garmin_personal_"
+PERSONAL_SOURCE_FILE_PREFIX = "garmin_personal_source_"
+PERSONAL_EMPTY_FILE_NAME    = "personal_empty_answers.json"
+
 # Live snapshot (sole owner: garmin_live_fetch.py, planned v1.6.5)
 # Single-file snapshot of the current day — no per-day history, overwritten
 # on every fetch. Not part of the raw/summary archive.
@@ -239,6 +253,13 @@ MAX_DAYS_PER_SESSION = int(os.environ.get("GARMIN_MAX_DAYS_PER_SESSION", "30"))
 # by the daily run. A constant, not an environment variable; the counting rules live in garmin_collector.py,
 # the decision "catch this day up?" in quality/_maint.py (should_catch_up).
 EMPTY_ANSWER_LIMIT = 2
+
+# Personal API: a day another source (raw, bulk) already holds is fetched again from the Personal API only while
+# it is younger than this many days (the day d counts as younger when d >= today - PERSONAL_WINDOW_DAYS; the
+# same convention as INTRADAY_RETRY_WINDOW_DAYS). A day that no source holds is not bound by this window, only
+# by the empty-answer counter (EMPTY_ANSWER_LIMIT). A constant, not an environment variable (concept decision 9,
+# 123 days plus a margin); used by garmin_personal_run.select_days.
+PERSONAL_WINDOW_DAYS = 130
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  MCP (v1.7)

@@ -56,6 +56,16 @@ Do not copy the pattern into another module: `tests/test_static.py` section 7 fa
 When a test has to make a write fail or a file look locked, patch `os.replace` or `os.fsync` (the helper uses the `os` module, so a patch on the module name works) and `time.sleep` (the retry pauses); a patch of `Path.write_text` or `json.dump` of the old code no longer reaches the write.
 Tools outside the repo: the Cosmic Ray runner has entries for `atomic_io` and the converted modules (`MAINTENANCE_MUTATION.md`, round v1.7.8.2) and the Netz-2 delta tool hashes `quality/_io.py` and `atomic_io.py` for `garmin_quality` and `atomic_io.py` for `garmin_bulk_writer`.
 
+### Personal store (v1.7.9.3) — known open point
+
+`garmin/garmin_personal_writer.py` is the sole writer of `garmin_data/personal/raw/` and `garmin_data/personal/source/`. One point is open on purpose (found 2026-12-04, decided by the maintainer the same day); it is written down here so that nobody discovers it again.
+
+**A stored file whose `schema_version` is not an integer is replaced.** In `_plan()` a readable day file whose version is a text, a bool, `null`, a float or missing counts as "not a version of this module" and is written again, even by answers that hold fewer values than the stored ones (the rule "source/ is never replaced by fewer values" does not reach it). A damaged file (no JSON, no object) is replaced as well; an integer above the current version is the opposite case and is never replaced (`KEPT`). `garmin_bulk_writer` treats a non-integer version the same way (`day_status`).
+
+Why it was accepted: the writer swaps every file atomically (temporary file, then replace), so a half-written file with a valid JSON head cannot come from the writer itself; a truncated file is no valid JSON and counts as damaged anyway. What is left is a hand edit, a foreign tool, or a later program version that counts its versions differently (for example `"2.0"`), the only case with a real loss. The alternative that was weighed: treat a non-integer version like a newer schema (`KEPT`, a warning with the date and the way out: check or delete the file by hand). It is small (a new result of `_plan()`, a branch in `write_day()`, the four test cases in `tests/test_personal_writer.py` that expect "the file is replaced" turn around) and was not built because the case is hypothetical.
+
+If it ever happens: `raw/` can be built again from `source/`; the answers in `source/` can only be had again by a new fetch, which may hold fewer values. A repair does not belong in the writer (it builds no raw day); it belongs in a check of the Personal store that reports files without a valid version and repairs them the way the other repairs do (in the app, found by content, dry run, safety copy).
+
 ### garmin/quality/ — known design decisions
 
 `_safe_get()` is defined separately in both `_io.py` and `_assess.py` — intentional

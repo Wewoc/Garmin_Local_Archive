@@ -569,6 +569,68 @@ def catch_up_bulk_aggregates(data: dict, days) -> int:
     return record_bulk_aggregates(data, unmarked_bulk_days(data, days, "aggregates"))
 
 
+def _iso_day(value):
+    """The ISO text of a calendar day given as a date or as "YYYY-MM-DD", else None (a datetime, a week date, other digits, a blank, a number)."""
+    if isinstance(value, datetime):
+        return None
+    if isinstance(value, date):
+        return value.isoformat()
+    if not isinstance(value, str):
+        return None
+    try:
+        if date.fromisoformat(value).isoformat() == value:
+            return value
+    except ValueError:
+        pass
+    return None
+
+
+def record_personal_days(data: dict, days) -> dict:
+    """
+    Marks days that are in the personal store (garmin_data/personal, v1.7.9.3, P2b):
+    `entry["personal"]["fetched"]` = today's date and `last_checked` = today (what makes the MCP
+    cache read the day again). Same contract as record_bulk_intraday(), in the key of its own.
+
+    Only `entry["personal"]` and `last_checked` are set, on an entry of any source. `quality`,
+    `reason`, `source`, `write`, `recheck`, `attempts`, `fields` and every other key stay as they
+    are, so the log checksum (date/quality/source/write) does not change either and no timer
+    filter sees a difference: Build B never writes the main fields of a day of Build A. A
+    `personal` value that is not a dict is replaced, a dict keeps its other keys.
+
+    A day without an entry is skipped and counted, never created. The entry of a day that only
+    the personal store has comes with the resolver (P3), which writes the summary and the main
+    fields and takes the label from the resolved content.
+
+    `days`: iterable of date objects or ISO strings (YYYY-MM-DD). Anything else (a datetime, a
+    week date, other digits, a number) is skipped, counted and logged without its value.
+    Returns {"marked": entries marked, "no_entry": days without an entry, "skipped": items that
+    are no calendar day}. Does NOT save: the caller holds QUALITY_LOCK from load to save and saves
+    once. A log whose "days" is not a list raises TypeError.
+    """
+    today_str = date.today().isoformat()
+    wanted, skipped = set(), 0
+    for item in days:
+        day_str = _iso_day(item)
+        if day_str is None:
+            skipped += 1
+        else:
+            wanted.add(day_str)
+    if skipped:
+        log.warning(f"  record_personal_days: {skipped} item(s) of the day list are no calendar day (YYYY-MM-DD) and were skipped")
+    entries = data.get("days", [])
+    if not isinstance(entries, list):
+        raise TypeError("record_personal_days: the quality log's 'days' is not a list")
+    marked, seen = 0, set()
+    for entry in entries:
+        if entry.get("date") in wanted:
+            seen.add(entry["date"])
+            personal = entry.get("personal")
+            entry["personal"] = {**personal, "fetched": today_str} if isinstance(personal, dict) else {"fetched": today_str}
+            entry["last_checked"] = today_str
+            marked += 1
+    return {"marked": marked, "no_entry": len(wanted - seen), "skipped": skipped}
+
+
 def record_field_backfill_failure(data: dict, day: date, field: str) -> int:
     """
     Increments the failed-attempt counter for one field's backfill pass

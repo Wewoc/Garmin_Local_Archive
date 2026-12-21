@@ -88,6 +88,10 @@ Run-And-Tee "python" @("tests/test_redact.py")          "test_redact.py"
 Run-And-Tee "python" @("tests/test_personal_key.py")          "test_personal_key.py"           # v1.7.9.2 — the Personal API key store (P1a)
 Run-And-Tee "python" @("tests/test_personal_api.py")          "test_personal_api.py"           # v1.7.9.2 — the Personal API access module (P1b)
 Run-And-Tee "python" @("tests/test_personal_adapter.py")          "test_personal_adapter.py"           # v1.7.9.2 — the Personal API adapter into the raw day (P1c)
+Run-And-Tee "python" @("tests/test_personal_writer.py")           "test_personal_writer.py"            # v1.7.9.3 — the Personal store (P2a, P2c-1)
+Run-And-Tee "python" @("tests/test_personal_run.py")              "test_personal_run.py"               # v1.7.9.3 — the Personal run: which days to fetch (P2c-1)
+Run-And-Tee "python" @("tests/test_personal_day.py")              "test_personal_day.py"               # v1.7.9.3 — the Personal run: one day (P2c-2a)
+Run-And-Tee "python" @("tests/test_personal_orchestrator.py")     "test_personal_orchestrator.py"      # v1.7.9.3 — the Personal run: days, connect, loop, marks (P2c-2b-2)
 Run-And-Tee "python" @("tests/test_api_capability.py")          "test_api_capability.py"
 Run-And-Tee "python" @("tests/test_normalizer.py")          "test_normalizer.py"
 Run-And-Tee "python" @("tests/test_validator.py")          "test_validator.py"
