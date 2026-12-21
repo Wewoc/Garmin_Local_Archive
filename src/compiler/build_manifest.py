@@ -85,6 +85,9 @@ SHARED_SCRIPTS = [
     "garmin/atomic_io.py",             # v1.7.8.2 — the one atomic-write helper (Block 8), leaf node; in garmin/ so that a script in garmin/ finds it
     "garmin/garmin_api.py",
     "garmin/garmin_security.py",
+    "garmin/garmin_personal_key.py",   # v1.7.9.2 — the encrypted Personal API key store (P1a)
+    "garmin/garmin_personal_api.py",   # v1.7.9.2 — the Personal API access module (P1b)
+    "garmin/garmin_personal_adapter.py",   # v1.7.9.2 — the adapter from Personal API answers into the raw day (P1c)
     "garmin/garmin_validator.py",
     "garmin/garmin_normalizer.py",
     "garmin/garmin_quality.py",
@@ -327,6 +330,9 @@ SCRIPT_SIGNATURES_BASE = {
                                    "record_bulk_aggregates", "catch_up_bulk_aggregates"],
     "garmin/garmin_config.py":     ["GARMIN_EMAIL"],
     "garmin/garmin_security.py":   ["def load_token", "def save_token"],
+    "garmin/garmin_personal_key.py": ["def store_key", "def load_key", "def get_key_status"],  # v1.7.9.2
+    "garmin/garmin_personal_api.py": ["def connect", "def fetch_day", "def fetch_range"],      # v1.7.9.2 (P1b)
+    "garmin/garmin_personal_adapter.py": ["def build_raw", "def device_ids"],                  # v1.7.9.2 (P1c)
     "garmin/garmin_normalizer.py": ["def normalize", "def summarize", "def own_day_prediction"],
     "garmin/garmin_validator.py":  ["def validate", "def reload_schema", "def current_version"],
     "garmin/garmin_writer.py":     ["def write_day", "def read_raw", "def read_summary", "def rebuild_summary", "def resolve_preview", "def restore_day_files"],

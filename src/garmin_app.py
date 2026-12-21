@@ -35,6 +35,7 @@ else:
 from PyQt6.QtWidgets import QApplication
 
 from garmin_app_base import GarminApp as _GarminAppBase
+import garmin_app_controller as _controller
 
 
 # ── Script path helpers ────────────────────────────────────────────────────────
@@ -176,10 +177,7 @@ class GarminApp(_GarminAppBase):
                 elif not self._stopped_by_user:
                     self._dispatch(self._log,
                         f"✗ Exit code {proc.returncode} — check output above.")
-                    safe_env = {
-                        k: v for k, v in env.items()
-                        if k.startswith("GARMIN_") and k != "GARMIN_PASSWORD"
-                    }
+                    safe_env = _controller.snapshot_env(env)   # positive list (v1.7.9.2)
                     self._dispatch(self._log,
                         "   ENV snapshot: " + ", ".join(
                             f"{k}={v!r}" for k, v in sorted(safe_env.items())

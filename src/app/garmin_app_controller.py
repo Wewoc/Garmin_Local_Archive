@@ -114,6 +114,79 @@ def build_env_dict(s: dict, refresh_failed: bool = False) -> dict:
     return env
 
 
+# ── ENV snapshot (positive list) ───────────────────────────────────────────────
+
+# The "ENV snapshot" line that the GUI writes to its log after a failed run (garmin_app.py) shows
+# only the names listed here. A positive list (v1.7.9.2): a new GARMIN_* variable, for example one
+# that carries a key, stays out of the snapshot until someone decides to list it. The set is every
+# full "GARMIN_..." string literal in the source under src/ (without tests, docs, coverage_out)
+# minus ENV_SNAPSHOT_HIDDEN; a guard test (test_app_logic.py) fails when a literal is in neither set.
+ENV_SNAPSHOT_HIDDEN = frozenset({
+    "GARMIN_PASSWORD",    # a secret
+    "GARMIN_EMAIL",       # personal; was hidden only by the GUI's own redaction, the snapshot gains nothing from it
+    "GARMIN_CONTEXT_LAT", # home coordinates, personal data (v1.7.9.2, P1b)
+    "GARMIN_CONTEXT_LON", # home coordinates, personal data (v1.7.9.2, P1b)
+})
+
+ENV_SNAPSHOT_SHOW = frozenset({
+    "GARMIN_ANALYSIS_HTML",
+    "GARMIN_ANALYSIS_JSON",
+    "GARMIN_BULK_DRYRUN",
+    "GARMIN_BULK_FIELD_BACKFILL",
+    "GARMIN_BULK_PHASES",
+    "GARMIN_BULK_REBUILD",
+    "GARMIN_CAPABILITY_SCAN",
+    "GARMIN_CAPABILITY_WINDOW_DAYS",
+    "GARMIN_DASHBOARD_FILE",
+    "GARMIN_DATE_FROM",
+    "GARMIN_DATE_TO",
+    "GARMIN_DAYS_BACK",
+    "GARMIN_DEVICE_REPAIR",
+    "GARMIN_EXPORT_FILE",
+    "GARMIN_IMPORT_PATH",
+    "GARMIN_INTRADAY_RETRY_WINDOW_DAYS",
+    "GARMIN_LOG_LEVEL",
+    "GARMIN_MAX_DAYS_PER_SESSION",
+    "GARMIN_MCP_BIND_HOST",
+    "GARMIN_MCP_DIARY_ENABLED",
+    "GARMIN_MCP_DIARY_EXPORT_ENABLED",
+    "GARMIN_MCP_EXTRA_ALLOWED_HOSTS",
+    "GARMIN_MCP_EXTRA_ALLOWED_HOSTS_ENABLED",
+    "GARMIN_MCP_HEADLESS",
+    "GARMIN_MCP_HTTP_PORT",
+    "GARMIN_MCP_LLM_BACKEND",
+    "GARMIN_OUTPUT_DIR",
+    "GARMIN_PREDICTION_CATCHUP",
+    "GARMIN_PREDICTION_REPAIR",
+    "GARMIN_PROFILE_AGE",
+    "GARMIN_PROFILE_SEX",
+    "GARMIN_REFRESH_FAILED",
+    "GARMIN_REQUEST_DELAY_MAX",
+    "GARMIN_REQUEST_DELAY_MIN",
+    "GARMIN_RESTING_HR_REPAIR",
+    "GARMIN_SCHEMA_MIGRATE",
+    "GARMIN_SESSION_LOG_PREFIX",
+    "GARMIN_SOURCE_BACKFILL",
+    "GARMIN_STEPS_BACKFILL",
+    "GARMIN_SYNC_DATES",
+    "GARMIN_SYNC_END",
+    "GARMIN_SYNC_FALLBACK",
+    "GARMIN_SYNC_MODE",
+    "GARMIN_SYNC_START",
+    "GARMIN_TIMESERIES_FILE",
+    "GARMIN_TRACK_MIGRATION",
+})
+
+
+def snapshot_env(env: dict) -> dict:
+    """
+    The part of an environment that the "ENV snapshot" log line may show: only the names in
+    ENV_SNAPSHOT_SHOW (and never one in ENV_SNAPSHOT_HIDDEN) that are in env, with their values.
+    Every other name is left out. Pure: env is not changed.
+    """
+    return {k: v for k, v in env.items() if k in ENV_SNAPSHOT_SHOW and k not in ENV_SNAPSHOT_HIDDEN}
+
+
 # ── Migration ──────────────────────────────────────────────────────────────────
 
 def check_migration_needed(base_dir: Path) -> bool:

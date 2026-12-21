@@ -85,6 +85,9 @@ Run-And-Tee "python" @("tests/test_basics.py")          "test_basics.py"
 Run-And-Tee "python" @("tests/test_atomic_io.py")        "test_atomic_io.py"           # v1.7.8.2 — the atomic-write helper (Block 8)
 Run-And-Tee "python" @("tests/test_security.py")          "test_security.py"
 Run-And-Tee "python" @("tests/test_redact.py")          "test_redact.py"
+Run-And-Tee "python" @("tests/test_personal_key.py")          "test_personal_key.py"           # v1.7.9.2 — the Personal API key store (P1a)
+Run-And-Tee "python" @("tests/test_personal_api.py")          "test_personal_api.py"           # v1.7.9.2 — the Personal API access module (P1b)
+Run-And-Tee "python" @("tests/test_personal_adapter.py")          "test_personal_adapter.py"           # v1.7.9.2 — the Personal API adapter into the raw day (P1c)
 Run-And-Tee "python" @("tests/test_api_capability.py")          "test_api_capability.py"
 Run-And-Tee "python" @("tests/test_normalizer.py")          "test_normalizer.py"
 Run-And-Tee "python" @("tests/test_validator.py")          "test_validator.py"

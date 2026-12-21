@@ -570,6 +570,74 @@ _ctrl_env_r = controller_mod.build_env_dict(_ctrl_s, refresh_failed=True)
 check("build_env_dict: GARMIN_REFRESH_FAILED=1",     _ctrl_env_r.get("GARMIN_REFRESH_FAILED") == "1")
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  16b. Controller — snapshot_env (positive list of the "ENV snapshot" log line, v1.7.9.2)
+# ══════════════════════════════════════════════════════════════════════════════
+section("16b. Controller — snapshot_env (positive list)")
+
+import ast
+import re
+
+_SNAP_SENTINEL = "SENTINEL-snapshot-4d2f9a7c-DO-NOT-LEAK"
+_show   = controller_mod.ENV_SNAPSHOT_SHOW
+_hidden = controller_mod.ENV_SNAPSHOT_HIDDEN
+check("snapshot: HIDDEN is exactly GARMIN_PASSWORD, GARMIN_EMAIL and the two home coordinates (GARMIN_CONTEXT_LAT/LON)",
+      set(_hidden) == {"GARMIN_PASSWORD", "GARMIN_EMAIL", "GARMIN_CONTEXT_LAT", "GARMIN_CONTEXT_LON"})
+check("snapshot: SHOW and HIDDEN do not overlap, every name in SHOW starts with GARMIN_",
+      not (set(_show) & set(_hidden)) and all(n.startswith("GARMIN_") for n in _show))
+
+_snap_in = {
+    "GARMIN_PASSWORD": "pw", "GARMIN_EMAIL": "a@b.c",
+    "GARMIN_OUTPUT_DIR": "/data", "GARMIN_SYNC_MODE": "recent",
+    "GARMIN_SOME_UNKNOWN_NAME": _SNAP_SENTINEL, "GARMIN_PERSONAL_API_KEY": _SNAP_SENTINEL,
+    "GARMIN_": "x", "garmin_sync_mode": "lower case is not the name", "PATH": "/bin", "PYTHONUTF8": "1",
+}
+_snap_copy = dict(_snap_in)
+_snap_out = controller_mod.snapshot_env(_snap_in)
+check("snapshot_env: only names of SHOW that are in the environment appear",
+      _snap_out == {"GARMIN_OUTPUT_DIR": "/data", "GARMIN_SYNC_MODE": "recent"})
+check("snapshot_env: GARMIN_PASSWORD and GARMIN_EMAIL never appear", "GARMIN_PASSWORD" not in _snap_out and "GARMIN_EMAIL" not in _snap_out)
+check("snapshot_env: an unknown GARMIN_ name is left out, and so is its value (sentinel)",
+      "GARMIN_SOME_UNKNOWN_NAME" not in _snap_out and "GARMIN_PERSONAL_API_KEY" not in _snap_out and _SNAP_SENTINEL not in repr(_snap_out))
+check("snapshot_env: the input is not changed, the result is a new dict", _snap_in == _snap_copy and _snap_out is not _snap_in)
+check("snapshot_env: the home coordinates (GARMIN_CONTEXT_LAT/LON) never appear, their values neither",
+      controller_mod.snapshot_env({"GARMIN_CONTEXT_LAT": "48.1234", "GARMIN_CONTEXT_LON": "11.5678", "GARMIN_SYNC_MODE": "recent"})
+      == {"GARMIN_SYNC_MODE": "recent"})
+check("snapshot_env: an empty environment gives {}", controller_mod.snapshot_env({}) == {})
+check("snapshot_env: a name of HIDDEN is left out even if it were in SHOW (defence in depth)",
+      "GARMIN_PASSWORD" not in controller_mod.snapshot_env({"GARMIN_PASSWORD": "pw"}))
+_snap_real = {**os.environ, **controller_mod.build_env_dict(_ctrl_s)}
+_snap_real_out = controller_mod.snapshot_env(_snap_real)
+check("snapshot_env: for the environment the GUI really builds (os.environ + build_env_dict), every name shown is in SHOW",
+      set(_snap_real_out) <= set(_show) and "GARMIN_OUTPUT_DIR" in _snap_real_out and "GARMIN_SYNC_MODE" in _snap_real_out
+      and "PYTHONUTF8" not in _snap_real_out and "GARMIN_PASSWORD" not in _snap_real_out and "GARMIN_EMAIL" not in _snap_real_out)
+
+_app_src = (_ROOT / "garmin_app.py").read_text(encoding="utf-8")
+check("garmin_app.py: the snapshot is built by garmin_app_controller.snapshot_env, not by a filter on the GARMIN_ prefix",
+      "_controller.snapshot_env(env)" in _app_src and 'startswith("GARMIN_")' not in _app_src and "import garmin_app_controller as _controller" in _app_src)
+
+# Guard: every full "GARMIN_..." string literal in the source under src/ (without tests/, docs/, coverage_out/) is in SHOW or HIDDEN,
+# so a new variable has to be decided on (shown or hidden) the day it is written; and no name of SHOW is a typo that never matches.
+_SNAP_NAME = re.compile(r"GARMIN_[A-Z0-9_]*[A-Z0-9]")
+_SNAP_SKIP_TOP = {"tests", "docs", "coverage_out"}
+_snap_literals = {}
+for _snap_p in sorted(_ROOT.rglob("*.py")):
+    _snap_parts = _snap_p.relative_to(_ROOT).parts
+    if _snap_parts[0] in _SNAP_SKIP_TOP or any(part == "__pycache__" or part.startswith(".") for part in _snap_parts):
+        continue
+    for _snap_node in ast.walk(ast.parse(_snap_p.read_text(encoding="utf-8"))):
+        if isinstance(_snap_node, ast.Constant) and isinstance(_snap_node.value, str) and _SNAP_NAME.fullmatch(_snap_node.value):
+            _snap_literals.setdefault(_snap_node.value, set()).add("/".join(_snap_parts))
+_snap_unlisted = sorted(set(_snap_literals) - set(_show) - set(_hidden))
+check("snapshot guard: the search finds the GARMIN_ literals (not vacuous)",
+      len(_snap_literals) >= 40 and {"GARMIN_EMAIL", "GARMIN_PASSWORD", "GARMIN_OUTPUT_DIR"} <= set(_snap_literals))
+check("snapshot guard: every GARMIN_ string literal in the source is in ENV_SNAPSHOT_SHOW or ENV_SNAPSHOT_HIDDEN", _snap_unlisted == [])
+if _snap_unlisted:
+    for _n in _snap_unlisted:
+        print(f"    not listed: {_n}  ({sorted(_snap_literals[_n])})")
+check("snapshot guard: every name in SHOW occurs as a literal in the source (no typo that would never match)",
+      sorted(set(_show) - set(_snap_literals)) == [])
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  17. Controller — timer_run_repair / timer_run_fill
 # ══════════════════════════════════════════════════════════════════════════════
 section("17. Controller — timer_run_repair / timer_run_fill")

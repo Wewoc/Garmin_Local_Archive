@@ -304,6 +304,80 @@ _module_level_cfg_import = any(
 check("garmin_security.py: garmin_config nicht auf Modulebene importiert",
       not _module_level_cfg_import)
 
+# ── 5c. garmin_personal_key.py — garmin_config, garmin_redact und keyring nur lazy (v1.7.9.2, P1a) ──────────
+# Ein Import von garmin_config auf Modulebene friert BASE_DIR/cfg beim Import ein (siehe daily_update.py); garmin_redact
+# zieht garmin_config mit sich; keyring wird wie in garmin_security erst in der Funktion geladen.
+_pkey_path = _ROOT / "garmin/garmin_personal_key.py"
+_pkey_tree = ast.parse(_pkey_path.read_text(encoding="utf-8"))
+_PKEY_LAZY_ONLY = ("garmin_config", "garmin_redact", "keyring")
+_pkey_top_level = [
+    node for node in _pkey_tree.body
+    if (isinstance(node, ast.Import) and any(a.name.split(".")[0] in _PKEY_LAZY_ONLY for a in node.names))
+    or (isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] in _PKEY_LAZY_ONLY)
+]
+check("garmin_personal_key.py: garmin_config, garmin_redact und keyring nicht auf Modulebene importiert",
+      not _pkey_top_level)
+_pkey_lazy = {
+    a.name.split(".")[0]
+    for fn in ast.walk(_pkey_tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    for node in ast.walk(fn) if isinstance(node, ast.Import)
+    for a in node.names
+}
+check("garmin_personal_key.py: alle drei werden in Funktionen importiert (der Wächter greift nicht ins Leere)",
+      set(_PKEY_LAZY_ONLY) <= _pkey_lazy)
+
+# ── 5d. garmin_personal_api.py — garmin_config, garmin_redact, requests (und keyring) nur lazy (v1.7.9.2, P1b) ──────
+# Gleiches Muster wie 5c: kein Import von garmin_config/garmin_redact/requests auf Modulebene (friert cfg beim Import ein,
+# zieht garmin_config mit sich, lädt requests in jeden Prozess, der das Modul nur importiert). Modulebene: Standardbibliothek
+# und garmin_personal_key; das Modul braucht garmin_config selbst nicht.
+_papi_path = _ROOT / "garmin/garmin_personal_api.py"
+_papi_tree = ast.parse(_papi_path.read_text(encoding="utf-8"))
+_PAPI_LAZY_ONLY = ("garmin_config", "garmin_redact", "requests", "keyring")
+_papi_top_names = [
+    n.split(".")[0]
+    for node in _papi_tree.body
+    for n in ([a.name for a in node.names] if isinstance(node, ast.Import)
+              else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+]
+check("garmin_personal_api.py: garmin_config, garmin_redact, requests und keyring nicht auf Modulebene importiert",
+      not (set(_PAPI_LAZY_ONLY) & set(_papi_top_names)))
+_papi_lazy = {
+    a.name.split(".")[0]
+    for fn in ast.walk(_papi_tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    for node in ast.walk(fn) if isinstance(node, ast.Import)
+    for a in node.names
+}
+check("garmin_personal_api.py: garmin_redact und requests werden in Funktionen importiert (der Wächter greift nicht ins Leere)",
+      {"garmin_redact", "requests"} <= _papi_lazy)
+check("garmin_personal_api.py: Modulebene nur Standardbibliothek und garmin_personal_key",
+      set(_papi_top_names) <= set(sys.stdlib_module_names) | {"garmin_personal_key"} and "garmin_personal_key" in _papi_top_names)
+
+# ── 5e. garmin_personal_adapter.py — Modulebene nur Standardbibliothek (v1.7.9.2, P1c) ──────────────────────────
+# Reine Funktionen ohne Datei und ohne Netz: kein Import eines Projektmoduls (auch nicht garmin_personal_key), weder auf
+# Modulebene noch in Funktionen; garmin_config, garmin_redact, requests und keyring kommen gar nicht vor.
+_pada_path = _ROOT / "garmin/garmin_personal_adapter.py"
+_pada_tree = ast.parse(_pada_path.read_text(encoding="utf-8"))
+_PADA_FORBIDDEN = ("garmin_config", "garmin_redact", "requests", "keyring", "garmin_personal_key", "garmin_personal_api")
+_pada_top_names = [
+    n.split(".")[0]
+    for node in _pada_tree.body
+    for n in ([a.name for a in node.names] if isinstance(node, ast.Import)
+              else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+]
+_pada_all_names = [
+    n.split(".")[0]
+    for node in ast.walk(_pada_tree)
+    for n in ([a.name for a in node.names] if isinstance(node, ast.Import)
+              else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+]
+check("garmin_personal_adapter.py: Modulebene nur Standardbibliothek",
+      bool(_pada_top_names) and set(_pada_top_names) <= set(sys.stdlib_module_names))
+check("garmin_personal_adapter.py: garmin_config, garmin_redact, requests, keyring und die beiden anderen Personal-Module nirgends importiert",
+      not (set(_PADA_FORBIDDEN) & set(_pada_all_names)))
+_pada_funcs = {n.name for n in _pada_tree.body if isinstance(n, ast.FunctionDef)}
+check("garmin_personal_adapter.py: build_raw und device_ids existieren (der Wächter greift nicht ins Leere)",
+      {"build_raw", "device_ids"} <= _pada_funcs)
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  6. Regression-Wächter — spec_from_file_location-Fundstellen
 # ══════════════════════════════════════════════════════════════════════════════

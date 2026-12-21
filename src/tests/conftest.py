@@ -34,6 +34,9 @@ collect_ignore = [
     "test_atomic_io.py",          # v1.7.8.2 — the atomic-write helper (Block 8)
     "test_security.py",
     "test_redact.py",
+    "test_personal_key.py",       # v1.7.9.2 — the Personal API key store (P1a)
+    "test_personal_api.py",       # v1.7.9.2 — the Personal API access module (P1b)
+    "test_personal_adapter.py",   # v1.7.9.2 — the Personal API adapter into the raw day (P1c)
     "test_api_capability.py",
     "test_normalizer.py",
     "test_validator.py",
