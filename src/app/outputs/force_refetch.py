@@ -19,6 +19,8 @@ import threading
 
 from PyQt6.QtWidgets import QMessageBox, QDialog
 
+from .. import a_only_guard
+from . import force_refetch_personal
 from ..dialog_force_refetch import (
     ForceRefetchDialog, ForceRefetchProgressDialog, ForceRefetchReviewDialog,
 )
@@ -34,6 +36,16 @@ def on_force_refetch(panel):
     to this handler is a separate, later Bauauftrag step.
     """
     app = panel._app
+
+    # Variant B (P6f-2): this Force-Refetch (build A) logs in through garminconnect; variant B runs the Personal flow
+    # (force_refetch_personal). Decided first, before any precondition dialog, so none of the steps below can run in B.
+    # route() is None for an unknown variant: its one fixed line is already in the log, nothing is started.
+    route = a_only_guard.route(app)
+    if route is None:
+        return
+    if route == "B":
+        force_refetch_personal.run_personal_force_refetch(panel)
+        return
 
     # ── Preconditions — same pattern as _on_mirror()/_on_silo_check() ──────
     if app._is_running():

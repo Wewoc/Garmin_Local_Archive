@@ -21,6 +21,9 @@ from run_collector itself), so it stays module-private — no delegate.
 _stop_btn stays on PanelOutputs (E-7) — garmin_app.py and
 garmin_app_standalone.py access panel._panel_outputs._stop_btn directly
 (confirmed by Grep before Baustein 1), it is not touched by this module.
+
+v1.7.9.7 (P6e-2): run_collector returns True (a run was started or handed over) or False (nothing was started), and in
+variant B it starts the Personal run entry instead of the collector (_run_personal_sync).
 """
 
 import os
@@ -30,6 +33,8 @@ from pathlib import Path
 from PyQt6.QtWidgets import QMessageBox
 
 import frozen_paths
+
+from .. import a_only_guard, archive_env
 
 
 def _check_raw_backfill_popup(panel, s: dict) -> None:
@@ -86,13 +91,25 @@ def run_collector(panel, *, on_done=None):
     on_done: optional callable, fired on the Main Thread after sync
              completes (after _refresh_archive_info). Used by Daily Sync
              chain in panel_home to sequence Context Sync afterwards.
+
+    Returns True when a run was started or handed over (in variant A the connection test may start it later),
+    False when nothing was started; the reason is in the log (v1.7.9.7, P6e-2). Variant B starts the Personal
+    run entry instead of the collector (_run_personal_sync).
     """
     app = panel._app
+
+    # Variant B (P6e-2): there is no garminconnect access; the Personal run entry is started instead. Decided
+    # first -- before the email check, any popup and the timer pause -- so none of the variant-A steps can run.
+    route = a_only_guard.route(app)
+    if route is None:
+        return False
+    if route == "B":
+        return _run_personal_sync(panel, on_done)
 
     s = app._panel_settings._collect_settings()
     if not s["email"] or not s["password"]:
         app._log("✗ Email or password missing.")
-        return
+        return False
 
     timer_was_active = app._timer_active
     if app._timer_active:
@@ -153,7 +170,7 @@ def run_collector(panel, *, on_done=None):
             env_overrides=env_extra,
             on_done=_internal_done,
         )
-        return
+        return True
 
     app._panel_connection._run_connection_test(
         on_success=lambda: app._run(
@@ -162,6 +179,44 @@ def run_collector(panel, *, on_done=None):
             env_overrides=env_extra,
             on_done=_internal_done,
         ))
+    return True
+
+
+def _run_personal_sync(panel, on_done):
+    """Variant B (v1.7.9.7, P6e-2): start the Personal run entry as the sync. Returns True when it was handed to _run.
+
+    None of the variant-A steps run here (connection test, repair and migration questions, live fetch, timer):
+    they belong to the garminconnect access. The data folder is applied first, so that a run inside this process
+    (the standalone app) sees the saved folder; an empty folder or a failure is one fixed line and nothing starts.
+    The Garmin account stays in the settings (hidden in variant B) but is blanked in the environment of the run.
+    """
+    app = panel._app
+    if app._is_running() or app._ctx_running:                 # before the folder helper: it reloads garmin_config for the whole process
+        app._log("✗ Sync Garmin: another operation is still running -- please wait. Nothing was started.")
+        return False
+    s = app._panel_settings._collect_settings()
+    try:
+        archive_env.apply_base_dir(s.get("base_dir", ""))
+    except ValueError:
+        app._log("✗ Sync Garmin: set the data folder in the settings first. Nothing was started.")
+        return False
+    except Exception as e:                                    # noqa: BLE001 -- the type only, the text can carry a path
+        app._log(f"✗ Sync Garmin: the data folder could not be applied ({type(e).__name__}). Nothing was started.")
+        return False
+
+    def _done():
+        try:
+            app._panel_archive._refresh_archive_info()
+        finally:                                              # the chain must go on even if the refresh fails
+            if on_done:
+                on_done()
+
+    app._run(
+        "garmin_personal_entry.py", enable_stop=True,
+        env_overrides={"GARMIN_EMAIL": "", "GARMIN_PASSWORD": ""},
+        on_done=_done,
+    )
+    return True
 
 
 def run_live_fetch(panel):
@@ -175,6 +230,10 @@ def run_live_fetch(panel):
     the Sync Garmin chain.
     """
     app = panel._app
+
+    # Variant B (P6b-2): Live Tracking logs in through garminconnect (variant A only); no thread is started.
+    if a_only_guard.blocked(app, "Update Live"):
+        return
 
     def worker():
         try:

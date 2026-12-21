@@ -8160,3 +8160,378 @@ class TestExportScanWindow:
         with patch("app.panel_outputs.export_scan.open_window") as opened:
             button.click()
         opened.assert_called_once_with(panel)
+
+
+# ══════════════════════════════════════════════
+#  P6b-2 — the six entry points that need the garminconnect access of variant A (Sync Garmin since P6e-2 and the
+#  Force-Refetch since P6f-2 have a path of their own in variant B)
+# ══════════════════════════════════════════════
+
+_A_ONLY_TAIL = (" needs the garminconnect access of variant A. This program is variant B "
+                "(the official Personal API with your own key), where it is not available.")
+_UNKNOWN_VARIANT_LINE = ("\u2717 The build variant is not known (BUILD_VARIANT in garmin/build_variant.py "
+                         "must be \"A\" or \"B\"). Nothing was started.")
+
+
+class _Reached(Exception):
+    """Raised by a stand-in that only the code after the guard may reach."""
+
+
+class TestVariantBEntryPoints:
+    """In variant B the buttons that start the garminconnect access write one line and return (Sync Garmin and the
+    Force-Refetch run their Personal path instead); in variant A they are not touched; an unknown variant blocks
+    with one fixed line instead of crashing."""
+
+    @pytest.fixture
+    def app_mock(self, qapp):
+        # qapp: the QLabel indicators need a QApplication even in the tests that use no widget
+        from unittest.mock import MagicMock
+        import threading
+        from PyQt6.QtWidgets import QLabel
+        app = MagicMock()
+        app.BG = "#12101f"
+        app.BG2 = "#1a1729"
+        app.BG3 = "#231f38"
+        app.ACCENT = "#a259f7"
+        app.ACCENT2 = "#6e3fcf"
+        app.TEXT = "#eaeaea"
+        app.TEXT2 = "#a0a0b0"
+        app.GREEN = "#4ecca3"
+        app.YELLOW = "#f5a623"
+        app._timer_active = False
+        app._timer_generation = 0
+        app._timer_stop = threading.Event()
+        app._timer_next_mode = "repair"
+        app._timer_conn_verified = False
+        app._connection_verified = False
+        app._dialog_open = False
+        app._ctx_running = False
+        app._panel_settings._collect_settings.return_value = {
+            "email": "test@example.com", "password": "secret", "base_dir": "",
+            "timer_min_interval": "5", "timer_max_interval": "30",
+            "timer_min_days": "3", "timer_max_days": "10",
+        }
+        app._panel_home._conn_indicators = {k: QLabel("o") for k in ("token", "login", "api", "data")}
+        return app
+
+    @staticmethod
+    def _variant(monkeypatch, value):
+        import build_variant
+        monkeypatch.setattr(build_variant, "BUILD_VARIANT", value)
+
+    @staticmethod
+    def _calls(app):
+        return [c[0] for c in app.method_calls]
+
+    @staticmethod
+    def _logged(app):
+        return [c.args[0] for c in app._log.call_args_list]
+
+    # -- the shared check ----------------------------------------------------
+
+    def test_check_variant_a_is_never_blocked(self, app_mock, monkeypatch):
+        from app import a_only_guard
+        self._variant(monkeypatch, "A")
+        assert a_only_guard.blocked(app_mock, "Sync Garmin") is False
+        assert app_mock.method_calls == []
+
+    def test_check_variant_b_blocks_with_one_line(self, app_mock, monkeypatch):
+        from app import a_only_guard
+        self._variant(monkeypatch, "B")
+        assert a_only_guard.blocked(app_mock, "Sync Garmin") is True
+        assert self._calls(app_mock) == ["_log"]
+        assert self._logged(app_mock) == ["\u2717 Sync Garmin" + _A_ONLY_TAIL]
+
+    @pytest.mark.parametrize("value", ["X", "", None, "a", "AB", 1])
+    def test_check_unknown_variant_blocks_without_raising(self, app_mock, monkeypatch, value):
+        from app import a_only_guard
+        self._variant(monkeypatch, value)
+        assert a_only_guard.blocked(app_mock, "Sync Garmin") is True
+        assert self._calls(app_mock) == ["_log"]
+        assert self._logged(app_mock) == [_UNKNOWN_VARIANT_LINE]
+
+    @pytest.mark.parametrize("what", ["{x}", "%s", "100%", "a\nb", "{0}"])
+    def test_check_inserts_the_word_unchanged(self, app_mock, monkeypatch, what):
+        from app import a_only_guard
+        self._variant(monkeypatch, "B")
+        assert a_only_guard.blocked(app_mock, what) is True
+        assert self._logged(app_mock) == ["\u2717 " + what + _A_ONLY_TAIL]
+
+    # -- 1 Sync Garmin -------------------------------------------------------
+
+    # Sync Garmin in variant B starts the Personal run entry since v1.7.9.7 (P6e-2): the tests are in test_personal_sync.py.
+
+    def test_sync_in_a_reaches_the_email_check(self, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app.outputs import sync
+        self._variant(monkeypatch, "A")
+        app_mock._panel_settings._collect_settings.return_value = {"email": "", "password": ""}
+        panel = MagicMock()
+        panel._app = app_mock
+        sync.run_collector(panel)
+        assert self._logged(app_mock) == ["\u2717 Email or password missing."]
+
+    # -- 2 Update Live -------------------------------------------------------
+
+    def test_live_fetch_in_b_starts_no_thread(self, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app.outputs import sync
+        self._variant(monkeypatch, "B")
+        thread = MagicMock()
+        monkeypatch.setattr(sync.threading, "Thread", thread)
+        panel = MagicMock()
+        panel._app = app_mock
+        assert sync.run_live_fetch(panel) is None
+        assert not thread.called
+        assert self._calls(app_mock) == ["_log"]
+        assert self._logged(app_mock) == ["\u2717 Update Live" + _A_ONLY_TAIL]
+
+    def test_live_fetch_in_a_starts_its_thread(self, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app.outputs import sync
+        self._variant(monkeypatch, "A")
+        thread = MagicMock()
+        monkeypatch.setattr(sync.threading, "Thread", thread)
+        panel = MagicMock()
+        panel._app = app_mock
+        sync.run_live_fetch(panel)
+        assert thread.call_count == 1
+        assert app_mock._log.call_count == 0
+
+    # -- 3 connection test ---------------------------------------------------
+
+    def test_connection_test_in_b_starts_nothing(self, qtbot, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app import panel_connection
+        self._variant(monkeypatch, "B")
+        check = MagicMock()
+        monkeypatch.setattr(panel_connection._controller, "check_connection", check)
+        panel = panel_connection.PanelConnection(app_mock)
+        qtbot.addWidget(panel)
+        before = {k: d.styleSheet() for k, d in app_mock._panel_home._conn_indicators.items()}
+        app_mock.reset_mock()
+        done = MagicMock()
+        assert panel._run_connection_test(on_success=done) is None
+        assert not check.called and not done.called
+        assert self._calls(app_mock) == ["_log"]
+        assert self._logged(app_mock) == ["\u2717 The connection test" + _A_ONLY_TAIL]
+        assert {k: d.styleSheet() for k, d in app_mock._panel_home._conn_indicators.items()} == before
+
+    def test_connection_test_in_a_reaches_the_email_check(self, qtbot, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app import panel_connection
+        self._variant(monkeypatch, "A")
+        check = MagicMock()
+        monkeypatch.setattr(panel_connection._controller, "check_connection", check)
+        app_mock._panel_settings._collect_settings.return_value = {"email": "", "password": ""}
+        panel = panel_connection.PanelConnection(app_mock)
+        qtbot.addWidget(panel)
+        app_mock.reset_mock()
+        panel._run_connection_test()
+        assert self._logged(app_mock) == ["\u2717 Connection test: email or password missing."]
+        assert not check.called
+
+    # -- 4 background timer --------------------------------------------------
+
+    def test_timer_start_in_b_starts_nothing(self, qtbot, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app import panel_timer
+        self._variant(monkeypatch, "B")
+        thread = MagicMock()
+        monkeypatch.setattr(panel_timer.threading, "Thread", thread)
+        panel = panel_timer.PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        app_mock.reset_mock()
+        assert panel._toggle_timer() is None
+        assert not thread.called
+        assert app_mock._timer_active is False
+        assert app_mock._timer_generation == 0
+        assert self._calls(app_mock) == ["_log"]
+        assert self._logged(app_mock) == ["\u2717 The background timer" + _A_ONLY_TAIL]
+
+    def test_timer_stop_in_b_stays_possible(self, qtbot, app_mock, monkeypatch):
+        from app import panel_timer
+        self._variant(monkeypatch, "B")
+        panel = panel_timer.PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        app_mock._timer_active = True
+        panel._toggle_timer()
+        assert app_mock._timer_active is False
+        assert app_mock._timer_stop.is_set()
+        assert self._logged(app_mock) == ["\u23f1  Background timer stopped."]
+
+    def test_timer_start_in_a_is_not_blocked(self, qtbot, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app import panel_timer
+        self._variant(monkeypatch, "A")
+        thread = MagicMock()
+        monkeypatch.setattr(panel_timer.threading, "Thread", thread)
+        panel = panel_timer.PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        panel._toggle_timer()
+        assert app_mock._timer_active is True
+        assert thread.call_count == 1
+
+    # -- 5 capability scan ---------------------------------------------------
+
+    def test_capability_scan_in_b_opens_no_dialog(self, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app.popups import capability_scan
+
+        class _Boom:
+            def __init__(self, *a, **k):
+                raise _Reached()
+
+        self._variant(monkeypatch, "B")
+        monkeypatch.setattr(capability_scan, "QDialog", _Boom)
+        panel = MagicMock()
+        panel._app = app_mock
+        assert capability_scan._start_scan_dialog(panel) is None
+        assert self._calls(app_mock) == ["_log"]
+        assert self._logged(app_mock) == ["\u2717 The capability scan" + _A_ONLY_TAIL]
+
+    def test_capability_scan_in_a_reaches_the_dialog(self, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app.popups import capability_scan
+
+        class _Boom:
+            def __init__(self, *a, **k):
+                raise _Reached()
+
+        self._variant(monkeypatch, "A")
+        monkeypatch.setattr(capability_scan, "QDialog", _Boom)
+        panel = MagicMock()
+        panel._app = app_mock
+        with pytest.raises(_Reached):
+            capability_scan._start_scan_dialog(panel)
+        assert app_mock._log.call_count == 0
+
+    # -- 6 Force-Refetch of build A -------------------------------------------
+
+    def test_force_refetch_in_b_runs_the_personal_flow_and_no_dialog_of_build_a(self, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app.outputs import force_refetch
+        self._variant(monkeypatch, "B")
+        box, dialog, flow = MagicMock(), MagicMock(), MagicMock()
+        monkeypatch.setattr(force_refetch, "QMessageBox", box)
+        monkeypatch.setattr(force_refetch, "ForceRefetchDialog", dialog)
+        monkeypatch.setattr(force_refetch.force_refetch_personal, "run_personal_force_refetch", flow)
+        panel = MagicMock()
+        panel._app = app_mock
+        assert force_refetch.on_force_refetch(panel) is None
+        flow.assert_called_once_with(panel)
+        assert not box.warning.called and not dialog.called
+        assert self._calls(app_mock) == []                       # no line, no precondition of build A
+
+    @pytest.mark.parametrize("value", ["X", "", None, "a"])
+    def test_force_refetch_in_an_unknown_variant_logs_one_line_and_starts_nothing(self, app_mock, monkeypatch, value):
+        from unittest.mock import MagicMock
+        from app.outputs import force_refetch
+        self._variant(monkeypatch, value)
+        box, flow = MagicMock(), MagicMock()
+        monkeypatch.setattr(force_refetch, "QMessageBox", box)
+        monkeypatch.setattr(force_refetch.force_refetch_personal, "run_personal_force_refetch", flow)
+        panel = MagicMock()
+        panel._app = app_mock
+        assert force_refetch.on_force_refetch(panel) is None
+        assert not flow.called and not box.warning.called
+        assert self._calls(app_mock) == ["_log"] and self._logged(app_mock) == [_UNKNOWN_VARIANT_LINE]
+
+    def test_force_refetch_in_a_never_calls_the_personal_flow(self, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app.outputs import force_refetch
+        self._variant(monkeypatch, "A")
+        box, flow = MagicMock(), MagicMock()
+        monkeypatch.setattr(force_refetch, "QMessageBox", box)
+        monkeypatch.setattr(force_refetch.force_refetch_personal, "run_personal_force_refetch", flow)
+        panel = MagicMock()
+        panel._app = app_mock
+        force_refetch.on_force_refetch(panel)
+        assert not flow.called
+        assert box.warning.call_count == 1                       # build A goes on to its own preconditions
+
+    def test_force_refetch_in_a_reaches_the_preconditions(self, app_mock, monkeypatch):
+        from unittest.mock import MagicMock
+        from app.outputs import force_refetch
+        self._variant(monkeypatch, "A")
+        box = MagicMock()
+        monkeypatch.setattr(force_refetch, "QMessageBox", box)
+        panel = MagicMock()
+        panel._app = app_mock
+        force_refetch.on_force_refetch(panel)
+        assert box.warning.call_count == 1
+        assert app_mock._log.call_count == 0
+
+    # -- the guard is the first thing each entry does ---------------------------
+
+    @pytest.mark.parametrize("rel, func, what, later", [
+        ("app/outputs/sync.py", "run_live_fetch", "Update Live", ["_collect_settings", "Thread("]),
+        ("app/panel_connection.py", "_run_connection_test", "The connection test",
+         ["_collect_settings", "check_connection", "_set_indicator"]),
+        ("app/panel_timer.py", "_toggle_timer", "The background timer",
+         ["_collect_settings", "Thread("]),
+        ("app/popups/capability_scan.py", "_start_scan_dialog", "The capability scan",
+         ["QDialog(", "_run("]),
+    ])
+    def test_the_guard_comes_before_anything_else(self, rel, func, what, later):
+        import ast
+        src_path = Path(__file__).resolve().parent.parent / rel
+        text = src_path.read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == func)
+        calls = [c for c in ast.walk(node) if isinstance(c, ast.Call)
+                 and isinstance(c.func, ast.Attribute) and c.func.attr == "blocked"
+                 and isinstance(c.func.value, ast.Name) and c.func.value.id == "a_only_guard"]
+        assert len(calls) == 1
+        assert calls[0].args[1].value == what
+        owner = next(n for n in ast.walk(node) if isinstance(n, ast.If) and n.test is calls[0])
+        assert len(owner.body) == 1 and isinstance(owner.body[0], ast.Return) and owner.body[0].value is None
+        lines = text.splitlines()
+        body_start = node.body[0].end_lineno if (isinstance(node.body[0], ast.Expr)
+                                                 and isinstance(node.body[0].value, ast.Constant)) else node.lineno
+        guard_line = owner.lineno
+        for i in range(body_start, guard_line - 1):
+            code = lines[i].split("#")[0]
+            for word in later:
+                assert word not in code, (rel, func, word, i + 1)
+
+    def test_force_refetch_decides_by_route_first_and_the_b_branch_returns(self):
+        import ast
+        src_path = Path(__file__).resolve().parent.parent / "app" / "outputs" / "force_refetch.py"
+        text = src_path.read_text(encoding="utf-8")
+        node = next(n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.FunctionDef) and n.name == "on_force_refetch")
+        route = [c for c in ast.walk(node) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                 and c.func.attr == "route" and isinstance(c.func.value, ast.Name) and c.func.value.id == "a_only_guard"]
+        assert len(route) == 1 and not [c for c in ast.walk(node) if isinstance(c, ast.Attribute) and c.attr == "blocked"]
+        body = node.body[1:] if isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant) else node.body
+        assert ast.unparse(body[0]) == "app = panel._app"           # the only step before the decision
+        route_stmt = body[1]
+        assert isinstance(route_stmt, ast.Assign) and route_stmt.value is route[0]
+        none_if, b_if = body[2], body[3]
+        assert isinstance(none_if, ast.If) and ast.unparse(none_if.test) == "route is None"
+        assert len(none_if.body) == 1 and isinstance(none_if.body[0], ast.Return) and none_if.body[0].value is None
+        assert isinstance(b_if, ast.If) and ast.unparse(b_if.test) == "route == 'B'"
+        assert [ast.unparse(s) for s in b_if.body] == ["force_refetch_personal.run_personal_force_refetch(panel)", "return"]
+
+    # -- two rules of the shared check that only the code showed (Verifier P6b-2, test gaps) ----------
+
+    def test_check_imports_build_variant_only_inside_the_function(self):
+        import ast
+        src = (Path(__file__).resolve().parent.parent / "app" / "a_only_guard.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+        assert top == []
+        func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "blocked")
+        assert any(isinstance(n, ast.Import) and n.names[0].name == "build_variant" for n in ast.walk(func))
+
+    def test_check_lets_any_other_error_through(self, app_mock, monkeypatch):
+        import build_variant
+        from app import a_only_guard
+
+        def _boom(what):
+            raise RuntimeError("not a variant problem")
+
+        monkeypatch.setattr(build_variant, "a_only_notice", _boom)
+        with pytest.raises(RuntimeError):
+            a_only_guard.blocked(app_mock, "Sync Garmin")
+        assert app_mock._log.call_count == 0

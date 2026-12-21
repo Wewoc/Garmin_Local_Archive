@@ -7,7 +7,7 @@ This project protects three independent assets, using separate secrets and, wher
 | Asset | Mechanism | Module |
 |---|---|---|
 | Garmin OAuth token | AES-256-GCM + Windows Credential Manager | `garmin_security.py` |
-| Garmin Personal API key (optional, in preparation) | AES-256-GCM + Windows Credential Manager (own entry, own key) | `garmin_personal_key.py` |
+| Garmin Personal API key (optional, variant B) | AES-256-GCM + Windows Credential Manager (own entry, own key) | `garmin_personal_key.py` |
 | Mirror archive (`mirror.gla`) | PBKDF2 master key → HKDF section keys → AES-256-GCM per section + HMAC-SHA256 header | `garmin_container.py` |
 
 Additionally, the quality index (`quality_log.json`) is protected by a SHA-256 integrity checksum with automatic restore. See [Data Integrity](#data-integrity) below.
@@ -52,7 +52,7 @@ Sole write authority: `garmin_security.py`.
 
 ## Personal API Key
 
-The optional Personal API path (v1.7.9.x) reaches Garmin through Garmin's official Personal API with a key that you create at Garmin. It is in preparation: the key store and the access module exist, but the app does not start a Personal run yet and has no key entry. This section describes how the key is handled once it is stored.
+The optional Personal API path (v1.7.9.x) reaches Garmin through Garmin's official Personal API with a key that you create at Garmin. Since v1.7.9.7 the app starts it in variant B, which is offered as source code only: the Settings tab has a key entry, **Sync Garmin**, the daily sync and the Force-Refetch fetch through the Personal API, and a lock keeps two Personal runs apart. This section describes how the key is handled.
 
 - Encrypted with **AES-256-GCM** into its own file, `personal_key.enc`, in the log folder
 - The encryption key is derived with the same PBKDF2 routine as the token, from a random secret that is kept in **Windows Credential Manager** under its own entry (`personal_api_enc_key`) — never on disk in plaintext, and never shared with the token's secret
@@ -62,6 +62,8 @@ The optional Personal API path (v1.7.9.x) reaches Garmin through Garmin's offici
 - The key is never part of the Mirror container or of a backup (both collect named files only, and a test pins this)
 - The key and the token it is exchanged for are registered for log masking: a log line shows a placeholder instead (`[PERSONAL_API_KEY]` for the key). Error texts are fixed texts; they never contain the key, the token, a URL, a response body or the message of a foreign exception
 - The token is exchanged once per run (it is valid for 24 hours) and held in memory only; the access module writes no file
+- The key entry of the app takes the key from a password field and empties the field at once; the status line shows only whether a key is stored and its expiry date; a message names the type of an error and never its text. Saving, removing and testing do nothing while a sync runs. If the key store cannot be read, the key is neither removed nor replaced
+- While the Personal access is open, the key is in the memory of the app process (a Python string cannot be wiped), the same as the password in variant A
 
 | Threat | Protected? |
 |---|---|
@@ -107,7 +109,7 @@ The same applies to data derived from the archive, all stored unencrypted under 
 
 None of these are part of the Mirror container; keep them outside cloud-synced folders as well.
 
-The Personal API store (`garmin_data/personal/`) and its backup (`garmin_data/backup/personal/`) are stored unencrypted like `raw/`. Unlike the items above, the Mirror container does carry the Personal store, encrypted. The safety copies of a Personal Force-Refetch (`garmin_data/backup/force_refetch/personal/`, built in v1.7.9.6, not started by the app yet) are unencrypted like the other backups and are not part of the container.
+The Personal API store (`garmin_data/personal/`) and its backup (`garmin_data/backup/personal/`) are stored unencrypted like `raw/`. Unlike the items above, the Mirror container does carry the Personal store, encrypted. The safety copies of a Personal Force-Refetch (`garmin_data/backup/force_refetch/personal/`, built in v1.7.9.6, started from the app in variant B since v1.7.9.7) are unencrypted like the other backups and are not part of the container.
 
 If you need cloud storage or off-device backup, use the Mirror feature instead: it packs the entire archive into a single encrypted `.gla` file, which is safe to sync, as described above. For the live working archive, keep `garmin_data/` outside any cloud-synced folder, or accept the plaintext-in-cloud trade-off knowingly.
 
@@ -170,7 +172,7 @@ The Windows builds can update themselves from GitHub Releases, triggered from th
 | Garmin Connect | every sync | login and requests for your own data |
 | Open-Meteo, Brightsky (DWD) | context sync | coordinates, to fetch weather, pollen and air quality |
 | GitHub Releases | update check and self-update | a request for the latest release; the release files are downloaded |
-| Garmin Personal API (`personal.connectapi.garmin.com`) | only when a Personal run is started (the app does not start one yet) | the Personal API key, once per run, to obtain a token; then requests for your own data |
+| Garmin Personal API (`personal.connectapi.garmin.com`) | only when a Personal run is started (variant B: Sync Garmin, the daily sync, the Force-Refetch) | the Personal API key, once per run, to obtain a token; then requests for your own data |
 | Anthropic / OpenAI | only with the Chat tab's cloud backend | see [Cloud LLM Chat](#cloud-llm-chat-optional) |
 
 ---

@@ -595,9 +595,9 @@ class ForceRefetchReviewDialog(QDialog):
         lay.addWidget(heading)
 
         desc = QLabel(
-            "Check the days you want to keep. Unchecked days are reverted "
-            "to their previous state — nothing else in the archive has "
-            "been touched yet."
+            "Check the days you want to keep. Unchecked days keep their "
+            "previous state — nothing else in the archive has been "
+            "touched yet."
         )
         desc.setFont(QFont("Segoe UI", 9))
         desc.setStyleSheet(f"color: {t2};")

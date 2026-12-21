@@ -37,6 +37,7 @@ class PanelSettings(QWidget):
         super().__init__()
         self._app = app
         self._log_level = "INFO"
+        self._key_mask = None               # variant B only: the key mask (P6d-2b)
         self._build_ui()
 
     # ── Build ──────────────────────────────────────────────────────────────────
@@ -64,6 +65,7 @@ class PanelSettings(QWidget):
         self._layout.addWidget(heading)
 
         # Garmin Account
+        account_first = self._layout.count()    # variant B hides everything added from here on (P6d-2b)
         s = self._section("Garmin Account")
         self._email    = self._field(s, "Email")
         self._email.setToolTip("Your Garmin Connect login email address.")
@@ -71,6 +73,8 @@ class PanelSettings(QWidget):
         self._password.setToolTip(
             "Your Garmin Connect password.\n"
             "Stored securely in Windows Credential Manager.")
+        if self._personal_variant():
+            self._build_key_mask(account_first)
 
         # Storage
         s2 = self._section("Storage")
@@ -442,6 +446,66 @@ class PanelSettings(QWidget):
         save_password(self._app.settings.get("password", ""))
         self._safe_save(self._app.settings)
         self._app._log("✓ Settings saved.")
+        if self._key_mask is not None:
+            self._key_mask.refresh()    # the data folder may have changed with this save (P6d-2b)
+
+    # ── Variant B: the key mask instead of the Garmin account (P6d-2b) ─────────────────────
+
+    def _personal_variant(self) -> bool:
+        """True in variant B (the official Personal API with the user's own key). An unknown BUILD_VARIANT counts as
+        A here, so the panel can always be built; the entry points and garmin_api.login() refuse it loudly (P6b)."""
+        import build_variant
+
+        try:
+            return build_variant.is_personal_variant()
+        except ValueError:
+            return False
+
+    def _hide_layout_item(self, item):
+        """Hide a widget, or every widget of a (nested) layout. The widgets stay: they are only not shown."""
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            return
+        layout = item.layout()
+        if layout is not None:
+            for i in range(layout.count()):
+                self._hide_layout_item(layout.itemAt(i))
+
+    def _key_mask_style(self) -> str:
+        a = self._app
+        return (
+            f"QLineEdit {{ background: {a.BG3}; color: {a.TEXT}; border: none; padding: 4px; }}"
+            f"QComboBox {{ background: {a.BG3}; color: {a.TEXT}; border: none; padding: 4px; }}"
+            f"QComboBox QAbstractItemView {{ background: {a.BG3}; color: {a.TEXT}; "
+            f"selection-background-color: {a.ACCENT2}; }}"
+            f"QPushButton {{ background: {a.BG3}; color: {a.TEXT}; border: none; padding: 4px 12px; }}"
+            f"QPushButton:hover {{ background: {a.ACCENT2}; }}"
+            f"QPushButton:disabled {{ color: {a.TEXT2}; }}"
+        )
+
+    def _build_key_mask(self, first_index: int):
+        """Variant B only: hide the Garmin Account section (its widgets and their loading stay as they are, so
+        _collect_settings() and _save() are unchanged) and add the section with the key mask. The wiring module
+        is imported here and nowhere else: variant A never loads it."""
+        for i in range(first_index, self._layout.count()):
+            self._hide_layout_item(self._layout.itemAt(i))
+        from . import key_mask_wiring
+
+        s = self._section("Personal API key")
+        self._key_mask = key_mask_wiring.make_key_mask(self._app)
+        self._key_mask.setStyleSheet(self._key_mask_style())
+        s.addWidget(self._key_mask)
+        hint = QLabel("The key is stored in the data folder saved in Settings.")
+        hint.setFont(QFont("Segoe UI", 7))
+        hint.setStyleSheet(f"color: {self._app.TEXT2};")
+        s.addWidget(hint)
+        gaps = QLabel("Some metrics are not available in variant B; see the table \"What variant B does not deliver\" "
+                      "in the README.")
+        gaps.setFont(QFont("Segoe UI", 7))
+        gaps.setStyleSheet(f"color: {self._app.TEXT2};")
+        gaps.setWordWrap(True)
+        s.addWidget(gaps)
 
     def _browse_folder(self):
         d = QFileDialog.getExistingDirectory(self, "Select data folder")

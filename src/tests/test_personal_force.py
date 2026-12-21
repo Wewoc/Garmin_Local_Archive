@@ -45,6 +45,7 @@ import garmin_personal_adapter as ad  # noqa: E402
 import garmin_personal_api as papi  # noqa: E402
 import garmin_personal_day as pd  # noqa: E402
 import garmin_personal_finish as fin  # noqa: E402
+import garmin_personal_lock as plock  # noqa: E402
 import garmin_personal_force as pf  # noqa: E402
 import garmin_personal_orchestrator as orch  # noqa: E402
 import garmin_personal_writer as pw  # noqa: E402
@@ -136,12 +137,16 @@ def _capture(fn):
 
 
 def _tree(root):
-    """Every file under root: relative path -> (bytes, mtime_ns); folders too (so a created folder shows)."""
+    """Every file under root: relative path -> (bytes, mtime_ns); folders too (so a created folder shows). The lock file of
+    the Personal store (P6c-2, an empty file that every commit with a day to write makes) is left out: its own checks are in
+    P6c-2.1; all the other checks here are about what a commit changes in the store."""
     out = {}
     if not root.exists():
         return out
     for p in sorted(root.rglob("*")):
         rel = p.relative_to(root).as_posix()
+        if p.name == cfg.PERSONAL_LOCK_FILE_NAME and p.is_file():
+            continue
         out[rel] = (p.read_bytes(), p.stat().st_mtime_ns) if p.is_file() else ("dir", 0)
     return out
 
@@ -1228,5 +1233,122 @@ with _isolated_log_env("personal_force") as base, _cfg_values(
     e = _pv(FakeApi(_rich()), [D1])["results"][0]
     check("a date as today works as before", e["error"] is None and e["writable"] is True)
     check("the fixed text names no value", "2026" not in pf._TXT_BAD_TODAY and "datetime.date" in pf._TXT_BAD_TODAY)
+
+    # ════════════════════════════════════════════════════════
+    section("P6c-2.1 the lock against a second Personal run (commit)")
+
+    def _lock_state():
+        probe = plock.try_lock(pw.lock_path())
+        state = probe.state
+        probe.release()
+        return state
+
+    check("the words of the lock", (pf.OUT_LOCKED, pf.FIN_LOCKED, pf.FIN_LOCK_UNAVAILABLE) == ("locked", "locked", "lock_unavailable"))
+    # held by another: nothing is written
+    pv = _scene2([D1, D2])
+    world = _world()
+    q_bytes = cfg.QUALITY_LOG_FILE.read_bytes()
+    with plock.try_lock(pw.lock_path()) as outside:
+        spies = {"load": 0, "snap": 0, "write": 0}
+        with patch.object(pf, "_log_usable_now", side_effect=lambda: spies.__setitem__("load", spies["load"] + 1) or (True, None)), \
+                patch.object(ffr, "snapshot_personal", side_effect=lambda d: spies.__setitem__("snap", spies["snap"] + 1)), \
+                patch.object(pw, "force_write_day", side_effect=lambda *a: spies.__setitem__("write", spies["write"] + 1)):
+            out, text = _commit(pv["results"], [D1, D2])
+    check("the lock held by another: every day to write is 'locked', the finish says 'locked' and did not run",
+          outside.state == "released" and _outcomes(out) == [(D1, "locked"), (D2, "locked")]
+          and out["finish"] == {"ran": False, "days": [], "saved": None, "changed": False, "counts": None, "reason": "locked"})
+    check("... the entries have all their keys and no word of a write", all(set(e) == ENTRY_OUT_KEYS for e in out["results"])
+          and all(e["written"] is None and e["snapshot"] is None and e["restore"] is None for e in out["results"]))
+    check("... nothing was looked at or written: no look at the log, no copy, no write", spies == {"load": 0, "snap": 0, "write": 0})
+    check("... every file of the archive has the same bytes and times as before, the quality log too",
+          _world() == world and cfg.QUALITY_LOG_FILE.read_bytes() == q_bytes)
+    check("... the log says it in fixed words, with no path and no value",
+          "locked" in text and "nothing was written" in text and str(base) not in text and SENTINEL not in text)
+    out, text = _commit(pv["results"], [D1])
+    check("once the other holder is gone the same call commits, and the lock is free afterwards",
+          _outcomes(out) == [(D1, "committed"), (D2, "rejected")] and _lock_state() == "held")
+    # cannot be taken
+    pv = _scene2([D1])
+    world = _world()
+    with patch.object(pf.plock, "try_lock", lambda path: plock.PersonalLock("unavailable")):
+        out, text = _commit(pv["results"], [D1])
+    check("the lock cannot be taken: 'locked' for the day, the finish reason is 'lock_unavailable', nothing written",
+          _outcomes(out) == [(D1, "locked")] and out["finish"]["reason"] == "lock_unavailable" and out["finish"]["ran"] is False
+          and _world() == world)
+    with patch.object(pf.plock, "try_lock", lambda path: plock.PersonalLock("released")):
+        out, text = _commit(pv["results"], [D1])
+    check("any other state than held and busy is 'lock_unavailable' as well", out["finish"]["reason"] == "lock_unavailable")
+    # nothing to write: the lock is not taken
+    pv = _scene2([D1])
+    with plock.try_lock(pw.lock_path()):
+        out, text = _commit(pv["results"], [])
+    check("no day confirmed: the lock is not even taken (held by another, still 'rejected' and no 'locked')",
+          _outcomes(out) == [(D1, "rejected")] and out["finish"]["reason"] is None)
+    pv_bad = copy.deepcopy(pv)
+    pv_bad["results"][0]["writable"] = False
+    with plock.try_lock(pw.lock_path()):
+        out, text = _commit(pv_bad["results"], [D1])
+    check("a confirmed day that is not writable: no lock either ('not_writable')", _outcomes(out) == [(D1, "not_writable")])
+    with plock.try_lock(pw.lock_path()):
+        out, text = _commit(pv["results"], [D3])
+    check("a confirmed day that is not in the preview: no lock either ('not_in_preview')", _outcomes(out) == [(D1, "rejected"), (D3, "not_in_preview")])
+    # held for the whole commit, finish_days included
+    pv = _scene2([D1])
+    held = {"log": [], "write": [], "finish": [], "summary": []}
+    real_log, real_fw2, real_fin, real_rb2 = pf._log_usable_now, pw.force_write_day, pf.finish_days, gw.rebuild_summary
+
+    def _s_log():
+        held["log"].append(_lock_state())
+        return real_log()
+
+    def _s_write(day, responses, raw):
+        held["write"].append(_lock_state())
+        return real_fw2(day, responses, raw)
+
+    def _s_rb(day):
+        held["summary"].append(_lock_state())
+        return real_rb2(day)
+
+    def _s_fin(days):
+        held["finish"].append(_lock_state())
+        return real_fin(days)
+
+    with patch.object(pf, "_log_usable_now", side_effect=_s_log), patch.object(pw, "force_write_day", side_effect=_s_write), \
+            patch.object(gw, "rebuild_summary", side_effect=_s_rb), patch.object(pf, "finish_days", side_effect=_s_fin):
+        out, text = _commit(pv["results"], [D1])
+    check("a commit holds the lock over the look at the log, the write, the rebuild of the summary and the finish",
+          _outcomes(out) == [(D1, "committed")] and held == {"log": ["busy"], "write": ["busy"], "finish": ["busy"], "summary": ["busy"]})
+    check("... and frees it when it is done", _lock_state() == "held")
+    # every way out frees the lock
+    pv = _scene2([D1])
+    with patch.object(pf, "_log_usable_now", side_effect=_boom):
+        caught = None
+        try:
+            _commit(pv["results"], [D1])
+        except RuntimeError as e:
+            caught = e
+    check("an exception outside the day (the look at the log) leaves commit, and the lock is free afterwards",
+          caught is not None and _lock_state() == "held")
+    pv = _scene2([D1])
+    with patch.object(pf, "_commit_day", side_effect=KeyboardInterrupt()):
+        caught = None
+        try:
+            _commit(pv["results"], [D1])
+        except KeyboardInterrupt as e:
+            caught = e
+    check("a KeyboardInterrupt in a day leaves commit, and the lock is free afterwards", caught is not None and _lock_state() == "held")
+    pv = _scene2([D1])
+    _put_qlog()          # a log that is not usable: nothing is written
+    cfg.QUALITY_LOG_FILE.write_text("{ not json", encoding="utf-8")
+    out, text = _commit(pv["results"], [D1])
+    check("a commit that stops at an unusable log frees the lock", out["finish"]["reason"] is not None and _lock_state() == "held")
+    # preview and finish_days do not take it
+    with plock.try_lock(pw.lock_path()):
+        out = _pv(FakeApi(_rich()), [D1])
+        fin_out = pf.finish_days([])
+    check("preview() and finish_days() do not need the lock (they run while it is held by another)",
+          out["results"][0]["error"] is None and fin_out["ran"] is False)
+    check("the lock file is empty and sits in personal/", pw.lock_path().is_file() and pw.lock_path().read_bytes() == b""
+          and pw.lock_path().parent == cfg.PERSONAL_DIR)
 
 summary()

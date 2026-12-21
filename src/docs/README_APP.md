@@ -1,4 +1,4 @@
-# Garmin Local Archive — Desktop App v1.7.9.6
+# Garmin Local Archive — Desktop App v1.7.9.7
 
 Drei Dokumente:
   QUICKSTART.txt   → first-time setup in a few minutes
@@ -137,6 +137,20 @@ to try the MCP Server tab without a real Garmin account.
 - **Migrate data in Daily Sync** *(v1.7.6.4)* — checkbox in the same section, below the one above. Saves immediately. After an update that makes the app rewrite its summary files once, the scheduled daily sync makes a checked safety copy of your archive and does the rewrite itself, instead of stopping and asking you to open the app. Without a checked copy it changes nothing. Off by default. Details in the User Guide, Section 7.
 
 Click **Save Settings** — settings are remembered between sessions.
+
+---
+
+## Variant B: the Personal API
+
+*(v1.7.9.7, source code only)* In variant B the app uses the official Garmin Personal API with your own key instead of the `garminconnect` library. How to switch the source tree and the table of what variant B does not deliver are in the README (section "Personal API (variant B, source code only)").
+
+- **Settings → Personal API key:** paste the key, choose the runtime you set at Garmin (or an exact date), **Save key**. The status line shows whether a key is stored and how long it lasts; **Test connection** asks the Personal API once; **Remove key** asks first. The key is never shown again, never written to a log, a mirror or a backup. The Garmin account fields (Email, Password) are hidden in variant B.
+- **Sync Garmin** and the daily sync (`daily_update`, Task Scheduler) fetch through the Personal API. **Force-Refetch** asks for days, shows what would change and writes only what you confirm; a day that cannot be written is left out of the review. If a stop (key, Garmin, call budget) ends the fetch, the days fetched so far are still offered for review.
+- **One run at a time:** a second Personal run, or a Force-Refetch commit while a run is going, does nothing and says so (the lock `personal/personal_run.lock`).
+- **Session logs:** every Personal run writes its own log in `log/recent/` (prefix `garmin_personal`, the Force-Refetch `personal_force`); after a failed or incomplete run a copy stays in `log/fail/`.
+- **While a sync or another run is going**, the key mask answers "Another operation is still running; please wait." and does nothing, so a running job is not disturbed.
+- **Update Live, the connection test of variant A, the background timer and the Capability Scan** do not start in variant B; each writes one line to the log.
+- **The key is personal:** use it only with your own tools and never give it away.
 
 ---
 

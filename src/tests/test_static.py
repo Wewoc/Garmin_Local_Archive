@@ -238,7 +238,9 @@ _LEAF_NODES = ["garmin/garmin_utils.py", "garmin/garmin_validator.py", "log_util
                # (siehe _LEAF_NODE_FILE_EXCEPTIONS)
                "garmin/garmin_export_scan.py", "garmin/garmin_api_capability.py", "clients/chat_session_store.py",
                # v1.7.9.4 (P3a): das Wertmaß und die Regel „mehr Inhalt gewinnt“, nur Standardbibliothek
-               "garmin/garmin_density.py"]
+               "garmin/garmin_density.py",
+               # v1.7.9.7 (P6c-1): die Sperre gegen zwei Personal-Läufe, nur Standardbibliothek (msvcrt in der Funktion)
+               "garmin/garmin_personal_lock.py"]
 
 # garmin_validator.py's own docstring documents this exception explicitly:
 # "No imports from other project modules except garmin_config (leaf-node
@@ -563,7 +565,8 @@ check("garmin_personal_day.py: fetch_answers und process_day existieren (der Wä
 _porch_path = _ROOT / "garmin/garmin_personal_orchestrator.py"
 _porch_tree = ast.parse(_porch_path.read_text(encoding="utf-8"))
 _PORCH_ALLOWED = {"garmin_backup_personal", "garmin_bulk_writer", "garmin_config", "garmin_personal_api", "garmin_personal_day",
-                  "garmin_personal_finish", "garmin_personal_run", "garmin_personal_writer", "garmin_quality", "garmin_sync"}
+                  "garmin_personal_finish", "garmin_personal_lock", "garmin_personal_run", "garmin_personal_writer", "garmin_quality",
+                  "garmin_sync"}
 _PORCH_FORBIDDEN = ("garmin_collector", "garmin_api", "garminconnect", "requests", "keyring", "garmin_security", "garmin_redact",
                     "garmin_personal_key", "garmin_writer", "garmin_source_writer", "garmin_validator", "garmin_normalizer",
                     "garmin_personal_adapter", "atomic_io", "garmin_backup_bulk", "garmin_backup_common")
@@ -585,7 +588,7 @@ _porch_calls = {
     (c.func.attr if isinstance(c.func, ast.Attribute) else c.func.id if isinstance(c.func, ast.Name) else "")
     for c in ast.walk(_porch_tree) if isinstance(c, ast.Call)
 }
-check("garmin_personal_orchestrator.py: Modulebene nur Standardbibliothek und die erlaubten Projektmodule (alle zehn genutzt)",
+check("garmin_personal_orchestrator.py: Modulebene nur Standardbibliothek und die erlaubten Projektmodule (alle elf genutzt, P6c-2: auch die Sperre)",
       bool(_porch_top_names) and set(_porch_top_names) <= set(sys.stdlib_module_names) | _PORCH_ALLOWED and _PORCH_ALLOWED <= set(_porch_top_names))
 check("garmin_personal_orchestrator.py: kein Collector-, garmin_api-, garminconnect-, Netz-, Schlüssel-, Redaktions-, anderes Schreiber-, Normalisierer-, Adapter-, atomic_io- oder Bulk-Backup-Modul importiert",
       not (set(_PORCH_FORBIDDEN) & set(_porch_all_names)))
@@ -1151,14 +1154,15 @@ for _n in _pf_tree.body:
             _pf_imports[_a.asname or _a.name] = f"{_n.module}.{_a.name}"
 check("7f jede Funktion von garmin_personal_force ist der Vorschau (nur lesen) oder dem Commit zugeordnet",
       set(_pf_fn) == _PF_READ_ONLY | _PF_COMMIT and not (_PF_READ_ONLY & _PF_COMMIT))
-check("7f die Modulebenen-Importe: genau die Module der Vorschau und die vier des Commits (garmin_config, garmin_force_refetch, "
-      "garmin_personal_finish, garmin_writer)",
+check("7f die Modulebenen-Importe: genau die Module der Vorschau und die fünf des Commits (garmin_config, garmin_force_refetch, "
+      "garmin_personal_finish, garmin_personal_lock, garmin_writer)",
       _pf_imports == {"copy": "copy", "logging": "logging", "date": "datetime.date", "datetime": "datetime.datetime", "cfg": "garmin_config",
                       "ffr": "garmin_force_refetch", "normalizer": "garmin_normalizer", "adapter": "garmin_personal_adapter",
                       "papi": "garmin_personal_api", "day_mod": "garmin_personal_day", "fin": "garmin_personal_finish",
-                      "writer": "garmin_personal_writer", "quality": "garmin_quality", "gw": "garmin_writer"})
+                      "plock": "garmin_personal_lock", "writer": "garmin_personal_writer", "quality": "garmin_quality", "gw": "garmin_writer"})
 _PF_ALLOWED = {
-    "writer": {"force_write_day", "reset_empty_answer", "KEPT", "WRITTEN", "UNCHANGED"},
+    "writer": {"force_write_day", "reset_empty_answer", "lock_path", "KEPT", "WRITTEN", "UNCHANGED"},
+    "plock": {"try_lock"},
     "gw": {"rebuild_summary"},
     "ffr": {"snapshot_personal", "snapshot_summary", "restore_personal", "restore_summary"},
     "fin": {"log_is_usable", "apply_personal"},
@@ -1167,7 +1171,8 @@ _PF_ALLOWED = {
     "log": {"info", "warning", "error"},
 }
 _pf_used = _pf_attrs(*_PF_COMMIT)
-check("7f der Commit nimmt den Alleinschreibern nur die erlaubten Namen ab (writer: force_write_day, reset_empty_answer, KEPT, WRITTEN, UNCHANGED; "
+check("7f der Commit nimmt den Alleinschreibern nur die erlaubten Namen ab (writer: force_write_day, reset_empty_answer, lock_path, KEPT, WRITTEN, UNCHANGED; "
+      "plock: try_lock; "
       "gw: rebuild_summary; ffr: die vier Sicherungsfunktionen; fin: log_is_usable, apply_personal; quality: QUALITY_LOCK und das Laden/Speichern)",
       all(attr in _PF_ALLOWED.get(alias, {"fromisoformat"} if alias == "date" else set())
           for alias, attr in _pf_used if alias in _pf_imports or alias == "log")
@@ -1230,6 +1235,1141 @@ check("7f QUALITY_LOCK wird nur in diesen zwei Funktionen genommen (nicht um die
 _pf_markers = build_manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_personal_force.py"]
 check("7f Manifest: die drei Marker von garmin_personal_force stehen im Manifest und im Code",
       {"def preview", "def commit", "def finish_days"} <= set(_pf_markers) and all(m in _pf_src for m in _pf_markers))
+
+# -- 7g. die Sperre gegen zwei Personal-Läufe (P6c-1) ---------------------------------------------------------------------
+section("7g. Sperre gegen zwei Personal-Läufe (P6c-1, P6c-2): genau zwei Aufrufer, der Dateiname nur in garmin_config und im Schreiber")
+# Die Aufrufer sind der Personal-Lauf und der Commit des Force-Refetch (P6c-2); eine Änderung dieser Menge braucht eine Entscheidung.
+# Den Ort der Datei kennen nur die Konfiguration (der Name) und der Personal-Schreiber (lock_path baut den Pfad, er besitzt personal/).
+_LOCK_USERS = {"garmin/garmin_personal_orchestrator.py", "garmin/garmin_personal_force.py"}
+_LOCK_NAME_OWNERS = {"garmin/garmin_config.py", "garmin/garmin_personal_writer.py"}
+_LOCK_MODULE = "garmin/garmin_personal_lock.py"
+
+
+def _lock_uses(source):
+    """(importiert das Modul, nennt den Dateinamen oder die Konstante) einer Quelle; AST, auch Alias und Text."""
+    tree = ast.parse(source)
+    imports = names = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name == "garmin_personal_lock" for a in node.names):
+            imports = True
+        elif isinstance(node, ast.ImportFrom) and (node.module == "garmin_personal_lock"
+                                                    or any(a.name == "garmin_personal_lock" for a in node.names)):
+            imports = True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "garmin_personal_lock" in node.value:
+            imports = True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "personal_run.lock" in node.value:
+            names = True
+        elif isinstance(node, ast.Name) and node.id == "PERSONAL_LOCK_FILE_NAME":
+            names = True
+        elif isinstance(node, ast.Attribute) and node.attr == "PERSONAL_LOCK_FILE_NAME":
+            names = True
+        elif isinstance(node, ast.alias) and node.name == "PERSONAL_LOCK_FILE_NAME":
+            names = True
+    return imports, names
+
+
+check("7g der Finder erkennt Import, from-Import, Alias, Text (importlib) und den Dateinamen oder die Konstante",
+      all(_lock_uses(_s)[0] for _s in ("import garmin_personal_lock\n", "import garmin_personal_lock as pl\n",
+                                        "from garmin_personal_lock import try_lock\n", "from garmin import garmin_personal_lock\n",
+                                        "importlib.import_module('garmin_personal_lock')\n"))
+      and all(_lock_uses(_s)[1] for _s in ("x = 'personal_run.lock'\n", "cfg.PERSONAL_LOCK_FILE_NAME\n",
+                                            "from garmin_config import PERSONAL_LOCK_FILE_NAME\n", "PERSONAL_LOCK_FILE_NAME\n"))
+      and _lock_uses("import os\nx = 'personal_empty_answers.json'\n") == (False, False))
+_lock_importers, _lock_name_files, _lock_scanned = set(), set(), 0
+for _p in sorted(_ROOT.rglob("*.py")):
+    _rp = _p.relative_to(_ROOT).parts
+    if _rp[0] in _ATOMIC_SKIP_TOP or any(part == "__pycache__" or part.startswith(".") for part in _rp):
+        continue
+    _rel = "/".join(_rp)
+    if _rel == _LOCK_MODULE:
+        continue
+    _lock_scanned += 1
+    _imp, _nm = _lock_uses(_p.read_text(encoding="utf-8"))
+    if _imp:
+        _lock_importers.add(_rel)
+    if _nm:
+        _lock_name_files.add(_rel)
+check("7g die Wächter-Suche hat die Produktivdateien wirklich gelesen (nicht ins Leere)", _lock_scanned > 50)
+check("7g die Sperre importieren genau die zwei Aufrufer (Personal-Lauf und Commit des Force-Refetch), kein anderes Produktivmodul",
+      _lock_importers == _LOCK_USERS)
+if _lock_importers != _LOCK_USERS:
+    print(f"    gefunden: {sorted(_lock_importers)}")
+check("7g der Dateiname und die Konstante stehen in der Produktion nur in garmin_config.py und im Personal-Schreiber "
+      "(lock_path baut den Pfad; die Aufrufer und die Sperre kennen ihn nicht)",
+      _lock_name_files == _LOCK_NAME_OWNERS)
+if _lock_name_files != _LOCK_NAME_OWNERS:
+    print(f"    gefunden: {sorted(_lock_name_files)}")
+check("7g das Sperr-Modul liest garmin_config nicht und nennt den Dateinamen nicht (der Pfad kommt vom Aufrufer)",
+      _lock_uses((_ROOT / _LOCK_MODULE).read_text(encoding="utf-8"))[1] is False
+      and not any(isinstance(n, (ast.Import, ast.ImportFrom)) and "garmin_config" in ast.dump(n)
+                  for n in ast.walk(ast.parse((_ROOT / _LOCK_MODULE).read_text(encoding="utf-8")))))
+
+
+def _lock_taking_src(source, fn_name):
+    """(die Funktionen, die try_lock rufen, ist der Aufruf in fn_name genau einer mit writer.lock_path() als Argument,
+    wird in einem finally von fn_name release() gerufen)."""
+    tree = ast.parse(source)
+    fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+
+    def _try_lock_calls(fn):
+        return [c for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, "attr", None) == "try_lock"]
+
+    takers = sorted(name for name, fn in fns.items() if _try_lock_calls(fn))
+    calls = _try_lock_calls(fns[fn_name])
+    path_ok = (len(calls) == 1 and len(calls[0].args) == 1 and isinstance(calls[0].args[0], ast.Call)
+               and getattr(calls[0].args[0].func, "attr", None) == "lock_path")
+    released = any(isinstance(n, ast.Try) and any(isinstance(c, ast.Call) and getattr(c.func, "attr", None) == "release"
+                                                  for s in n.finalbody for c in ast.walk(s)) for n in ast.walk(fns[fn_name]))
+    return takers, path_ok, released
+
+
+_LK_GOOD = "def f():\n    k = plock.try_lock(writer.lock_path())\n    try:\n        pass\n    finally:\n        k.release()\n"
+check("7g der Finder der Aufrufe erkennt eine saubere Sperre, eine ohne finally, einen Pfad aus anderer Quelle und eine zweite Stelle",
+      _lock_taking_src(_LK_GOOD, "f") == (["f"], True, True)
+      and _lock_taking_src(_LK_GOOD.replace("finally:", "except OSError:"), "f") == (["f"], True, False)
+      and _lock_taking_src(_LK_GOOD.replace("writer.lock_path()", "some_path"), "f") == (["f"], False, True)
+      and _lock_taking_src(_LK_GOOD + "def g():\n    plock.try_lock(writer.lock_path())\n", "f")[0] == ["f", "g"])
+_lk_orch = _lock_taking_src((_ROOT / "garmin/garmin_personal_orchestrator.py").read_text(encoding="utf-8"), "run_personal")
+_lk_force = _lock_taking_src((_ROOT / "garmin/garmin_personal_force.py").read_text(encoding="utf-8"), "commit")
+check("7g die Sperre nimmt im Personal-Lauf nur run_personal und im Force-Refetch nur commit (nie die Vorschau, nie finish_days)",
+      _lk_orch[0] == ["run_personal"] and _lk_force[0] == ["commit"])
+check("7g beide nehmen sie genau einmal, mit dem Pfad aus dem Personal-Schreiber (writer.lock_path()), und geben sie in einem finally frei",
+      _lk_orch[1:] == (True, True) and _lk_force[1:] == (True, True))
+_lock_markers = build_manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_personal_lock.py"]
+check("7g Manifest: die zwei Marker der Sperre stehen im Manifest und im Code",
+      {"def try_lock", "class PersonalLock"} <= set(_lock_markers) and all(m in (_ROOT / _LOCK_MODULE).read_text(encoding="utf-8") for m in _lock_markers))
+
+
+# -- 7h. Statusmodell der Key-Maske (P6d-1): liest nur, kein Qt, kein Log, nichts aus den Einstellungen ------------------
+section("7h. app/key_status.py: das Statusmodell der Key-Maske liest nur (ein Lesevorgang, kein Schreiben, kein Log, kein Qt, keine Einstellungen)")
+# Es nimmt aus dem Schlüsselmodul nur key_info und EXPIRY_WARNING_DAYS (Namen, Attribute und Importe, nicht Zeichenketten);
+# Docstrings sind von der Zeichenketten-Prüfung ausgenommen. Die Maske (P6d-2) wird dann der einzige Aufrufer.
+_KS_REL = "app/key_status.py"
+_ks_tree = ast.parse((_ROOT / _KS_REL).read_text(encoding="utf-8"))
+_KS_FORBIDDEN = {"store_key", "clear_key", "load_key", "has_key", "get_key_status", "get_expiry", "logging", "log", "logger", "print",
+                 "open", "write_text", "write_bytes", "write_atomic", "os", "sys", "environ", "settings", "keyring", "getattr",
+                 "setattr", "eval", "exec", "__import__", "importlib", "PyQt6", "QWidget"}
+
+
+def _ks_imports(tree):
+    """Alle importierten Modulnamen eines Baums (auch aus Funktionen heraus)."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            found.append(node.module)
+    return found
+
+
+_ks_top = []
+for _n in _ks_tree.body:
+    if isinstance(_n, ast.Import):
+        _ks_top += [a.name for a in _n.names]
+    elif isinstance(_n, ast.ImportFrom):
+        _ks_top.append(_n.module)
+check("7h key_status.py importiert auf Modulebene nur re und datetime", sorted(_ks_top) == ["datetime", "re"])
+check("7h insgesamt kommt dazu genau ein Import: garmin_personal_key, nur in describe() (lazy)",
+      sorted(_ks_imports(_ks_tree)) == ["datetime", "garmin_personal_key", "re"]
+      and [_f.name for _f in ast.walk(_ks_tree) if isinstance(_f, ast.FunctionDef)
+           and any(isinstance(_i, ast.Import) and any(a.name == "garmin_personal_key" for a in _i.names) for _i in ast.walk(_f))] == ["describe"])
+_ks_pk_attrs = {_n.attr for _n in ast.walk(_ks_tree)
+                if isinstance(_n, ast.Attribute) and isinstance(_n.value, ast.Name) and _n.value.id == "pk"}
+check("7h vom Schlüsselmodul werden nur key_info (ein Lesevorgang) und EXPIRY_WARNING_DAYS benutzt: " + ", ".join(sorted(_ks_pk_attrs)),
+      _ks_pk_attrs == {"key_info", "EXPIRY_WARNING_DAYS"})
+_ks_pk_bases = {id(_n.value) for _n in ast.walk(_ks_tree) if isinstance(_n, ast.Attribute)}
+_ks_pk_loose = [_n.lineno for _n in ast.walk(_ks_tree) if isinstance(_n, ast.Name) and _n.id == "pk" and id(_n) not in _ks_pk_bases]
+check("7h das Schlüsselmodul (pk) wird nur über pk.<Name> angesprochen: kein Alias, keine Weitergabe, kein vars(pk) (lose Stellen: "
+      + ", ".join(str(_l) for _l in _ks_pk_loose) + ")", not _ks_pk_loose)
+_ks_names = ({_n.id for _n in ast.walk(_ks_tree) if isinstance(_n, ast.Name)}
+             | {_n.attr for _n in ast.walk(_ks_tree) if isinstance(_n, ast.Attribute)}
+             | {_a.arg for _a in ast.walk(_ks_tree) if isinstance(_a, ast.arg)})
+check("7h key_status.py nennt kein Schreiben des Schlüssels, keinen zweiten Lesepfad, keinen Log, kein print, kein open, keine "
+      "Einstellungen, keinen Schlüsselbund und kein Qt: " + ", ".join(sorted(_ks_names & _KS_FORBIDDEN)),
+      not (_ks_names & _KS_FORBIDDEN))
+_ks_docs = set()
+for _n in ast.walk(_ks_tree):
+    if isinstance(_n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and _n.body and isinstance(_n.body[0], ast.Expr) \
+            and isinstance(_n.body[0].value, ast.Constant) and isinstance(_n.body[0].value.value, str):
+        _ks_docs.add(id(_n.body[0].value))
+_ks_strings = [_n.value for _n in ast.walk(_ks_tree)
+               if isinstance(_n, ast.Constant) and isinstance(_n.value, str) and id(_n) not in _ks_docs]
+check("7h keine Zeichenkette (ohne Docstrings) nennt Einstellungen, Schlüsselbund, Qt oder einen Pfad",
+      not any(_w in _s.lower() for _s in _ks_strings for _w in ("settings", "keyring", "credential", "pyqt", ".json", "/", "\\")))
+
+
+def _ks_importer(source):
+    """Importiert diese Quelle das Statusmodell (import, from-Import, Alias, Text für importlib)?"""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(a.name in ("key_status", "app.key_status") for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module in ("key_status", "app.key_status")
+                                                 or any(a.name == "key_status" for a in node.names)):
+            return True
+        if isinstance(node, ast.Constant) and node.value in ("key_status", "app.key_status"):
+            return True
+    return False
+
+
+check("7h der Finder erkennt Import, from-Import, Alias, Text (importlib) und lässt fremde Namen in Ruhe",
+      all(_ks_importer(_s) for _s in ("import app.key_status\n", "from app import key_status\n", "from . import key_status as ks\n",
+                                       "from app.key_status import describe\n", "importlib.import_module('app.key_status')\n"))
+      and not _ks_importer("x = get_enc_key_status()\nself._mcp_cloud_key_status = 1\ny = 'app/key_status.py'\n"))
+_ks_users, _ks_scanned = [], 0
+for _p in sorted(_ROOT.rglob("*.py")):
+    _rp = _p.relative_to(_ROOT).parts
+    if _rp[0] in _ATOMIC_SKIP_TOP or any(part == "__pycache__" or part.startswith(".") for part in _rp):
+        continue
+    if "/".join(_rp) == _KS_REL:
+        continue
+    _ks_scanned += 1
+    if _ks_importer(_p.read_text(encoding="utf-8")):
+        _ks_users.append("/".join(_rp))
+check("7h die Wächter-Suche hat die Produktivdateien wirklich gelesen (nicht ins Leere)", _ks_scanned > 50)
+check("7h genau ein Programmteil importiert key_status: die Maske app/key_mask.py (ihre Anbindung im Einstellungs-Panel kommt mit P6d-2b): "
+      + ", ".join(_ks_users), _ks_users == ["app/key_mask.py"])
+check("7h Manifest: die zwei Marker von key_status stehen im Manifest und im Code",
+      {"def describe", "def expiry_from_choice"} <= set(build_manifest.SCRIPT_SIGNATURES_BASE.get(_KS_REL, []))
+      and all(m in (_ROOT / _KS_REL).read_text(encoding="utf-8") for m in ("def describe", "def expiry_from_choice")))
+
+
+# -- 7k. Die Key-Maske (P6d-2a): nimmt den Schlüssel entgegen, kennt aber kein Schlüsselmodul, keine API, keine Konfiguration ------
+section("7k. app/key_mask.py: die Maske bekommt alle Aktionen übergeben (kein Schlüsselmodul, keine API, keine Konfiguration), kein Log, keine Datei")
+# store_key, clear_key, test_connection, apply_base_dir ... sind Parameter, keine Importe. Das Blatt darf nur Qt-Widgets, threading und
+# das Statusmodell laden; der Schlüssel wird an genau einer Stelle gelesen (_on_save) und das Feld steht im Passwortmodus.
+_KM_REL = "app/key_mask.py"
+_km_src = (_ROOT / _KM_REL).read_text(encoding="utf-8")
+_km_tree = ast.parse(_km_src)
+_KM_FORBIDDEN = {"garmin_personal_key", "garmin_personal_api", "garmin_config", "archive_env", "garmin_redact", "keyring", "logging", "log",
+                 "logger", "print", "open", "write_text", "write_bytes", "write_atomic", "os", "sys", "environ", "settings", "QSettings",
+                 "QClipboard", "clipboard", "getattr", "setattr", "eval", "exec", "__import__", "importlib", "load_key", "has_key",
+                 "get_key_status", "get_expiry", "key_info", "pathlib", "Path", "QApplication", "subprocess"}
+
+
+def _km_imports(tree):
+    """Alle importierten Namen eines Baums (auch aus Funktionen heraus); relative from-Importe als '.:name'."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                found += ["." * node.level + (node.module or "") + ":" + a.name for a in node.names]
+            else:
+                found.append(node.module)
+    return found
+
+
+_km_imp = _km_imports(_km_tree)
+check("7k key_mask.py importiert nur threading, PyQt6.QtCore, PyQt6.QtWidgets und key_status (relativ): " + ", ".join(sorted(_km_imp)),
+      sorted(_km_imp) == [".:key_status", "PyQt6.QtCore", "PyQt6.QtWidgets", "threading"])
+check("7k alle Importe stehen auf Modulebene (kein Import in einer Funktion)",
+      len(_km_imp) == sum(len(_n.names) if isinstance(_n, ast.ImportFrom) and _n.level else 1
+                          for _n in _km_tree.body if isinstance(_n, (ast.Import, ast.ImportFrom))))
+_km_names = ({_n.id for _n in ast.walk(_km_tree) if isinstance(_n, ast.Name)}
+             | {_n.attr for _n in ast.walk(_km_tree) if isinstance(_n, ast.Attribute)}
+             | {_a.arg for _a in ast.walk(_km_tree) if isinstance(_a, ast.arg)})
+check("7k key_mask.py nennt kein Schlüsselmodul, keine API, keine Konfiguration, keinen Schlüsselbund, keinen Log, kein print, kein open, "
+      "keine Einstellungen, keine Zwischenablage, keinen Pfad: " + ", ".join(sorted(_km_names & _KM_FORBIDDEN)),
+      not (_km_names & _KM_FORBIDDEN))
+_km_ks_attrs = {_n.attr for _n in ast.walk(_km_tree)
+                if isinstance(_n, ast.Attribute) and isinstance(_n.value, ast.Name) and _n.value.id == "key_status"}
+check("7k vom Statusmodell werden nur describe, expiry_from_choice und RUNTIME_CHOICES benutzt: " + ", ".join(sorted(_km_ks_attrs)),
+      _km_ks_attrs == {"describe", "expiry_from_choice", "RUNTIME_CHOICES"})
+_km_bases = {id(_n.value) for _n in ast.walk(_km_tree) if isinstance(_n, ast.Attribute)}
+_km_loose = [_n.lineno for _n in ast.walk(_km_tree) if isinstance(_n, ast.Name) and _n.id == "key_status" and id(_n) not in _km_bases]
+check("7k key_status wird nur über key_status.<Name> angesprochen: kein Alias, keine Weitergabe (lose Stellen: "
+      + ", ".join(str(_l) for _l in _km_loose) + ")", not _km_loose)
+check("7k das Schlüsselfeld steht im Passwortmodus (Qt behält dort nach clear() keinen Rückgängig-Stapel)",
+      any(isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr == "setEchoMode"
+          and _n.args and isinstance(_n.args[0], ast.Attribute) and _n.args[0].attr == "Password" for _n in ast.walk(_km_tree)))
+check("7k der Schlüssel wird an genau einer Stelle gelesen (self._key.text() in _on_save)", _km_src.count("self._key.text()") == 1
+      and "self._key.text()" in _km_src.split("def _on_save")[1].split("def _on_remove")[0])
+_km_save = next((_n for _n in ast.walk(_km_tree) if isinstance(_n, ast.FunctionDef) and _n.name == "_on_save"), None)
+_km_read = [_n.lineno for _n in ast.walk(_km_save) if isinstance(_n, ast.Assign)
+            and any(isinstance(_t, ast.Name) and _t.id == "key" for _t in _n.targets)
+            and isinstance(_n.value, ast.Call) and isinstance(_n.value.func, ast.Attribute) and _n.value.func.attr == "text"]
+_km_clear = [_n.lineno for _n in ast.walk(_km_save) if isinstance(_n, ast.Call)
+             and isinstance(_n.func, ast.Attribute) and _n.func.attr == "clear"]
+_km_store_all = [_n for _n in ast.walk(_km_tree) if isinstance(_n, ast.Call)
+                 and isinstance(_n.func, ast.Attribute) and _n.func.attr == "_store_key"]
+_km_store = [_n.lineno for _n in _km_store_all if _n.args and isinstance(_n.args[0], ast.Name) and _n.args[0].id == "key"]
+check("7k _on_save: erst lesen (key = ...text()), dann das Feld leeren, dann store_key rufen; store_key wird im ganzen Blatt nur dort gerufen",
+      len(_km_read) == len(_km_clear) == len(_km_store) == len(_km_store_all) == 1 and _km_read[0] < _km_clear[0] < _km_store[0])
+check("7k die lokale Variable key wird nur in key.strip() und als Argument von store_key gelesen",
+      len([_n for _n in ast.walk(_km_save) if isinstance(_n, ast.Name) and _n.id == "key" and isinstance(_n.ctx, ast.Load)]) == 2)
+_km_docs = set()
+for _n in ast.walk(_km_tree):
+    if isinstance(_n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and _n.body and isinstance(_n.body[0], ast.Expr) \
+            and isinstance(_n.body[0].value, ast.Constant) and isinstance(_n.body[0].value.value, str):
+        _km_docs.add(id(_n.body[0].value))
+_km_strings = [_n.value for _n in ast.walk(_km_tree)
+               if isinstance(_n, ast.Constant) and isinstance(_n.value, str) and id(_n) not in _km_docs]
+check("7k keine Zeichenkette (ohne Docstrings) nennt Einstellungen, Schlüsselbund, Konfiguration oder einen Pfad",
+      not any(_w in _s.lower() for _s in _km_strings for _w in ("settings", "keyring", "credential", ".json", "/", "\\", "garmin_config")))
+
+
+def _km_importer(source):
+    """Importiert diese Quelle die Maske (import, from-Import, Alias, Text für importlib)?"""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(a.name in ("key_mask", "app.key_mask") for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module in ("key_mask", "app.key_mask")
+                                                 or any(a.name == "key_mask" for a in node.names)):
+            return True
+        if isinstance(node, ast.Constant) and node.value in ("key_mask", "app.key_mask"):
+            return True
+    return False
+
+
+check("7k der Finder erkennt Import, from-Import, Alias, Text (importlib) und lässt fremde Namen in Ruhe",
+      all(_km_importer(_s) for _s in ("import app.key_mask\n", "from app import key_mask\n", "from . import key_mask as km\n",
+                                       "from app.key_mask import KeyMask\n", "importlib.import_module('app.key_mask')\n"))
+      and not _km_importer("x = get_a_key_mask()\nself._key_mask_btn = 1\ny = 'app/key_mask.py'\n"))
+_km_users, _km_scanned = [], 0
+for _p in sorted(_ROOT.rglob("*.py")):
+    _rp = _p.relative_to(_ROOT).parts
+    if _rp[0] in _ATOMIC_SKIP_TOP or any(part == "__pycache__" or part.startswith(".") for part in _rp):
+        continue
+    if "/".join(_rp) == _KM_REL:
+        continue
+    _km_scanned += 1
+    if _km_importer(_p.read_text(encoding="utf-8")):
+        _km_users.append("/".join(_rp))
+check("7k die Wächter-Suche hat die Produktivdateien wirklich gelesen (nicht ins Leere)", _km_scanned > 50)
+check("7k genau ein Programmteil importiert key_mask: das Anbindungsblatt app/key_mask_wiring.py (7l): "
+      + ", ".join(_km_users), _km_users == ["app/key_mask_wiring.py"])
+check("7k Manifest: der Marker von key_mask steht im Manifest und im Code",
+      "class KeyMask" in build_manifest.SCRIPT_SIGNATURES_BASE.get(_KM_REL, []) and "class KeyMask" in _km_src
+      and _KM_REL in build_manifest.SHARED_SCRIPTS)
+check("7k die Tests der Maske laufen im Runner (run_tests.ps1)", "tests/test_key_mask.py" in (_ROOT / "run_tests.ps1").read_text(encoding="utf-8"))
+
+
+# -- 7l. Die Anbindung der Key-Maske (P6d-2b): das einzige Blatt, das die Maske an den echten Schlüsselspeicher legt ----------------
+section("7l. app/key_mask_wiring.py und panel_settings.py: Schlüsselmodul und API nur lazy im Anbindungsblatt, das Panel lädt es nur in Variante B")
+# Das Anbindungsblatt reicht store_key, clear_key und test_connection nur weiter (nie aufgerufen) und schreibt kein eigenes Log; das Panel
+# importiert das Blatt nur in der Methode für Variante B und kennt weder Maske noch Statusmodell noch Schlüsselmodul noch API.
+_KW_REL = "app/key_mask_wiring.py"
+_PS_REL = "app/panel_settings.py"
+_kw_src = (_ROOT / _KW_REL).read_text(encoding="utf-8")
+_kw_tree = ast.parse(_kw_src)
+_ps_tree = ast.parse((_ROOT / _PS_REL).read_text(encoding="utf-8"))
+_KW_FORBIDDEN = {"logging", "log", "logger", "print", "open", "write_text", "write_bytes", "write_atomic", "os", "sys", "environ",
+                 "keyring", "QSettings", "getattr", "setattr", "eval", "exec", "__import__", "importlib", "load_key", "has_key",
+                 "get_key_status", "get_expiry", "key_info", "garmin_config", "garmin_redact", "pathlib", "Path", "subprocess"}
+
+
+def _kw_funcs_importing(tree, name):
+    """Namen der Funktionen, in denen `name` importiert wird (Modulebene: '<module>')."""
+    owners = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Import) and any(a.name == name for a in inner.names):
+                    owners.append(node.name)
+    top = [n for n in tree.body if isinstance(n, ast.Import) and any(a.name == name for a in n.names)]
+    return sorted(set(owners)) + (["<module>"] if top else [])
+
+
+_kw_top = []
+for _n in _kw_tree.body:
+    if isinstance(_n, ast.Import):
+        _kw_top += [a.name for a in _n.names]
+    elif isinstance(_n, ast.ImportFrom):
+        _kw_top += ["." * _n.level + (_n.module or "") + ":" + a.name for a in _n.names] if _n.level else [_n.module]
+check("7l key_mask_wiring.py lädt auf Modulebene nur PyQt6.QtWidgets, archive_env und key_mask: " + ", ".join(sorted(_kw_top)),
+      sorted(_kw_top) == [".:archive_env", ".key_mask:KeyMask", "PyQt6.QtWidgets"])
+check("7l garmin_personal_key und garmin_personal_api werden nur innerhalb von make_key_mask importiert",
+      _kw_funcs_importing(_kw_tree, "garmin_personal_key") == ["make_key_mask"]
+      and _kw_funcs_importing(_kw_tree, "garmin_personal_api") == ["make_key_mask"])
+_kw_names = ({_n.id for _n in ast.walk(_kw_tree) if isinstance(_n, ast.Name)}
+             | {_n.attr for _n in ast.walk(_kw_tree) if isinstance(_n, ast.Attribute)}
+             | {_a.arg for _a in ast.walk(_kw_tree) if isinstance(_a, ast.arg)})
+check("7l key_mask_wiring.py nennt keinen Log, kein print, kein open, keine Umgebung, keinen Schlüsselbund, keinen zweiten Lesepfad: "
+      + ", ".join(sorted(_kw_names & _KW_FORBIDDEN)), not (_kw_names & _KW_FORBIDDEN))
+_kw_calls = {_n.func.attr for _n in ast.walk(_kw_tree) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute)}
+check("7l store_key und clear_key werden im Anbindungsblatt nie aufgerufen, nur übergeben: " + ", ".join(sorted(_kw_calls)),
+      not ({"store_key", "clear_key", "load_key"} & _kw_calls))
+_kw_pk = {_n.attr for _n in ast.walk(_kw_tree) if isinstance(_n, ast.Attribute) and isinstance(_n.value, ast.Name) and _n.value.id == "pk"}
+_kw_pa = {_n.attr for _n in ast.walk(_kw_tree) if isinstance(_n, ast.Attribute) and isinstance(_n.value, ast.Name) and _n.value.id == "pa"}
+check("7l vom Schlüsselmodul werden nur store_key und clear_key benutzt, von der API nur test_connection: "
+      + ", ".join(sorted(_kw_pk | _kw_pa)), _kw_pk == {"store_key", "clear_key"} and _kw_pa == {"test_connection"})
+_kw_bases = {id(_n.value) for _n in ast.walk(_kw_tree) if isinstance(_n, ast.Attribute)}
+_kw_loose = [_n.lineno for _n in ast.walk(_kw_tree) if isinstance(_n, ast.Name) and _n.id in ("pk", "pa") and id(_n) not in _kw_bases]
+check("7l pk und pa werden nur über pk.<Name> und pa.<Name> angesprochen (lose Stellen: " + ", ".join(str(_l) for _l in _kw_loose) + ")",
+      not _kw_loose)
+_kw_docs = set()
+for _n in ast.walk(_kw_tree):
+    if isinstance(_n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and _n.body and isinstance(_n.body[0], ast.Expr) \
+            and isinstance(_n.body[0].value, ast.Constant) and isinstance(_n.body[0].value.value, str):
+        _kw_docs.add(id(_n.body[0].value))
+_kw_strings = [_n.value for _n in ast.walk(_kw_tree)
+               if isinstance(_n, ast.Constant) and isinstance(_n.value, str) and id(_n) not in _kw_docs]
+check("7l keine Zeichenkette im Anbindungsblatt (ohne Docstrings) nennt Schlüsselbund, Konfiguration oder einen Pfad",
+      not any(_w in _s.lower() for _s in _kw_strings for _w in ("keyring", "credential", ".json", "/", "\\", "garmin_config")))
+_ps_top = []
+for _n in _ps_tree.body:
+    if isinstance(_n, ast.Import):
+        _ps_top += [a.name for a in _n.names]
+    elif isinstance(_n, ast.ImportFrom):
+        _ps_top += ["." * _n.level + (_n.module or "") + ":" + a.name for a in _n.names] if _n.level else [_n.module]
+check("7l panel_settings.py lädt auf Modulebene weder Anbindung noch Maske noch Statusmodell noch Schlüsselmodul noch API: " + ", ".join(_ps_top),
+      not any(_x in _t for _t in _ps_top for _x in ("key_mask", "key_status", "garmin_personal", "archive_env")))
+_ps_imports_wiring = [_n for _n in ast.walk(_ps_tree) if isinstance(_n, ast.ImportFrom) and _n.level == 1 and _n.module is None
+                      and any(a.name == "key_mask_wiring" for a in _n.names)]
+_ps_owner = [_f.name for _f in ast.walk(_ps_tree) if isinstance(_f, ast.FunctionDef)
+             and any(_i in ast.walk(_f) for _i in _ps_imports_wiring)]
+check("7l panel_settings.py importiert key_mask_wiring genau einmal und nur in _build_key_mask (Variante B): " + ", ".join(_ps_owner),
+      len(_ps_imports_wiring) == 1 and _ps_owner == ["_build_key_mask"])
+_ps_names = ({_n.id for _n in ast.walk(_ps_tree) if isinstance(_n, ast.Name)} | {_n.attr for _n in ast.walk(_ps_tree) if isinstance(_n, ast.Attribute)})
+check("7l panel_settings.py nennt weder store_key noch clear_key noch key_info noch describe noch test_connection: "
+      + ", ".join(sorted(_ps_names & {"store_key", "clear_key", "key_info", "describe", "test_connection"})),
+      not (_ps_names & {"store_key", "clear_key", "key_info", "describe", "test_connection"}))
+
+
+def _kw_importer(source):
+    """Importiert diese Quelle das Anbindungsblatt (import, from-Import, Alias, Text für importlib)?"""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(a.name in ("key_mask_wiring", "app.key_mask_wiring") for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module in ("key_mask_wiring", "app.key_mask_wiring")
+                                                 or any(a.name == "key_mask_wiring" for a in node.names)):
+            return True
+        if isinstance(node, ast.Constant) and node.value in ("key_mask_wiring", "app.key_mask_wiring"):
+            return True
+    return False
+
+
+check("7l der Finder erkennt Import, from-Import, Alias, Text (importlib) und lässt fremde Namen in Ruhe",
+      all(_kw_importer(_s) for _s in ("import app.key_mask_wiring\n", "from app import key_mask_wiring\n", "from . import key_mask_wiring as w\n",
+                                       "from app.key_mask_wiring import make_key_mask\n", "importlib.import_module('app.key_mask_wiring')\n"))
+      and not _kw_importer("x = get_key_mask_wiring()\ny = 'app/key_mask_wiring.py'\n"))
+_kw_users, _kw_scanned = [], 0
+for _p in sorted(_ROOT.rglob("*.py")):
+    _rp = _p.relative_to(_ROOT).parts
+    if _rp[0] in _ATOMIC_SKIP_TOP or any(part == "__pycache__" or part.startswith(".") for part in _rp):
+        continue
+    if "/".join(_rp) == _KW_REL:
+        continue
+    _kw_scanned += 1
+    if _kw_importer(_p.read_text(encoding="utf-8")):
+        _kw_users.append("/".join(_rp))
+check("7l die Wächter-Suche hat die Produktivdateien wirklich gelesen (nicht ins Leere)", _kw_scanned > 50)
+check("7l genau ein Programmteil importiert key_mask_wiring: panel_settings.py: " + ", ".join(_kw_users), _kw_users == [_PS_REL])
+check("7l Manifest: der Marker des Anbindungsblatts steht im Manifest und im Code, die Tests laufen im Runner",
+      "def make_key_mask" in build_manifest.SCRIPT_SIGNATURES_BASE.get(_KW_REL, []) and "def make_key_mask" in _kw_src
+      and _KW_REL in build_manifest.SHARED_SCRIPTS
+      and "tests/test_key_mask_wiring.py" in (_ROOT / "run_tests.ps1").read_text(encoding="utf-8"))
+
+
+# -- 7m. Der Einstieg des Personal-Laufs (P6e-1) und das Sitzungs-Log-Blatt: kein Schlüsselweg, der Exit-Code kommt nur aus dem Ergebnis ----
+section("7m. garmin_personal_entry.py und garmin_session_log.py: erlaubte Importe, kein Schlüsselweg, ein Sitzungs-Log, Exit-Code nur aus dem Ergebnis")
+# Der Einstieg ruft run_personal, schreibt das Sitzungs-Log und beendet mit dem Exit-Code des Laufs; er liest weder Schlüssel noch Schlüsselbund
+# und lädt nichts von Build A. Das Blatt kennt keine Einstellung. Seit P6e-2 ruft genau der B-Weg in app/outputs/sync.py den Einstieg auf (7n);
+# daily_update ruft ihn seit P6e-3b auf (7o).
+_PE_REL = "garmin/garmin_personal_entry.py"
+_SL_REL = "garmin/garmin_session_log.py"
+_pe_src = (_ROOT / _PE_REL).read_text(encoding="utf-8")
+_sl_src = (_ROOT / _SL_REL).read_text(encoding="utf-8")
+_pe_tree = ast.parse(_pe_src)
+_sl_tree = ast.parse(_sl_src)
+_M_FORBIDDEN = {"print", "open", "os", "environ", "keyring", "garmin_personal_key", "garmin_personal_api", "garmin_api", "garmin_collector",
+                "garminconnect", "get_key", "load_key", "store_key", "clear_key", "key_info", "subprocess", "shutil", "input", "getpass",
+                "setattr", "eval", "exec", "__import__", "importlib"}
+_SL_FORBIDDEN = {"print", "os", "sys", "environ", "keyring", "garmin_config", "cfg", "subprocess", "getattr", "setattr", "eval", "exec",
+                 "__import__", "importlib", "garmin_personal_orchestrator", "garmin_personal_key"}
+
+
+def _m_top_imports(tree):
+    names = []
+    for _n in tree.body:
+        if isinstance(_n, ast.Import):
+            names += [a.name for a in _n.names]
+        elif isinstance(_n, ast.ImportFrom):
+            names.append(_n.module)
+    return sorted(names)
+
+
+def _m_names(tree):
+    return ({_n.id for _n in ast.walk(tree) if isinstance(_n, ast.Name)} | {_n.attr for _n in ast.walk(tree) if isinstance(_n, ast.Attribute)}
+            | {_a.arg for _a in ast.walk(tree) if isinstance(_a, ast.arg)})
+
+
+_pe_top = _m_top_imports(_pe_tree)
+check("7m garmin_personal_entry.py lädt auf Modulebene nur logging, sys, garmin_config, Orchestrator, garmin_redact und das Sitzungs-Log-Blatt: "
+      + ", ".join(_pe_top), _pe_top == ["garmin_config", "garmin_personal_orchestrator", "garmin_redact", "garmin_session_log", "logging", "sys"])
+_pe_names = _m_names(_pe_tree)
+check("7m der Einstieg nennt kein print, kein open, keine Umgebung, keinen Schlüsselbund, kein Schlüsselmodul, nichts von Build A: "
+      + ", ".join(sorted(_pe_names & _M_FORBIDDEN)), not (_pe_names & _M_FORBIDDEN))
+_pe_exits = {ast.unparse(_n.args[0]) for _n in ast.walk(_pe_tree) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute)
+             and _n.func.attr == "exit" and isinstance(_n.func.value, ast.Name) and _n.func.value.id == "sys" and _n.args}
+check("7m sys.exit bekommt nur 1 (kein Sitzungs-Log) oder den Exit-Code des Ergebnisses: " + ", ".join(sorted(_pe_exits)),
+      _pe_exits == {"1", "exit_code"})
+_pe_run = [_n for _n in ast.walk(_pe_tree) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr == "run_personal"]
+check("7m der Einstieg ruft run_personal genau einmal", len(_pe_run) == 1)
+_pe_main = next(_n for _n in _pe_tree.body if isinstance(_n, ast.FunctionDef) and _n.name == "main")
+_pe_rets = [_n for _n in ast.walk(_pe_main) if isinstance(_n, ast.Return)]
+check("7m main() hat genau ein return, ein Wörterbuch aus bool(...) für had_errors und had_incomplete und sonst nichts",
+      len(_pe_rets) == 1 and isinstance(_pe_rets[0].value, ast.Dict)
+      and [ast.unparse(_k) for _k in _pe_rets[0].value.keys] == ["'had_errors'", "'had_incomplete'"]
+      and all(isinstance(_v, ast.Call) and isinstance(_v.func, ast.Name) and _v.func.id == "bool" for _v in _pe_rets[0].value.values))
+_pe_finally_close = [_n for _t in ast.walk(_pe_tree) if isinstance(_t, ast.Try) for _s in _t.finalbody for _n in ast.walk(_s)
+                     if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr == "close"]
+check("7m das Sitzungs-Log wird im finally geschlossen (auch nach einem Abbruch)", len(_pe_finally_close) == 1)
+_pe_mask = [_n.lineno for _n in ast.walk(_pe_tree) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name) and _n.func.id == "_mask_root_handlers"]
+_pe_start = [_n.lineno for _n in ast.walk(_pe_tree) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr == "start"]
+check("7m der Einstieg maskiert die Handler (ein Aufruf), startet danach das Sitzungs-Log (ein Aufruf) und danach erst den Lauf",
+      len(_pe_mask) == 1 and len(_pe_start) == 1 and len(_pe_run) == 1 and _pe_mask[0] < _pe_start[0] < _pe_run[0].lineno)
+_sl_top = _m_top_imports(_sl_tree)
+check("7m garmin_session_log.py lädt auf Modulebene nur datetime, logging, pathlib, re und shutil: " + ", ".join(_sl_top),
+      _sl_top == ["datetime", "logging", "pathlib", "re", "shutil"])
+check("7m garmin_redact wird im Sitzungs-Log-Blatt nur in start() importiert (nicht beim Import des Moduls)",
+      _kw_funcs_importing(_sl_tree, "garmin_redact") == ["start"])
+_sl_names = _m_names(_sl_tree)
+check("7m das Blatt kennt weder Einstellung noch Umgebung noch Schlüsselweg: " + ", ".join(sorted(_sl_names & _SL_FORBIDDEN)),
+      not (_sl_names & _SL_FORBIDDEN))
+check("7m das Blatt setzt den RedactFilter vor addHandler",
+      _sl_src.index("handler.addFilter(redact.RedactFilter())") < _sl_src.index("logging.getLogger().addHandler(handler)"))
+
+
+def _m_users(source, name):
+    """Nennt diese Quelle das Modul `name` (import, from-Import, Alias, Text wie bei importlib oder script_path)?"""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(a.name in (name, "garmin." + name) for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and (node.module in (name, "garmin." + name) or any(a.name == name for a in node.names)):
+            return True
+        if isinstance(node, ast.Constant) and node.value in (name, name + ".py"):
+            return True
+    return False
+
+
+check("7m der Finder erkennt Import, from-Import, Alias, Text (importlib, script_path) und lässt fremde Namen in Ruhe",
+      all(_m_users(_s, "garmin_session_log") for _s in ("import garmin_session_log\n", "from garmin import garmin_session_log\n",
+                                                       "from garmin_session_log import start\n", "x = 'garmin_session_log.py'\n"))
+      and not _m_users("x = my_garmin_session_log()\ny = 'garmin/garmin_session_log.py'\n", "garmin_session_log"))
+_m_hits = {"garmin_session_log": [], "garmin_personal_entry": []}
+_m_scanned = 0
+for _p in sorted(_ROOT.rglob("*.py")):
+    _rp = _p.relative_to(_ROOT).parts
+    if _rp[0] in _ATOMIC_SKIP_TOP or any(part == "__pycache__" or part.startswith(".") for part in _rp):
+        continue
+    if "/".join(_rp) in (_PE_REL, _SL_REL):
+        continue
+    _m_scanned += 1
+    _m_src = _p.read_text(encoding="utf-8")
+    for _name in _m_hits:
+        if _m_users(_m_src, _name):
+            _m_hits[_name].append("/".join(_rp))
+check("7m die Wächter-Suche hat die Produktivdateien wirklich gelesen (nicht ins Leere)", _m_scanned > 50)
+check("7m nur der Einstieg (hier ausgenommen) und der Ablauf des Force-Refetch (P6f-1, bewusst der zweite Nutzer) nennen das Sitzungs-Log-Blatt "
+      "(der Collector behält seine eigene Kopie): "
+      + ", ".join(_m_hits["garmin_session_log"]), _m_hits["garmin_session_log"] == ["garmin/garmin_personal_force_run.py"])
+check("7m genau zwei Programmteile nennen den Einstieg: der B-Weg in app/outputs/sync.py (Unterprozess) und der Tageslauf in "
+      "scheduler/daily_update.py (im selben Prozess, 7o): "
+      + ", ".join(_m_hits["garmin_personal_entry"]),
+      _m_hits["garmin_personal_entry"] == ["app/outputs/sync.py", "scheduler/daily_update.py"])
+check("7m Manifest: beide Dateien stehen im Manifest mit ihren Markern und im Code, beide Tests laufen im Runner",
+      all(_f in build_manifest.SHARED_SCRIPTS for _f in (_PE_REL, _SL_REL))
+      and "def main" in build_manifest.SCRIPT_SIGNATURES_BASE.get(_PE_REL, []) and "def main" in _pe_src
+      and "def start" in build_manifest.SCRIPT_SIGNATURES_BASE.get(_SL_REL, []) and "def start" in _sl_src
+      and "class SessionLog" in build_manifest.SCRIPT_SIGNATURES_BASE.get(_SL_REL, []) and "class SessionLog" in _sl_src
+      and all(("tests/" + _t) in (_ROOT / "run_tests.ps1").read_text(encoding="utf-8") for _t in ("test_session_log.py", "test_personal_entry.py")))
+
+
+# -- 7n. Sync Garmin in Variante B (P6e-2): ein Weg zum Einstieg, keine Schritte von Variante A, kein Schlüsselweg ----------
+section("7n. app/outputs/sync.py: der B-Weg startet nur den Personal-Einstieg (Zugangsdaten leer, Datenordner vorher), kein Schlüsselweg")
+_sy_src = (_ROOT / "app/outputs/sync.py").read_text(encoding="utf-8")
+_sy_tree = ast.parse(_sy_src)
+_sy_funcs = {_n.name: _n for _n in ast.walk(_sy_tree) if isinstance(_n, ast.FunctionDef)}
+_sy_rc, _sy_pb = _sy_funcs.get("run_collector"), _sy_funcs.get("_run_personal_sync")
+check("7n run_collector und _run_personal_sync sind da", _sy_rc is not None and _sy_pb is not None)
+
+
+def _sy_names(node):
+    return ({_n.id for _n in ast.walk(node) if isinstance(_n, ast.Name)}
+            | {_n.attr for _n in ast.walk(node) if isinstance(_n, ast.Attribute)})
+
+
+def _sy_calls(node, attr):
+    return [_c for _c in ast.walk(node) if isinstance(_c, ast.Call) and isinstance(_c.func, ast.Attribute) and _c.func.attr == attr]
+
+
+_sy_route = _sy_calls(_sy_rc, "route")
+_sy_first = min((_c.lineno for _c in ast.walk(_sy_rc) if isinstance(_c, ast.Call)
+                 and not (isinstance(_c.func, ast.Attribute) and _c.func.attr == "route")), default=10 ** 9)
+check("7n run_collector entscheidet zuerst über a_only_guard.route (ein Aufruf, vor jedem anderen Aufruf, kein blocked)",
+      len(_sy_route) == 1 and _sy_route[0].lineno < _sy_first and not _sy_calls(_sy_rc, "blocked"))
+_sy_to_pb = [_c for _c in ast.walk(_sy_rc) if isinstance(_c, ast.Call) and isinstance(_c.func, ast.Name) and _c.func.id == "_run_personal_sync"]
+check("7n run_collector ruft _run_personal_sync genau einmal, nach der Entscheidung und mit return",
+      len(_sy_to_pb) == 1 and _sy_to_pb[0].lineno > _sy_route[0].lineno
+      and any(isinstance(_n, ast.Return) and _n.value is _sy_to_pb[0] for _n in ast.walk(_sy_rc)))
+_sy_runs = _sy_calls(_sy_pb, "_run")
+check("7n der B-Weg ruft _run genau einmal, mit dem Einstieg als Skript",
+      len(_sy_runs) == 1 and len(_sy_runs[0].args) == 1 and isinstance(_sy_runs[0].args[0], ast.Constant)
+      and _sy_runs[0].args[0].value == "garmin_personal_entry.py")
+_sy_kw = {_k.arg: _k.value for _k in _sy_runs[0].keywords} if _sy_runs else {}
+check("7n der B-Weg übergibt nur enable_stop=True, env_overrides und on_done: " + ", ".join(sorted(_sy_kw)),
+      sorted(_sy_kw) == ["enable_stop", "env_overrides", "on_done"]
+      and isinstance(_sy_kw["enable_stop"], ast.Constant) and _sy_kw["enable_stop"].value is True)
+_sy_ov = _sy_kw.get("env_overrides")
+check("7n env_overrides leert genau GARMIN_EMAIL und GARMIN_PASSWORD (das Garmin-Konto erreicht den Lauf nicht)",
+      isinstance(_sy_ov, ast.Dict) and len(_sy_ov.keys) == 2
+      and sorted(_k.value for _k in _sy_ov.keys if isinstance(_k, ast.Constant)) == ["GARMIN_EMAIL", "GARMIN_PASSWORD"]
+      and all(isinstance(_v, ast.Constant) and _v.value == "" for _v in _sy_ov.values))
+_sy_apply = _sy_calls(_sy_pb, "apply_base_dir")
+check("7n der Datenordner wird vor dem Start gesetzt (archive_env.apply_base_dir, ein Aufruf, vor _run)",
+      len(_sy_apply) == 1 and bool(_sy_runs) and _sy_apply[0].lineno < _sy_runs[0].lineno
+      and isinstance(_sy_apply[0].func.value, ast.Name) and _sy_apply[0].func.value.id == "archive_env")
+_sy_forbidden = {"_run_connection_test", "run_live_fetch", "_run_live_fetch", "_timer_stop", "_timer_active", "_panel_timer",
+                 "_panel_connection", "QMessageBox", "_check_raw_backfill_popup", "_check_failed_days_popup",
+                 "_check_schema_migration", "_check_resting_hr_repair", "_check_device_repair", "_check_prediction_repair",
+                 "_check_prediction_catchup", "_check_track_migration", "_check_bulk_rebuild", "refresh_failed",
+                 "threading", "os", "environ", "Thread"}
+_sy_forbidden |= {"importlib", "subprocess", "keyring", "load_key", "store_key", "key_info"}
+_sy_doc = _sy_pb.body[0].value if (_sy_pb.body and isinstance(_sy_pb.body[0], ast.Expr) and isinstance(_sy_pb.body[0].value, ast.Constant)) else None
+_sy_consts = {_n.value for _n in ast.walk(_sy_pb) if isinstance(_n, ast.Constant) and isinstance(_n.value, str) and _n is not _sy_doc}
+check("7n der B-Weg liest weder E-Mail noch Passwort aus den Einstellungen und nennt den Collector nicht: "
+      + ", ".join(sorted(_sy_consts & {"email", "password", "garmin_collector.py"})),
+      not (_sy_consts & {"email", "password", "garmin_collector.py"}))
+_sy_isrun = _sy_calls(_sy_pb, "_is_running")
+check("7n der B-Weg prüft auf einen laufenden Lauf vor dem Datenordner (kein Neuladen von garmin_config unter einem Lauf)",
+      len(_sy_isrun) == 1 and bool(_sy_apply) and _sy_isrun[0].lineno < _sy_apply[0].lineno)
+check("7n der B-Weg nennt keinen Schritt von Variante A, keinen Thread und schreibt keine Umgebung: "
+      + ", ".join(sorted(_sy_names(_sy_pb) & _sy_forbidden)), not (_sy_names(_sy_pb) & _sy_forbidden))
+_sy_bad = [_w for _w in ("garmin_personal_key", "garmin_personal_api", "garmin_personal_orchestrator", "keyring", "store_key",
+                         "key_info") if _w in _sy_src]
+check("7n sync.py nennt weder Schlüsselmodul noch Personal-API noch Schlüsselbund: " + ", ".join(_sy_bad), _sy_bad == [])
+check("7n der Einstieg steht genau einmal in sync.py, der Collector genau zweimal (Variante A)",
+      _sy_src.count("garmin_personal_entry.py") == 1 and _sy_src.count('"garmin_collector.py"') == 2)
+_ao_src = (_ROOT / "app/a_only_guard.py").read_text(encoding="utf-8")
+_ao_tree = ast.parse(_ao_src)
+_ao_route = next((_n for _n in _ao_tree.body if isinstance(_n, ast.FunctionDef) and _n.name == "route"), None)
+check("7n a_only_guard.route gibt es, ohne Importe auf Modulebene, mit build_variant nur lazy, ohne Qt und ohne Log außer der festen Zeile",
+      _ao_route is not None and not [_n for _n in _ao_tree.body if isinstance(_n, (ast.Import, ast.ImportFrom))]
+      and any(isinstance(_n, ast.Import) and _n.names[0].name == "build_variant" for _n in ast.walk(_ao_route))
+      and "PyQt6" not in _ao_src and _ao_src.count("_UNKNOWN_VARIANT_LINE") == 3)
+_ph_src = (_ROOT / "app/panel_home.py").read_text(encoding="utf-8")
+_ph_tree = ast.parse(_ph_src)
+_ph_f = {_n.name: _n for _n in ast.walk(_ph_tree) if isinstance(_n, ast.FunctionDef)}
+_ph_d, _ph_u = _ph_f.get("_on_daily_sync"), _ph_f.get("_on_update_live")
+_ph_dr = _sy_calls(_ph_d, "route") if _ph_d else []
+_ph_gap = _sy_calls(_ph_d, "_detect_gap") if _ph_d else []
+check("7n Daily Sync entscheidet die Variante vor der Lückenprüfung, der Lückendialog gilt nur für A, der Knopf wird bei False wieder frei",
+      len(_ph_dr) == 1 and len(_ph_gap) == 1 and _ph_dr[0].lineno < _ph_gap[0].lineno
+      and 'if route == "A" and gap > 7:' in _ph_src
+      and "if not self._app._panel_outputs._run_collector(on_done=_on_garmin_done):" in _ph_src)
+_ph_ub = _sy_calls(_ph_u, "blocked") if _ph_u else []
+_ph_ul = _sy_calls(_ph_u, "_log") if _ph_u else []
+check("7n Update Live prüft die Sperre vor der Statuszeile",
+      len(_ph_ub) == 1 and len(_ph_ul) == 1 and _ph_ub[0].lineno < _ph_ul[0].lineno)
+_app_src = (_ROOT / "garmin_app.py").read_text(encoding="utf-8")
+_sa_src = (_ROOT / "garmin_app_standalone.py").read_text(encoding="utf-8")
+check("7n beide _run-Wege mischen env_overrides nach dem Bau der Umgebung (sonst bliebe das Garmin-Konto im Lauf)",
+      0 <= _app_src.index("_build_env_dict(") < _app_src.index("env.update(env_overrides)")
+      and 0 <= _sa_src.index("_build_env_dict(") < _sa_src.index("env_dict.update(env_overrides)"))
+check("7n der Test des B-Wegs läuft im Runner (run_tests.ps1)", "tests/test_personal_sync.py" in (_ROOT / "run_tests.ps1").read_text(encoding="utf-8"))
+check("7n Manifest: der Marker von route steht im Manifest und im Code",
+      "def route" in build_manifest.SCRIPT_SIGNATURES_BASE.get("app/a_only_guard.py", []) and "def route" in _ao_src)
+
+
+# -- 7o. Der Tageslauf in Variante B (P6e-3b): die Variante einmal gefragt, die A-Schritte nur in A, der Personal-Lauf ohne Schlüsselweg ----
+section("7o. daily_update.py: B ohne E-Mail, Passwort, Hinweise, Lückenerkennung und Versionsprüfung; der Personal-Lauf ohne Schlüsselweg")
+# main() fragt die Variante einmal (`personal`) vor allem anderen; alles, was nur Variante A hat, steht auf der A-Seite einer Bedingung über
+# `personal`; der Personal-Lauf lädt garmin_config neu, ruft den Einstieg und loggt nur feste Texte und Typnamen.
+_du_src = (_ROOT / "scheduler/daily_update.py").read_text(encoding="utf-8")
+_du_tree = ast.parse(_du_src)
+_du_funcs = {_n.name: _n for _n in _du_tree.body if isinstance(_n, ast.FunctionDef)}
+_du_main = _du_funcs["main"]
+_du_par = {_c: _n for _n in ast.walk(_du_main) for _c in ast.iter_child_nodes(_n)}
+
+
+def _du_calls(root, name):
+    return [_n for _n in ast.walk(root) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name) and _n.func.id == name]
+
+
+def _du_side(call):
+    """"A" oder "B": auf welcher Seite der nächsten Bedingung über `personal` steht der Aufruf? Sonst None."""
+    node = call
+    while node in _du_par:
+        parent = _du_par[node]
+        if isinstance(parent, (ast.If, ast.IfExp)):
+            test = parent.test
+            body = parent.body if isinstance(parent.body, list) else [parent.body]
+            orelse = parent.orelse if isinstance(parent.orelse, list) else [parent.orelse]
+            if isinstance(test, ast.Name) and test.id == "personal":
+                if node in body:
+                    return "B"
+                if node in orelse:
+                    return "A"
+            if (isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and isinstance(test.operand, ast.Name)
+                    and test.operand.id == "personal"):
+                if node in body:
+                    return "A"
+                if node in orelse:
+                    return "B"
+        node = parent
+    return None
+
+
+_du_a_only = ("_load_password", "_detect_gap", "_check_version", "_check_resting_hr_repair", "_check_track_migration",
+              "_check_device_repair", "_check_prediction_repair", "_check_prediction_catchup")
+check("7o main() ruft jeden Schritt, den nur Variante A hat, genau einmal und nur auf der A-Seite einer Bedingung über `personal`: "
+      + ", ".join(f"{_f}={len(_du_calls(_du_main, _f))}/{_du_side(_du_calls(_du_main, _f)[0]) if _du_calls(_du_main, _f) else '-'}" for _f in _du_a_only),
+      all(len(_du_calls(_du_main, _f)) == 1 and _du_side(_du_calls(_du_main, _f)[0]) == "A" for _f in _du_a_only))
+_du_saved = _du_calls(_du_main, "_settings_saved")
+check("7o die Prüfung der gespeicherten Einstellungen läuft genau einmal und nur in B", len(_du_saved) == 1 and _du_side(_du_saved[0]) == "B")
+_du_isp = _du_calls(_du_main, "_is_personal")
+_du_load = _du_calls(_du_main, "_load_settings")
+_du_try = next((_n for _n in ast.walk(_du_main) if isinstance(_n, ast.Try) and any(_c is _du_isp[0] for _x in _n.body for _c in ast.walk(_x))), None) \
+    if _du_isp else None
+check("7o die Variante wird in main() genau einmal gefragt, vor den Einstellungen, jede Ausnahme (Exception) endet mit return 3",
+      len(_du_isp) == 1 and len(_du_load) == 1 and _du_isp[0].lineno < _du_load[0].lineno and _du_try is not None
+      and len(_du_try.handlers) == 1 and ast.unparse(_du_try.handlers[0].type) == "Exception"
+      and any(isinstance(_r, ast.Return) and isinstance(_r.value, ast.Constant) and _r.value.value == 3
+              for _x in _du_try.handlers[0].body for _r in ast.walk(_x))
+      and _du_try.handlers[0].name is None)
+_du_env = _du_calls(_du_main, "_build_env")
+_du_env_arg = _du_env[0].args[0] if len(_du_env) == 1 and _du_env[0].args else None
+check("7o _build_env wird einmal gerufen, das Konto bekommt es nur in A (B: email leer)",
+      isinstance(_du_env_arg, ast.IfExp) and isinstance(_du_env_arg.test, ast.Name) and _du_env_arg.test.id == "personal"
+      and isinstance(_du_env_arg.body, ast.Dict) and any(isinstance(_k, ast.Constant) and _k.value == "email" for _k in _du_env_arg.body.keys)
+      and any(isinstance(_v, ast.Constant) and _v.value == "" for _v in _du_env_arg.body.values)
+      and isinstance(_du_env_arg.orelse, ast.Name) and _du_env_arg.orelse.id == "s")
+check("7o auto_migrate gilt in B nicht", _du_src.count("and not personal   # B does not migrate summaries") == 1)
+_du_ip = _du_funcs["_is_personal"]
+check("7o _is_personal fängt nichts ab und ruft nur is_personal_variant (ein unbekanntes ValueError geht an main, nie ein stilles False)",
+      not [_n for _n in ast.walk(_du_ip) if isinstance(_n, (ast.Try, ast.ExceptHandler))]
+      and len([_n for _n in ast.walk(_du_ip) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute)
+               and _n.func.attr == "is_personal_variant"]) == 1)
+_du_log_names = set()
+for _n in ast.walk(_du_main):
+    if (isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and isinstance(_n.func.value, ast.Name)
+            and _n.func.value.id == "log"):
+        for _a in list(_n.args) + [_k.value for _k in _n.keywords]:
+            for _m in ast.walk(_a):
+                if isinstance(_m, ast.Name):
+                    _du_log_names.add(_m.id)
+                if isinstance(_m, ast.Attribute):
+                    _du_log_names.add(_m.attr)
+_du_log_bad = sorted(_du_log_names & {"s", "env", "os", "environ", "password", "outcome", "settings", "secret", "key"})
+check("7o main() loggt weder die Einstellungen noch die Umgebung noch das Passwort (kein Name davon in einem log-Aufruf): " + ", ".join(_du_log_bad),
+      _du_log_bad == [])
+_du_ps = _du_funcs["_run_personal_sync"]
+_du_ps_src = ast.get_source_segment(_du_src, _du_ps)
+_du_ps_bad = [_w for _w in ("keyring", "garmin_personal_key", "_load_password", "KEYRING", "GARMIN_EMAIL", "GARMIN_PASSWORD", "key_info",
+                            "store_key", "garmin_api", "garmin_collector") if _w in _du_ps_src]
+check("7o _run_personal_sync nennt weder Schlüsselbund noch Schlüsselmodul noch Konto noch Build A: " + ", ".join(_du_ps_bad), _du_ps_bad == [])
+_du_reload = [_n for _n in ast.walk(_du_ps) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr == "reload"]
+_du_entry_imp = [_n for _n in ast.walk(_du_ps) if isinstance(_n, ast.Import) and any(_a.name == "garmin_personal_entry" for _a in _n.names)]
+check("7o der Personal-Lauf lädt garmin_config genau einmal neu und importiert den Einstieg genau einmal (vor dem Aufruf von main)",
+      len(_du_reload) == 1 and len(_du_entry_imp) == 1 and _du_reload[0].lineno < _du_entry_imp[0].lineno)
+_du_fv = [_n for _n in ast.walk(_du_ps) if isinstance(_n, ast.FormattedValue)]
+check("7o im Personal-Lauf steht in jedem f-String nur ein Typname (type(e).__name__) oder der Code von SystemExit (e.code), nie e selbst",
+      bool(_du_fv) and all(isinstance(_v.value, ast.Attribute) and _v.value.attr in ("__name__", "code") for _v in _du_fv))
+_du_rg = _du_funcs["_run_garmin_sync"]
+_du_rg_calls = [_n for _n in ast.walk(_du_rg) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name) and _n.func.id == "_run_personal_sync"]
+_du_rg_isp = [_n for _n in ast.walk(_du_rg) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr == "is_personal_variant"]
+_du_rg_coll = [_n for _n in ast.walk(_du_rg) if isinstance(_n, ast.Import) and any(_a.name == "garmin_collector" for _a in _n.names)]
+check("7o _run_garmin_sync fragt die Variante, ruft den Personal-Lauf und erst danach den Collector (der Collector wird in B nicht einmal geladen)",
+      len(_du_rg_calls) == 1 and len(_du_rg_isp) == 1 and len(_du_rg_coll) == 1
+      and _du_rg_isp[0].lineno < _du_rg_calls[0].lineno < _du_rg_coll[0].lineno)
+_du_entry_all = [_n for _n in ast.walk(_du_tree) if isinstance(_n, ast.Import) and any(_a.name == "garmin_personal_entry" for _a in _n.names)]
+check("7o daily_update importiert den Einstieg an genau einer Stelle (in _run_personal_sync), nicht auf Modulebene", len(_du_entry_all) == 1
+      and not [_n for _n in _du_tree.body if isinstance(_n, (ast.Import, ast.ImportFrom))
+               and any(getattr(_a, "name", "") in ("garmin_personal_entry", "garmin_config") for _a in _n.names)])
+
+
+# -- 7q. Der Ablauf des Personal-Force-Refetch (P6f-1): Sitzung vor Zugang, eine Sitzung zur Zeit, kein Schlüsselweg, keine eigenen Schreiber ----
+section("7q. garmin_personal_force_run.py: erlaubte Importe, kein Schlüsselweg, kein Schreiben, Sitzung vor Zugang, Zugang vor Sitzungsende, eine Sitzung zur Zeit")
+# Das Blatt legt Zugang, Sitzungs-Log und Zeilen-Handler um preview() und commit() der Bibliothek. Es liest den Schlüssel nicht selbst (PersonalApi tut es),
+# schreibt nichts außer dem Sitzungs-Log (über das Sitzungs-Log-Blatt) und gibt in Meldungen und Logzeilen nur feste Texte, Typnamen, Zahlen und Tage aus.
+_FR_REL = "garmin/garmin_personal_force_run.py"
+_fr_src = (_ROOT / _FR_REL).read_text(encoding="utf-8")
+_fr_tree = ast.parse(_fr_src)
+_FR_FORBIDDEN = {"print", "os", "environ", "keyring", "garmin_personal_key", "garmin_api", "garmin_collector", "garminconnect", "get_key", "load_key",
+                 "store_key", "clear_key", "key_info", "subprocess", "shutil", "input", "getpass", "setattr", "eval", "exec", "__import__", "importlib",
+                 "QUALITY_LOCK", "garmin_quality", "garmin_personal_lock", "garmin_writer", "garmin_personal_writer", "try_lock", "write_text",
+                 "write_bytes", "unlink", "mkdir", "rmtree", "finish_days", "PyQt6", "QtCore", "QtWidgets"}
+_fr_top = _m_top_imports(_fr_tree)
+check("7q das Blatt lädt auf Modulebene nur Standardbibliothek, garmin_config, die Bibliothek, den Zugang, den Orchestrator, garmin_redact und das Sitzungs-Log-Blatt: "
+      + ", ".join(_fr_top), _fr_top == ["datetime", "garmin_config", "garmin_personal_api", "garmin_personal_force", "garmin_personal_orchestrator",
+                                         "garmin_redact", "garmin_session_log", "logging", "threading"])
+_fr_names = _m_names(_fr_tree)
+check("7q das Blatt nennt kein print, keine Umgebung, keinen Schlüsselbund, kein Schlüsselmodul, nichts von Build A, keine Sperre, kein Qualitätslog, keinen Schreiber, kein Qt: "
+      + ", ".join(sorted(_fr_names & _FR_FORBIDDEN)), not (_fr_names & _FR_FORBIDDEN))
+check("7q kein open als Name (die Sitzung wird mit session.open() geöffnet, das Blatt öffnet keine Datei selbst)",
+      not any(isinstance(_n, ast.Name) and _n.id == "open" for _n in ast.walk(_fr_tree)))
+
+
+def _fr_calls(node, attr=None, name=None):
+    out = []
+    for _c in ast.walk(node):
+        if not isinstance(_c, ast.Call):
+            continue
+        if attr is not None and isinstance(_c.func, ast.Attribute) and _c.func.attr == attr:
+            out.append(_c)
+        if name is not None and isinstance(_c.func, ast.Name) and _c.func.id == name:
+            out.append(_c)
+    return out
+
+
+_fr_funcs = {_n.name: _n for _n in ast.walk(_fr_tree) if isinstance(_n, ast.FunctionDef)}
+_fr_api = _fr_calls(_fr_tree, attr="PersonalApi")
+check("7q PersonalApi wird genau einmal gebaut, in _open_access, mit max_calls aus orch.call_budget",
+      len(_fr_api) == 1 and _fr_api[0] in _fr_calls(_fr_funcs["_open_access"], attr="PersonalApi")
+      and [_k.arg for _k in _fr_api[0].keywords] == ["max_calls"] and "orch.call_budget(" in ast.unparse(_fr_api[0]))
+_fr_prev, _fr_comm = _fr_calls(_fr_tree, attr="preview"), _fr_calls(_fr_tree, attr="commit")
+check("7q preview() und commit() der Bibliothek werden je genau einmal gerufen, preview in _preview_session, commit in _commit_session",
+      len(_fr_prev) == 1 and _fr_prev[0] in _fr_calls(_fr_funcs["_preview_session"], attr="preview")
+      and len(_fr_comm) == 1 and _fr_comm[0] in _fr_calls(_fr_funcs["_commit_session"], attr="commit"))
+
+
+def _fr_line(node, attr):
+    _l = [_c.lineno for _c in _fr_calls(node, attr=attr)]
+    return _l[0] if len(_l) == 1 else None
+
+
+def _fr_name_line(node, name):
+    _l = [_c.lineno for _c in _fr_calls(node, name=name)]
+    return _l[0] if len(_l) == 1 else None
+
+
+_fr_ps, _fr_cs = _fr_funcs["_preview_session"], _fr_funcs["_commit_session"]
+_fr_open_p, _fr_acc_p, _fr_pv = _fr_line(_fr_ps, "open"), _fr_name_line(_fr_ps, "_open_access"), _fr_line(_fr_ps, "preview")
+_fr_open_c, _fr_cm = _fr_line(_fr_cs, "open"), _fr_line(_fr_cs, "commit")
+check("7q die Vorschau öffnet die Sitzung, baut dann den Zugang und holt dann die Tage",
+      None not in (_fr_open_p, _fr_acc_p, _fr_pv) and _fr_open_p < _fr_acc_p < _fr_pv)
+check("7q der Commit öffnet die Sitzung, bevor er die Bibliothek ruft", None not in (_fr_open_c, _fr_cm) and _fr_open_c < _fr_cm)
+
+
+def _fr_finally(node):
+    for _t in ast.walk(node):
+        if isinstance(_t, ast.Try) and _t.finalbody:
+            return [ast.unparse(_s) for _s in _t.finalbody]
+    return []
+
+
+check("7q die Vorschau schließt im finally zuerst den Zugang und danach, auch nach einem Abbruch beim Schließen, die Sitzung (verschachteltes try/finally)",
+      _fr_finally(_fr_ps) == ["try:\n    _close_api(api)\nfinally:\n    session.close(had_errors, had_incomplete)"])
+check("7q der Commit schließt im finally die Sitzung", _fr_finally(_fr_cs) == ["session.close(had_errors, had_incomplete)"])
+check("7q ein Abbruch (BaseException) räumt auf (halb offene Sitzung) oder setzt had_errors und geht danach weiter nach oben: genau drei bloße raise, sonst kein raise im Blatt",
+      [_r.exc for _r in ast.walk(_fr_tree) if isinstance(_r, ast.Raise)] == [None, None, None])
+_fr_act = [_n for _n in _fr_tree.body if isinstance(_n, ast.Assign) and any(isinstance(_t, ast.Name) and _t.id == "_ACTIVE" for _t in _n.targets)]
+check("7q _ACTIVE ist auf Modulebene eine threading.Lock", len(_fr_act) == 1 and ast.unparse(_fr_act[0].value) == "threading.Lock()")
+_fr_acq = [_c for _c in _fr_calls(_fr_tree, attr="acquire")]
+_fr_rel = [_c for _c in _fr_calls(_fr_tree, attr="release")]
+check("7q die Sitzungs-Sperre wird ohne Warten genommen (blocking=False) und je einmal in run_preview und run_commit im finally freigegeben",
+      len(_fr_acq) == 2 and all([_k.arg for _k in _c.keywords] == ["blocking"] and ast.unparse(_c.keywords[0].value) == "False" for _c in _fr_acq)
+      and _fr_finally(_fr_funcs["run_preview"]) == ["_ACTIVE.release()"] and _fr_finally(_fr_funcs["run_commit"]) == ["_ACTIVE.release()"]
+      and len(_fr_rel) == 2)
+_fr_priv = {_n.attr for _n in ast.walk(_fr_tree) if isinstance(_n, ast.Attribute) and isinstance(_n.value, ast.Name)
+            and _n.value.id in ("pforce", "orch", "papi", "session_log", "redact", "cfg") and _n.attr.startswith("_")}
+check("7q das Blatt greift auf keinen privaten Namen einer anderen Datei zu außer der einen Abbildung der Stopp-Wörter (pforce._stop_reason): "
+      + ", ".join(sorted(_fr_priv)), _fr_priv == {"_stop_reason"})
+_fr_str = _fr_calls(_fr_tree, name="str")
+_fr_str_ok = [_h for _h in ast.walk(_fr_funcs["_open_access"]) if isinstance(_h, ast.ExceptHandler)
+              and any(_c in _fr_str for _c in ast.walk(_h) if isinstance(_c, ast.Call))]
+check("7q str(Fehler) steht nur in den zwei Handlern von _open_access für PersonalStopError und PersonalApiError (feste Texte des Zugangs)",
+      len(_fr_str) == 2 and len(_fr_str_ok) == 2
+      and sorted(ast.unparse(_h.type) for _h in _fr_str_ok) == ["papi.PersonalApiError", "papi.PersonalStopError"])
+_fr_parent = {}
+for _p in ast.walk(_fr_tree):
+    for _ch in ast.iter_child_nodes(_p):
+        _fr_parent[_ch] = _p
+_fr_bad_e = []
+for _h in ast.walk(_fr_tree):
+    if isinstance(_h, ast.ExceptHandler) and _h.name and _h.type is not None and ast.unparse(_h.type) == "Exception":
+        for _n in ast.walk(_h):
+            if isinstance(_n, ast.Name) and _n.id == _h.name:
+                _par = _fr_parent.get(_n)
+                if not (isinstance(_par, ast.Call) and isinstance(_par.func, ast.Name) and _par.func.id == "type"):
+                    _fr_bad_e.append(_n.lineno)
+check("7q bei jedem allgemeinen Fehler (except Exception as e) wird nur sein Typname gebraucht, nie sein Text: Zeilen " + ", ".join(map(str, _fr_bad_e)), _fr_bad_e == [])
+_fr_logs = [_c for _c in ast.walk(_fr_tree) if isinstance(_c, ast.Call) and (
+    (isinstance(_c.func, ast.Attribute) and isinstance(_c.func.value, ast.Name) and _c.func.value.id == "log")
+    or (isinstance(_c.func, ast.IfExp)))]
+_FR_LOG_OK = {"e", "type", "out", "text", "handler", "_TXT_CALLBACK", "severe", "log", "__name__", "failures", "first_failure", "format"}
+_fr_log_names = set()
+for _c in _fr_logs:
+    for _a in _c.args:
+        _fr_log_names |= {_n.id for _n in ast.walk(_a) if isinstance(_n, ast.Name)} | {_n.attr for _n in ast.walk(_a) if isinstance(_n, ast.Attribute)}
+check("7q in den Logaufrufen stehen nur feste Texte, Typnamen, Zahlen und die Meldung des Blatts, nie Ergebnisse, Antworten, Tage oder der Zugang: "
+      + ", ".join(sorted(_fr_log_names - _FR_LOG_OK)), len(_fr_logs) >= 10 and _fr_log_names <= _FR_LOG_OK)
+check("7q der Zeilen-Handler trägt einen RedactFilter und schützt sich gegen den Wiedereintritt",
+      "self.addFilter(redact.RedactFilter())" in _fr_src and "if self._busy:" in _fr_src and "self._busy = True" in _fr_src and "self._busy = False" in _fr_src)
+_fr_session_open = _fr_src.index("session_log.start(cfg.LOG_RECENT_DIR, cfg.LOG_FAIL_DIR, SESSION_LOG_PREFIX)")
+check("7q das Sitzungs-Log wird mit den Ordnern aus garmin_config zur Aufrufzeit geöffnet (nicht beim Import), das Präfix ist personal_force",
+      _fr_session_open > 0 and 'SESSION_LOG_PREFIX = "personal_force"' in _fr_src
+      and "session_log.start(" not in "".join(ast.unparse(_n) for _n in _fr_tree.body if not isinstance(_n, (ast.FunctionDef, ast.ClassDef, ast.Expr))))
+_fr_orch_src = (_ROOT / "garmin/garmin_personal_orchestrator.py").read_text(encoding="utf-8")
+_fr_cb = next((_n for _n in ast.parse(_fr_orch_src).body if isinstance(_n, ast.FunctionDef) and _n.name == "call_budget"), None)
+check("7q call_budget im Orchestrator ist eine reine Weitergabe an _call_budget (eine Formel, zwei Namen)",
+      _fr_cb is not None and [ast.unparse(_s) for _s in _fr_cb.body if not isinstance(_s, ast.Expr)] == ["return _call_budget(day_count)"])
+check("7q Manifest und Runner: beide Marker des Blatts und call_budget stehen im Manifest und im Code, der Test läuft im Runner und steht in der Liste der Skript-Tests",
+      _FR_REL in build_manifest.SHARED_SCRIPTS
+      and all(_m in build_manifest.SCRIPT_SIGNATURES_BASE.get(_FR_REL, []) and _m in _fr_src for _m in ("def run_preview", "def run_commit"))
+      and "def call_budget" in build_manifest.SCRIPT_SIGNATURES_BASE.get("garmin/garmin_personal_orchestrator.py", []) and "def call_budget" in _fr_orch_src
+      and "tests/test_personal_force_run.py" in (_ROOT / "run_tests.ps1").read_text(encoding="utf-8")
+      and '"test_personal_force_run.py"' in (_ROOT / "tests/conftest.py").read_text(encoding="utf-8"))
+
+
+# -- 7r. Der Force-Refetch der Variante B (P6f-2): das einzige Blatt, das die Dialoge an den Ablauf des Blatts hängt ----------------------
+section("7r. app/outputs/force_refetch_personal.py: Importe, Blatt nur lazy, kein Schlüsselweg, kein Handler-Tausch, nur feste Texte, Reihenfolge, fadensichere Zeilen")
+# Die Dialoge von Build A werden unverändert benutzt. Dieses Blatt hat keinen eigenen Zugang, liest und nennt den Schlüssel nie, tauscht keine Handler
+# der App und schreibt nur feste Texte (von einer Ausnahme nur den Typnamen) in das Log und in die Dialoge.
+_FP_REL = "app/outputs/force_refetch_personal.py"
+_fp_src = (_ROOT / _FP_REL).read_text(encoding="utf-8")
+_fp_tree = ast.parse(_fp_src)
+_FP_FORBIDDEN = {"print", "os", "environ", "keyring", "garmin_personal_key", "garmin_api", "garmin_collector", "garminconnect", "get_key", "load_key",
+                 "store_key", "clear_key", "key_info", "subprocess", "shutil", "input", "getpass", "setattr", "eval", "__import__", "importlib",
+                 "QUALITY_LOCK", "garmin_quality", "garmin_personal_lock", "garmin_writer", "garmin_personal_writer", "garmin_personal_api",
+                 "garmin_personal_force", "garmin_session_log", "garmin_redact", "handlers", "root", "addHandler", "removeHandler", "getLogger",
+                 "write_text", "write_bytes", "unlink", "mkdir", "rmtree", "finish_days", "force_write_day", "str", "open", "traceback"}
+_fp_imports = []
+for _n in _fp_tree.body:
+    if isinstance(_n, ast.Import):
+        _fp_imports += [_a.name for _a in _n.names]
+    elif isinstance(_n, ast.ImportFrom):
+        _fp_imports.append("." * _n.level + (_n.module or "") + ":" + ",".join(sorted(_a.name for _a in _n.names)))
+check("7r das Blatt lädt auf Modulebene nur threading, die Qt-Dialogklassen, archive_env und die drei Dialoge von Build A: " + " | ".join(sorted(_fp_imports)),
+      sorted(_fp_imports) == sorted(["threading", "PyQt6.QtWidgets:QDialog,QMessageBox", "..:archive_env",
+                                     "..dialog_force_refetch:ForceRefetchDialog,ForceRefetchProgressDialog,ForceRefetchReviewDialog"]))
+_fp_names = _m_names(_fp_tree)
+check("7r das Blatt nennt kein print, keine Umgebung, keinen Schlüsselbund, kein Schlüssel-, Zugangs-, Bibliotheks-, Schreiber- oder Qualitätsmodul, keine Sperre, "
+      "keinen Logger, keine Handler, kein str() und kein open: " + ", ".join(sorted(_fp_names & _FP_FORBIDDEN)), not (_fp_names & _FP_FORBIDDEN))
+_fp_lazy = []
+for _fn in ast.walk(_fp_tree):
+    if isinstance(_fn, ast.FunctionDef):
+        for _i in ast.walk(_fn):
+            if isinstance(_i, (ast.Import, ast.ImportFrom)):
+                _fp_lazy.append((_fn.name, ast.unparse(_i)))
+check("7r das Blatt des Ablaufs wird genau einmal und nur in _leaf() importiert (unter einem Namen, nur wenn der Ablauf läuft): " + str(_fp_lazy),
+      _fp_lazy == [("_leaf", "import garmin_personal_force_run as leaf")])
+_fp_funcs = {_n.name: _n for _n in ast.walk(_fp_tree) if isinstance(_n, ast.FunctionDef)}
+
+
+def _fp_calls(node, attr):
+    return [_c for _c in ast.walk(node) if isinstance(_c, ast.Call) and isinstance(_c.func, ast.Attribute) and _c.func.attr == attr]
+
+
+_fp_all_pv, _fp_all_cm = _fp_calls(_fp_tree, "run_preview"), _fp_calls(_fp_tree, "run_commit")
+check("7r run_preview wird genau einmal gerufen, im Faden (_worker), mit should_stop und on_line; run_commit genau einmal, im Hauptablauf, mit on_line",
+      len(_fp_all_pv) == 1 and _fp_all_pv[0] in _fp_calls(_fp_funcs["_start_preview"], "run_preview")
+      and sorted(_k.arg for _k in _fp_all_pv[0].keywords) == ["on_line", "should_stop"]
+      and len(_fp_all_cm) == 1 and _fp_all_cm[0] in _fp_calls(_fp_funcs["run_personal_force_refetch"], "run_commit")
+      and [_k.arg for _k in _fp_all_cm[0].keywords] == ["on_line"] and ast.unparse(_fp_all_cm[0].keywords[0].value) == "_commit_line(app)")
+_fp_main = _fp_funcs["run_personal_force_refetch"]
+
+
+def _fp_line(node, name):
+    _l = [_c.lineno for _c in ast.walk(node) if isinstance(_c, ast.Call) and ((isinstance(_c.func, ast.Name) and _c.func.id == name)
+                                                                              or (isinstance(_c.func, ast.Attribute) and _c.func.attr == name))]
+    return _l[0] if len(_l) == 1 else None
+
+
+_fp_apply, _fp_dlg, _fp_thr, _fp_rev = (_fp_line(_fp_main, "apply_base_dir"), _fp_line(_fp_main, "ForceRefetchDialog"),
+                                        _fp_line(_fp_main, "_start_preview"), _fp_line(_fp_main, "ForceRefetchReviewDialog"))
+_fp_commit_line = _fp_line(_fp_main, "run_commit")
+check("7r Reihenfolge: Vorbedingungen, dann apply_base_dir, dann Auswahldialog, dann Faden, dann Prüfdialog, dann Commit",
+      None not in (_fp_apply, _fp_dlg, _fp_thr, _fp_rev, _fp_commit_line) and _fp_apply < _fp_dlg < _fp_thr < _fp_rev < _fp_commit_line
+      and [_c.lineno for _c in _fp_calls(_fp_main, "warning")][0] < _fp_apply)
+_fp_join = [_c.lineno for _c in _fp_calls(_fp_main, "join")]
+_fp_get = [_c.lineno for _c in ast.walk(_fp_main) if isinstance(_c, ast.Call) and ast.unparse(_c) == "holder.get('ret')"]
+check("7r der Ablauf wartet mit join() ohne Zeitgrenze auf den Faden, bevor er sein Ergebnis liest, und der Faden ist ein daemon",
+      len(_fp_join) == 1 and len(_fp_get) == 1 and _fp_join[0] < _fp_get[0]
+      and [ast.unparse(_c) for _c in _fp_calls(_fp_main, "join")] == ["thread.join()"]
+      and "threading.Thread(target=_worker, daemon=True)" in ast.unparse(_fp_funcs["_start_preview"]))
+check("7r der Faden schließt den Fortschrittsdialog im finally (app._dispatch(progress_dlg.close)), auch nach einer Ausnahme",
+      any(isinstance(_t, ast.Try) and [ast.unparse(_s) for _s in _t.finalbody] == ["app._dispatch(progress_dlg.close)"]
+          for _t in ast.walk(_fp_funcs["_start_preview"])))
+check("7r der Stopp-Knopf und das Schließen des Dialogs (X, Esc) setzen beide das Stopp-Ereignis",
+      "progress_dlg.stop_requested.connect(stop_event.set)" in _fp_src and "progress_dlg.finished.connect(lambda *_: stop_event.set())" in _fp_src)
+check("7r die Zeilen der Vorschau gehen durch app._dispatch (nicht blockierend), die des Commits durch _commit_line(app): im Hauptfaden app._log, sonst app._log_bg",
+      "app._dispatch(lambda t=text: progress_dlg.append_log(t))" in ast.unparse(_fp_funcs["_start_preview"])
+      and [ast.unparse(_c) for _c in _fp_calls(_fp_funcs["_commit_line"], "_log")] == ["app._log(text)"]
+      and [ast.unparse(_c) for _c in _fp_calls(_fp_funcs["_commit_line"], "_log_bg")] == ["app._log_bg(text)"]
+      and "threading.current_thread() is threading.main_thread()" in ast.unparse(_fp_funcs["_commit_line"]))
+check("7r nach dem Zugangs-Stopp bleiben die geholten Tage im Ergebnis: ein nicht ok-Ergebnis ruft kein return vor dem Lesen der Tage",
+      "if not ret[\"ok\"]:\n        app._log(_TXT_PREVIEW_NOT_OK.format(message=ret[\"message\"]))\n    results = ret[\"results\"]" in _fp_src.replace("\r\n", "\n"))
+check("7r der Commit bekommt die ungefilterten Ergebnisse (results) und die bestätigten Tage (confirmed), nie die Liste des Prüfdialogs (offered)",
+      [ast.unparse(_fp_all_cm[0].args[0]), ast.unparse(_fp_all_cm[0].args[1])] == ["results", "confirmed"])
+_fp_handlers = [_h for _h in ast.walk(_fp_tree) if isinstance(_h, ast.ExceptHandler)]
+_fp_bad_e = []
+for _h in _fp_handlers:
+    if _h.name:
+        for _n in ast.walk(_h):
+            if isinstance(_n, ast.Name) and _n.id == _h.name:
+                if not any(isinstance(_p, ast.Call) and isinstance(_p.func, ast.Name) and _p.func.id == "type" and _n in _p.args for _p in ast.walk(_h)):
+                    _fp_bad_e.append(_n.lineno)
+check("7r von einer Ausnahme (except ... as e) wird nur der Typname gebraucht (type(e).__name__), nie der Text: Zeilen " + ", ".join(map(str, _fp_bad_e)), _fp_bad_e == [])
+
+
+def _fp_fixed(node):
+    if isinstance(node, ast.Name):
+        return node.id.startswith("_TXT_")
+    if isinstance(node, ast.IfExp):
+        return _fp_fixed(node.body) and _fp_fixed(node.orelse)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        return _fp_fixed(node.func.value) and all(ast.unparse(_k.value) in ("type(e).__name__", "ret['message']", "out['message']", "entry.get('date')",
+                                                                           "entry.get('error')") for _k in node.keywords)
+    return False
+
+
+_fp_log_calls = [_c for _c in ast.walk(_fp_main) if isinstance(_c, ast.Call) and isinstance(_c.func, ast.Attribute) and _c.func.attr == "_log"
+                 and isinstance(_c.func.value, ast.Name) and _c.func.value.id == "app"]
+check("7r jede eigene Zeile des Ablaufs ins Log des Fensters (die Zeilen des Blatts im Commit laufen durch _commit_line und sind dort maskiert) ist ein fester Text (_TXT_...) oder dessen format() mit nur Typname, Tag, Fehlerwort oder der Meldung des Blatts: "
+      + str(len(_fp_log_calls)) + " Stellen", len(_fp_log_calls) >= 12 and all(_fp_fixed(_c.args[0]) for _c in _fp_log_calls))
+_fp_users, _fp_leaf_users, _fp_scanned = [], [], 0
+for _p in sorted(_ROOT.rglob("*.py")):
+    _rp = _p.relative_to(_ROOT).parts
+    if _rp[0] in _ATOMIC_SKIP_TOP or any(part == "__pycache__" or part.startswith(".") for part in _rp):
+        continue
+    _fp_scanned += 1
+    _rel = "/".join(_rp)
+    _s = _p.read_text(encoding="utf-8")
+    if _rel != _FP_REL and _m_users(_s, "force_refetch_personal"):
+        _fp_users.append(_rel)
+    if _rel != "garmin/garmin_personal_force_run.py" and _m_users(_s, "garmin_personal_force_run"):
+        _fp_leaf_users.append(_rel)
+check("7r die Wächter-Suche hat die Produktivdateien wirklich gelesen (nicht ins Leere)", _fp_scanned > 50)
+check("7r nur app/outputs/force_refetch.py nennt dieses Blatt (die Weiche), nur dieses Blatt nennt den Ablauf des Force-Refetch (P6f-1): "
+      + ", ".join(_fp_users) + " | " + ", ".join(_fp_leaf_users),
+      _fp_users == ["app/outputs/force_refetch.py"] and _fp_leaf_users == [_FP_REL])
+check("7r Manifest und Runner: das Blatt steht im Manifest mit seinem Marker und im Code, sein Test läuft im Runner",
+      _FP_REL in build_manifest.SHARED_SCRIPTS and "def run_personal_force_refetch" in build_manifest.SCRIPT_SIGNATURES_BASE.get(_FP_REL, [])
+      and "def run_personal_force_refetch" in _fp_src
+      and "tests/test_force_refetch_personal.py" in (_ROOT / "run_tests.ps1").read_text(encoding="utf-8"))
+
+
+# -- 7i. Der Vorschritt "GARMIN_OUTPUT_DIR setzen, garmin_config neu laden": die Stellen sind festgenagelt (Helfer) --------
+section("7i. GARMIN_OUTPUT_DIR wird in-process nur an den bekannten Stellen gesetzt; neuer Code ruft app/archive_env.apply_base_dir")
+# Die 13 Stellen in app/ sind kopiert und laufen (Sync, Dashboards, Export, Timer ...); sie bleiben unverändert und werden später
+# einzeln umgestellt. Dieser Wächter nagelt den Ist-Stand fest: eine weitere Stelle macht ihn rot und erzwingt eine Entscheidung
+# (Helfer benutzen). Kindprozess-Umgebungen (env["GARMIN_OUTPUT_DIR"] in einem eigenen Wörterbuch) zählen nicht.
+_ENV_WRITERS_EXPECTED = {
+    "app/archive_env.py": 1,
+    "app/garmin_app_controller.py": 2,
+    "app/outputs/dashboards.py": 1,
+    "app/outputs/export_auto.py": 1,
+    "app/outputs/force_refetch.py": 1,
+    "app/outputs/sync.py": 2,
+    "app/panel_timer.py": 1,
+    "app/popups/_dashboard_build.py": 2,
+    "app/popups/_export_build.py": 1,
+    "app/popups/capability_scan.py": 2,
+    "clients/mcp_server.py": 1,
+    "scheduler/daily_update.py": 1,
+}
+
+
+def _env_writes(source):
+    """Anzahl der Stellen, die GARMIN_OUTPUT_DIR in der Prozess-Umgebung (os.environ) setzen: Zuweisung, setdefault, putenv."""
+    n = 0
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if (isinstance(t, ast.Subscript) and isinstance(t.value, ast.Attribute) and t.value.attr == "environ"
+                        and isinstance(t.slice, ast.Constant) and t.slice.value == "GARMIN_OUTPUT_DIR"):
+                    n += 1
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args \
+                and isinstance(node.args[0], ast.Constant) and node.args[0].value == "GARMIN_OUTPUT_DIR" \
+                and ((node.func.attr == "setdefault" and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "environ")
+                     or node.func.attr == "putenv"):
+            n += 1
+    return n
+
+
+check("7i der Finder zählt Zuweisung, setdefault und putenv und lässt Lesen, Kindprozess-Wörterbücher und fremde Namen in Ruhe",
+      _env_writes('import os\nos.environ["GARMIN_OUTPUT_DIR"] = x\n') == 1
+      and _env_writes('import os\nos.environ.setdefault("GARMIN_OUTPUT_DIR", x)\n') == 1
+      and _env_writes('import os\nos.putenv("GARMIN_OUTPUT_DIR", x)\n') == 1
+      and _env_writes('env = {}\nenv["GARMIN_OUTPUT_DIR"] = x\n') == 0
+      and _env_writes('import os\ny = os.environ["GARMIN_OUTPUT_DIR"]\nz = os.environ.get("GARMIN_OUTPUT_DIR")\n') == 0
+      and _env_writes('import os\nos.environ["GARMIN_EMAIL"] = x\n') == 0)
+_env_found, _env_scanned = {}, 0
+for _p in sorted(_ROOT.rglob("*.py")):
+    _rp = _p.relative_to(_ROOT).parts
+    if _rp[0] in _ATOMIC_SKIP_TOP or any(part == "__pycache__" or part.startswith(".") for part in _rp):
+        continue
+    _env_scanned += 1
+    _n = _env_writes(_p.read_text(encoding="utf-8"))
+    if _n:
+        _env_found["/".join(_rp)] = _n
+check("7i die Wächter-Suche hat die Produktivdateien wirklich gelesen (nicht ins Leere)", _env_scanned > 50)
+check("7i GARMIN_OUTPUT_DIR wird in-process genau an den bekannten Stellen gesetzt (13 in app/, dazu daily_update, mcp_server und der Helfer); "
+      "eine weitere Stelle: stattdessen app/archive_env.apply_base_dir benutzen", _env_found == _ENV_WRITERS_EXPECTED)
+if _env_found != _ENV_WRITERS_EXPECTED:
+    print(f"    gefunden: {sorted(_env_found.items())}")
+
+_ae_tree = ast.parse((_ROOT / "app/archive_env.py").read_text(encoding="utf-8"))
+check("7i archive_env.py hat keine Importe auf Modulebene (nur lazy)",
+      not [_n for _n in _ae_tree.body if isinstance(_n, (ast.Import, ast.ImportFrom))])
+_ae_imports = sorted(_a.name for _n in ast.walk(_ae_tree) if isinstance(_n, ast.Import) for _a in _n.names)
+check("7i archive_env.py importiert nur importlib, os und garmin_config: " + ", ".join(_ae_imports),
+      _ae_imports == ["garmin_config", "importlib", "os"])
+_ae_names = ({_n.id for _n in ast.walk(_ae_tree) if isinstance(_n, ast.Name)}
+             | {_n.attr for _n in ast.walk(_ae_tree) if isinstance(_n, ast.Attribute)})
+check("7i archive_env.py nennt kein print, open, logging, Path, mkdir, makedirs, write_text oder write_bytes: "
+      + ", ".join(sorted(_ae_names & {"print", "open", "logging", "log", "Path", "mkdir", "makedirs", "write_text", "write_bytes"})),
+      not (_ae_names & {"print", "open", "logging", "log", "Path", "mkdir", "makedirs", "write_text", "write_bytes"}))
+check("7i Manifest: der Marker von archive_env steht im Manifest und im Code",
+      "def apply_base_dir" in build_manifest.SCRIPT_SIGNATURES_BASE.get("app/archive_env.py", [])
+      and "def apply_base_dir" in (_ROOT / "app/archive_env.py").read_text(encoding="utf-8"))
+
+
+# -- 7j. conftest.py: die Home-Umleitung steht vor jedem Import der App (Test-Home) -------------------------------------
+section("7j. tests/conftest.py leitet USERPROFILE und HOME auf einen Temp-Ordner um, bevor etwas von der App importiert wird")
+# Ohne die Umleitung liest ein in einem Test gebautes Fenster die echte Einstellungsdatei (base_dir = das echte Archiv),
+# schreibt index.html dorthin und überschreibt ~/.garmin_gui_lock. SETTINGS_FILE und PRESETS_FILE entstehen beim Import.
+_cf_tree = ast.parse((_ROOT / "tests/conftest.py").read_text(encoding="utf-8"))
+_CF_ALLOWED_BEFORE = {"atexit", "os", "shutil", "sys", "tempfile", "pathlib", "pytest"}
+
+
+def _cf_env_index(tree, name):
+    """Index der Modulebenen-Zuweisung os.environ["<name>"] = ... oder -1."""
+    for i, node in enumerate(tree.body):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if (isinstance(t, ast.Subscript) and isinstance(t.value, ast.Attribute) and t.value.attr == "environ"
+                        and isinstance(t.slice, ast.Constant) and t.slice.value == name):
+                    return i
+    return -1
+
+
+def _cf_first_foreign_import(tree):
+    """Index der ersten Modulebenen-Import-Anweisung eines Moduls außerhalb der erlaubten Liste oder -1."""
+    for i, node in enumerate(tree.body):
+        mods = []
+        if isinstance(node, ast.Import):
+            mods = [a.name.split(".")[0] for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            mods = [(node.module or "").split(".")[0]]
+        if any(m not in _CF_ALLOWED_BEFORE for m in mods):
+            return i
+    return -1
+
+
+_cf_user, _cf_home = _cf_env_index(_cf_tree, "USERPROFILE"), _cf_env_index(_cf_tree, "HOME")
+_cf_foreign = _cf_first_foreign_import(_cf_tree)
+_cf_atexit = [i for i, n in enumerate(_cf_tree.body) if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call)
+              and isinstance(n.value.func, ast.Attribute) and n.value.func.attr == "register"
+              and isinstance(n.value.func.value, ast.Name) and n.value.func.value.id == "atexit"]
+check("7j der Finder erkennt die Zuweisungen und den ersten fremden Import (Muster-Quelle)",
+      _cf_env_index(ast.parse('import os\nos.environ["USERPROFILE"] = x\n'), "USERPROFILE") == 1
+      and _cf_env_index(ast.parse('import os\nx = 1\n'), "USERPROFILE") == -1
+      and _cf_first_foreign_import(ast.parse("import os\nimport garmin_app_base\n")) == 1
+      and _cf_first_foreign_import(ast.parse("import os\nfrom pathlib import Path\nimport pytest\n")) == -1)
+check("7j conftest.py setzt USERPROFILE und HOME auf Modulebene", _cf_user >= 0 and _cf_home >= 0)
+check("7j beide Zuweisungen stehen vor dem ersten Import eines anderen Moduls als atexit, os, shutil, sys, tempfile, pathlib, pytest",
+      _cf_foreign == -1 or (_cf_user >= 0 and _cf_home >= 0 and max(_cf_user, _cf_home) < _cf_foreign))
+check("7j der Ordner wird mit tempfile.mkdtemp(prefix=\"gla_home_\") angelegt und beim Programmende gelöscht (atexit.register)",
+      "mkdtemp(prefix=\"gla_home_\")" in (_ROOT / "tests/conftest.py").read_text(encoding="utf-8") and len(_cf_atexit) == 1
+      and _cf_atexit[0] > max(_cf_user, _cf_home))
+check("7j test_home_isolated.py steht in run_tests.ps1 (pytest, nicht auskommentiert)",
+      any(ln.lstrip().startswith("Run-And-Tee") and "test_home_isolated.py" in ln
+          for ln in (_ROOT / "run_tests.ps1").read_text(encoding="utf-8").splitlines()))
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  8. (reserved) mypy — type checking

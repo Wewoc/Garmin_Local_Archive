@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-15 21:54 UTC · Version: 1.7.9.6
+Generated: 2026-12-20 22:01 UTC · Version: 1.7.9.7
 
 ## Test Counts
 
@@ -14,16 +14,23 @@ Generated: 2026-12-15 21:54 UTC · Version: 1.7.9.6
 | test_atomic_io.py | 125 | 125 | 0 |
 | test_security.py | 86 | 86 | 0 |
 | test_redact.py | 87 | 87 | 0 |
-| test_personal_key.py | 121 | 121 | 0 |
+| test_personal_key.py | 199 | 199 | 0 |
 | test_personal_api.py | 264 | 264 | 0 |
 | test_personal_adapter.py | 222 | 222 | 0 |
 | test_density.py | 60 | 60 | 0 |
-| test_personal_writer.py | 517 | 517 | 0 |
+| test_personal_writer.py | 526 | 526 | 0 |
 | test_personal_run.py | 89 | 89 | 0 |
 | test_personal_day.py | 105 | 105 | 0 |
-| test_personal_orchestrator.py | 187 | 187 | 0 |
+| test_personal_orchestrator.py | 211 | 211 | 0 |
 | test_personal_finish.py | 85 | 85 | 0 |
-| test_personal_force.py | 264 | 264 | 0 |
+| test_personal_force.py | 283 | 283 | 0 |
+| test_personal_lock.py | 62 | 62 | 0 |
+| test_session_log.py | 54 | 54 | 0 |
+| test_personal_entry.py | 83 | 83 | 0 |
+| test_personal_force_run.py | 163 | 163 | 0 |
+| test_variant.py | 58 | 58 | 0 |
+| test_key_status.py | 155 | 155 | 0 |
+| test_archive_env.py | 40 | 40 | 0 |
 | test_api_capability.py | 57 | 57 | 0 |
 | test_normalizer.py | 256 | 256 | 0 |
 | test_validator.py | 82 | 82 | 0 |
@@ -50,7 +57,7 @@ Generated: 2026-12-15 21:54 UTC · Version: 1.7.9.6
 | test_prop_rules.py | 50 | 50 | 0 |
 | test_prop_backup.py | 7 | 7 | 0 |
 | test_fuzz_parsers.py | 17 | 17 | 0 |
-| test_api.py | 135 | 135 | 0 |
+| test_api.py | 140 | 140 | 0 |
 | test_live_fetch.py | 44 | 44 | 0 |
 | test_silo_check.py | 117 | 117 | 0 |
 | test_silo_repair.py | 137 | 137 | 0 |
@@ -63,7 +70,7 @@ Generated: 2026-12-15 21:54 UTC · Version: 1.7.9.6
 | test_export_scan_day.py | 55 | 55 | 0 |
 | test_track_migration.py | 135 | 135 | 0 |
 | test_migration_snapshot.py | 115 | 115 | 0 |
-| test_daily_update.py | 52 | 52 | 0 |
+| test_daily_update.py | 129 | 129 | 0 |
 | test_force_refetch.py | 157 | 157 | 0 |
 | test_diary.py | 713 | 713 | 0 |
 | test_diary_map.py | 81 | 81 | 0 |
@@ -76,7 +83,12 @@ Generated: 2026-12-15 21:54 UTC · Version: 1.7.9.6
 | test_export.py | 45 | 45 | 0 |
 | test_app_logic.py | 249 | 249 | 0 |
 | test_updater.py | 93 | 93 | 0 |
-| test_qt_app.py | 539 | 539 | 0 |
+| test_qt_app.py | 576 | 576 | 0 |
+| test_home_isolated.py | 6 | 6 | 0 |
+| test_key_mask.py | 91 | 91 | 0 |
+| test_key_mask_wiring.py | 28 | 28 | 0 |
+| test_personal_sync.py | 40 | 40 | 0 |
+| test_force_refetch_personal.py | 37 | 37 | 0 |
 | test_diary_panel.py | 481 | 481 | 0 |
 | test_cloud_llm.py | 53 | 53 | 0 |
 | test_mcp_tool_chat.py | 12 | 12 | 0 |
@@ -84,14 +96,14 @@ Generated: 2026-12-15 21:54 UTC · Version: 1.7.9.6
 | test_chat_session_store.py | 40 | 40 | 0 |
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
-| test_static.py | 126 | 126 | 0 |
-| **Total** | **13005** | **13005** | **0** |
+| test_static.py | 269 | 269 | 0 |
+| **Total** | **14214** | **14214** | **0** |
 
 ## Modules
 
-Total: 209 (from `SHARED_SCRIPTS` in `build_manifest.py`)
+Total: 220 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 
 ## Dead Code (Vulture)
 
-Scanned: 2026-12-14 16:55 UTC · Findings: 0 · Whitelisted: 95
+Scanned: 2026-12-20 21:53 UTC · Findings: 0 · Whitelisted: 94
 

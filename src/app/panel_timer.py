@@ -29,6 +29,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
 import garmin_app_controller as _controller
+from . import a_only_guard
 
 
 class PanelTimer(QWidget):
@@ -153,6 +154,10 @@ class PanelTimer(QWidget):
             self._timer_update_btn()
             self._app._log("⏱  Background timer stopped.")
         else:
+            # Variant B (P6b-2): every cycle of the timer starts the collector (variant A only). Only
+            # the start is blocked -- stopping a running timer above stays possible.
+            if a_only_guard.blocked(self._app, "The background timer"):
+                return
             s = self._app._panel_settings._collect_settings()
             if not s["email"] or not s["password"]:
                 self._app._log("⏱  Background timer: email or password missing.")

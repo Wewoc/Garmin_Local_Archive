@@ -164,6 +164,43 @@ with patch.dict(sys.modules, {"garminconnect": None}):
 check("login: garminconnect not installed -> GarminLoginError says so",
       _err is not None and "not installed" in str(_err))
 
+# -- variant B: the hard stop at the head of login() (v1.7.9.7, P6b-1) -----------------------------------
+_bv = _api7.build_variant
+_bv_saved = _bv.BUILD_VARIANT
+_token_probe = _TMPDIR / "api4l" / "token.enc"
+_G, _created = _make_garmin()
+try:
+    _bv.BUILD_VARIANT = "B"
+    _want_b = _bv.a_only_notice("Login")
+    _res, _err, _m = _login(_G, saved_token=True, token_file=True)
+    _token_after = _token_probe.read_text(encoding="utf-8")   # before the next _login() resets the file
+    with patch.dict(sys.modules, {"garminconnect": None}):
+        try:
+            _api7.login()
+            _err_nolib = None
+        except _api7.GarminLoginError as e:
+            _err_nolib = e
+    _bv.BUILD_VARIANT = "X"
+    _G2, _created2 = _make_garmin()
+    _res_x, _err_x_login, _m_x = None, None, None
+    try:
+        _res_x, _err_x_login, _m_x = _login(_G2, saved_token=True)
+        _err_x = None
+    except ValueError as e:
+        _err_x = e
+finally:
+    _bv.BUILD_VARIANT = _bv_saved
+check("login in variant B: GarminLoginError with the fixed sentence of the check, no result", _res is None and _want_b and str(_err) == _want_b)
+check("login in variant B: the library is never created, no key is read or made, no token is read, cleared or saved, the token file is untouched",
+      _created == [] and _m["_order"] == [] and not _m["get_enc_key"].called and not _m["generate_enc_key"].called
+      and not _m["read_token_json"].called and not _m["clear_token"].called and not _m["save_token"].called
+      and not _m["save_token_json"].called and not _m["_clear_token_dir"].called and _token_after == "x")
+check("login in variant B: the stop comes before the check for the library — without garminconnect installed it is still the variant sentence",
+      _err_nolib is not None and str(_err_nolib) == _want_b)
+check("login with an unknown variant: ValueError (not a login error, not variant A), the library is never created",
+      _res_x is None and isinstance(_err_x, ValueError) and _created2 == [])
+check("the variant is back at A after the cases (the check in variant A changes nothing: the tests below run as before)", _bv.BUILD_VARIANT == "A")
+
 # -- saved token ----------------------------------------------------------------------------------
 _G, _created = _make_garmin()
 _res, _err, _m = _login(_G, saved_token=True)

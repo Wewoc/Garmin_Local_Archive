@@ -420,4 +420,457 @@ with _isolated_log_env("du_e2e") as _b:
               and all((cfg.SUMMARY_DIR / f"garmin_{_d}.json").read_bytes() == _old[_d] for _d in _DAYS6)
               and _du._check_schema_migration(_b) is True)
 
+# ════════════════════════════════════════════════════════
+section("V1 the daily Garmin sync: variant A runs the collector, variant B the Personal run, an unknown variant ends loud (v1.7.9.7, P6b-1, P6e-3b)")
+import sys as _sys_v  # noqa: E402
+
+import build_variant as _bv_v  # noqa: E402
+
+_called = {"main": 0}
+
+
+def _fake_main(*a, **k):
+    _called["main"] += 1
+
+
+_fake_coll = type(_sys_v)("garmin_collector")
+_fake_coll.main = _fake_main
+_had_coll = _sys_v.modules.pop("garmin_collector", None)
+_v_saved = _bv_v.BUILD_VARIANT
+try:
+    # variant A: unchanged — the collector runs and the step reports success
+    _recA = _Rec()
+    _sys_v.modules["garmin_collector"] = _fake_coll
+    with patch.object(_du, "log", _recA):
+        _okA = _du._run_garmin_sync()
+    check("V1 variant A: the collector's main() runs once and the step returns True, no error line",
+          _okA is True and _called["main"] == 1 and _recA.m["error"] == [])
+    # variant B: the Personal run takes the place; the collector module is not even imported (P6e-3b)
+    _called["main"] = 0
+    _sys_v.modules.pop("garmin_collector", None)
+    _bv_v.BUILD_VARIANT = "B"
+    _pers = {}
+    for _ret in (True, False):
+        _recB = _Rec()
+        _stand = MagicMock(return_value=_ret)
+        with patch.object(_du, "log", _recB), patch.object(_du, "_run_personal_sync", _stand):
+            _okB = _du._run_garmin_sync()
+        _pers[_ret] = (_okB, _stand.call_count, _recB.m["error"])
+    check("V1 variant B: the step hands on what the Personal run returns (True and False), and calls it once",
+          _pers[True][:2] == (True, 1) and _pers[False][:2] == (False, 1))
+    check("V1 variant B: no line of its own, the collector is neither imported nor started (no archive work before a login that cannot happen)",
+          _pers[True][2] == [] and _pers[False][2] == [] and _called["main"] == 0 and "garmin_collector" not in _sys_v.modules)
+    # an unknown variant ends loud, as a failed step (not as variant A)
+    _called["main"] = 0
+    _sys_v.modules["garmin_collector"] = _fake_coll
+    _bv_v.BUILD_VARIANT = "X"
+    _recX = _Rec()
+    with patch.object(_du, "log", _recX):
+        _okX = _du._run_garmin_sync()
+    check("V1 an unknown variant: the step returns False with an error line, main() is not called",
+          _okX is False and _called["main"] == 0 and any("Garmin sync failed" in m for m in _recX.m["error"]))
+finally:
+    _bv_v.BUILD_VARIANT = _v_saved
+    _sys_v.modules.pop("garmin_collector", None)
+    if _had_coll is not None:
+        _sys_v.modules["garmin_collector"] = _had_coll
+check("V1 the variant is back at A after the cases", _bv_v.BUILD_VARIANT == "A")
+# build_variant is found only after _setup_paths() has put garmin/ on sys.path (main() does that); an import at the head of the
+# file would stop every daily run with ModuleNotFoundError, also in variant A.
+_du_src = (Path(__file__).resolve().parent.parent / "scheduler" / "daily_update.py").read_text(encoding="utf-8")
+_du_tree = __import__("ast").parse(_du_src)
+_top = [n for n in _du_tree.body if isinstance(n, (__import__("ast").Import, __import__("ast").ImportFrom))]
+_top_names = {a.name for n in _top if isinstance(n, __import__("ast").Import) for a in n.names} | {n.module for n in _top if isinstance(n, __import__("ast").ImportFrom)}
+_fn = next(n for n in _du_tree.body if isinstance(n, __import__("ast").FunctionDef) and n.name == "_run_garmin_sync")
+_fn_imports = [a.name for n in __import__("ast").walk(_fn) if isinstance(n, __import__("ast").Import) for a in n.names]
+check("V1 daily_update imports build_variant inside _run_garmin_sync, before garmin_collector, and not at the head of the file",
+      "build_variant" not in _top_names and _fn_imports.index("build_variant") < _fn_imports.index("garmin_collector"))
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+#  D7 to D10. Variant B in main() and the Personal run (v1.7.9.7, P6e-3b)
+# ═════════════════════════════════════════════════════════════════════════════
+import sys as _sysd  # noqa: E402
+from datetime import date as _date  # noqa: E402
+
+_GAP_BIG = (_date(2026, 1, 1), _date(2026, 1, 31), 31)
+_VARIANT_LINE = "  ✗ The program file build_variant.py could not be read or holds an unknown variant (neither A nor B). Nothing was started."
+_SETTINGS_LINES = ["  Settings missing or incomplete.", "  Please open the app and save your settings first."]
+_B_ORDER = ["variant", "saved", "folder_check", "schema_check", "sync", "context", "dash"]
+_A_ORDER = ["variant", "password", "folder_check", "schema_check", "rhr", "track", "device", "prediction", "catchup",
+            "version", "gap", "sync", "context", "dash"]
+
+
+def _run_v(arch, personal=True, saved=True, email="", extra=None, outdated=False, gap=(None, None, 0), sync=True,
+           context=True, dash=True, newer=(None, None), snapshot=True, unknown=False):
+    """main() with every step stood in for or spied on. Returns (exit code, spies, log recorder, the environment as main()
+    left it, the order of the steps, what the sync stand-in saw in the environment)."""
+    s = {"email": email, "base_dir": str(arch), **(extra or {})}
+    order, seen = [], {}
+
+    def spy(name, value=None, effect=None):
+        def f(*a, **k):
+            order.append(name)
+            if effect is not None:
+                effect()
+            return value
+        return MagicMock(side_effect=f)
+
+    def _variant():
+        order.append("variant")
+        if unknown:
+            if unknown == "import":
+                raise ModuleNotFoundError("No module named 'build_variant' EXC-TEXT-MARKER-6e3b-k")
+            raise ValueError("BUILD_VARIANT must be one of ('A', 'B'), found 'X'")
+        return personal
+
+    def _see():
+        seen["email"] = os.environ.get("GARMIN_EMAIL")
+        seen["password"] = os.environ.get("GARMIN_PASSWORD")
+        seen["migrate"] = os.environ.get("GARMIN_SCHEMA_MIGRATE")
+
+    m = {
+        "variant": MagicMock(side_effect=_variant),
+        "settings": MagicMock(return_value=s),
+        "saved": spy("saved", saved),
+        "password": spy("password", "pw"),
+        "start_log": MagicMock(), "attach": MagicMock(), "close": MagicMock(),
+        "folder": spy("folder_check", False), "schema": spy("schema_check", outdated),
+        "snapshot": spy("snapshot", snapshot), "count": spy("recheck", 0),
+        "rhr": spy("rhr", 0), "track": spy("track", 0), "device": spy("device", 0),
+        "prediction": spy("prediction", 0), "catchup": spy("catchup", 0),
+        "version": spy("version", newer), "gap": spy("gap", gap),
+        "sync": spy("sync", sync, _see), "context": spy("context", context), "dash": spy("dash", dash),
+    }
+    rec = _Rec()
+    patches = [
+        patch.dict(os.environ, {}, clear=False),
+        patch.object(_du, "log", rec),
+        patch.object(_du, "_setup_paths"),
+        patch.object(_du, "_is_personal", m["variant"]),
+        patch.object(_du, "_load_settings", m["settings"]),
+        patch.object(_du, "_settings_saved", m["saved"]),
+        patch.object(_du, "_load_password", m["password"]),
+        patch.object(_du, "_start_daily_log", m["start_log"]),
+        patch.object(_du, "_close_daily_log", m["close"]),
+        patch.object(_du, "_attach_redact_filter", m["attach"]),
+        patch.object(_du, "_check_folder_migration", m["folder"]),
+        patch.object(_du, "_check_schema_migration", m["schema"]),
+        patch.object(_du, "_make_migration_snapshot", m["snapshot"]),
+        patch.object(_du, "_count_outdated_summaries", m["count"]),
+        patch.object(_du.process_status, "is_running", return_value=False),
+        patch.object(_du, "_check_resting_hr_repair", m["rhr"]),
+        patch.object(_du, "_check_track_migration", m["track"]),
+        patch.object(_du, "_check_device_repair", m["device"]),
+        patch.object(_du, "_check_prediction_repair", m["prediction"]),
+        patch.object(_du, "_check_prediction_catchup", m["catchup"]),
+        patch.object(_du, "_check_version", m["version"]),
+        patch.object(_du, "_detect_gap", m["gap"]),
+        patch.object(_du, "_run_garmin_sync", m["sync"]),
+        patch.object(_du, "_run_context_sync", m["context"]),
+        patch.object(_du, "_run_dashboards", m["dash"]),
+        patch.object(_du, "_run_export"),
+    ]
+    with ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        for k in ("GARMIN_OUTPUT_DIR", "GARMIN_SCHEMA_MIGRATE", "GARMIN_EMAIL", "GARMIN_PASSWORD"):
+            os.environ.pop(k, None)
+        code = _du.main()
+        env_after = dict(os.environ)
+    return code, m, rec, env_after, order, seen
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+section("D7. daily_update.main(): variant B has no e-mail, no password, no hints, no gap detection, no version check")
+
+with _isolated_log_env("du_b") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive")
+    check("D7 B without an e-mail (settings saved): the run goes on and ends with exit code 0", _code == 0)
+    check("D7 B order: variant, settings check, folder check, schema check, sync, context sync, dashboards (nothing of variant A in between)",
+          _order == _B_ORDER)
+    check("D7 B the password is never loaded", _m["password"].call_count == 0)
+    check("D7 B the sync sees an empty GARMIN_EMAIL and an empty GARMIN_PASSWORD", _seen == {"email": "", "password": "", "migrate": None})
+    check("D7 B the two B lines are in the log (no update check, the Personal run chooses its days)",
+          "  Update check is off in variant B." in _rec.m["info"] and "  Variant B: the Personal run chooses its days itself." in _rec.m["info"])
+    check("D7 B no gap line of variant A", not any("Gap detected" in x or "yesterday sync" in x for x in _rec.m["info"]))
+    check("D7 B the daily log is started and closed, the redact filter attached", _m["start_log"].call_count == 1
+          and _m["attach"].call_count == 1 and _m["close"].call_count == 1)
+
+with _isolated_log_env("du_b_mail") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", email="someone@example.invalid")
+    check("D7 B an e-mail saved by variant A is not handed on: the sync sees an empty GARMIN_EMAIL and GARMIN_PASSWORD",
+          _code == 0 and _seen["email"] == "" and _seen["password"] == "")
+
+with _isolated_log_env("du_b_gap") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", gap=_GAP_BIG)
+    check("D7 B a gap of 31 days: no detection, no hard stop, exit code 0", _code == 0 and _m["gap"].call_count == 0 and _order == _B_ORDER)
+
+with _isolated_log_env("du_b_version") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", newer=("v9.9.9", {"x": 1}),
+                                                   extra={"daily_update_auto_update": True})
+    check("D7 B a newer release (and auto-update on): no version check, exit code 0, never 5", _code == 0 and _m["version"].call_count == 0)
+
+with _isolated_log_env("du_b_migrate") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", outdated=True, extra={"daily_update_auto_migrate": True})
+    check("D7 B outdated summaries, even with daily_update_auto_migrate on: exit code 1, no safety copy",
+          _code == 1 and _m["snapshot"].call_count == 0 and _m["sync"].call_count == 0)
+    check("D7 B it says so with the two usual lines and one more", _rec.m["error"] == [
+        "  Schema migration required.", "  Please open the app to run the migration first.", "  Variant B does not migrate summaries."])
+    check("D7 B only the folder check and the schema check ran, GARMIN_SCHEMA_MIGRATE is not set",
+          _order == ["variant", "saved", "folder_check", "schema_check"] and "GARMIN_SCHEMA_MIGRATE" not in _env)
+
+with _isolated_log_env("du_b_sync_false") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", sync=False)
+    check("D7 B a failed Personal run: exit code 3", _code == 3)
+    check("D7 B the context sync still runs, the dashboards are skipped",
+          _m["context"].call_count == 1 and _m["dash"].call_count == 0 and "  API error(s) detected — skipping dashboards." in _rec.m["warning"])
+    check("D7 B the closing line names the API errors", "  Daily sync completed with API errors. Check log/daily/." in _rec.m["error"])
+
+with _isolated_log_env("du_b_ctx_false") as _b:
+    _code, *_ = _run_v(_b / "archive", context=False)
+    check("D7 B a failed context sync: exit code 3, as in A", _code == 3)
+
+with _isolated_log_env("du_b_dash_false") as _b:
+    _code, *_ = _run_v(_b / "archive", dash=False)
+    check("D7 B failed dashboards: exit code 4, as in A", _code == 4)
+
+# ══════════════════════════════════════════════════════════════════════════════
+section("D8. daily_update._settings_saved(): variant B asks whether the app ever saved its settings (E-1)")
+
+_sysd.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+import garmin_app_settings as _gas  # noqa: E402
+
+with _isolated_log_env("du_saved") as _b:
+    def _saved(content, name):
+        p = _b / name
+        if isinstance(content, bytes):
+            p.write_bytes(content)
+        elif content is not None:
+            p.write_text(content, encoding="utf-8")
+        with patch.object(_gas, "SETTINGS_FILE", p):
+            return _du._settings_saved()
+
+    check("D8 a file that is not there is not saved settings", _saved(None, "none.json") is False)
+    check("D8 an empty file", _saved("", "empty.json") is False)
+    check("D8 bytes that are no text and no JSON", _saved(b"\xff\xfe\x00\x01", "bytes.json") is False)
+    check("D8 text that is no JSON", _saved("{not json", "text.json") is False)
+    check("D8 a JSON list", _saved('["base_dir"]', "list.json") is False)
+    check("D8 a JSON number", _saved("42", "number.json") is False)
+    check("D8 an object without base_dir", _saved('{"email": "a@b.c"}', "nobase.json") is False)
+    check("D8 base_dir empty", _saved('{"base_dir": ""}', "emptybase.json") is False)
+    check("D8 base_dir only blanks", _saved('{"base_dir": "   "}', "blankbase.json") is False)
+    check("D8 base_dir a number", _saved('{"base_dir": 5}', "numbase.json") is False)
+    check("D8 base_dir null", _saved('{"base_dir": null}', "nullbase.json") is False)
+    check("D8 an object with a base_dir text (no e-mail needed)", _saved('{"base_dir": "D:/archive"}', "good.json") is True)
+    check("D8 a read error is False, not an exception",
+          _du._settings_saved.__call__ is not None and patch.object(_gas, "SETTINGS_FILE", _b) is not None
+          and (lambda: (patch.object(_gas, "SETTINGS_FILE", _b).start(), _du._settings_saved(), patch.stopall())[1])() is False)
+
+with _isolated_log_env("du_b_unsaved") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", saved=False)
+    check("D8 B settings not saved: exit code 2 with the two usual lines", _code == 2 and _rec.m["error"] == _SETTINGS_LINES)
+    check("D8 B nothing else happened: no daily log, no password, no folder check, no output folder in the environment",
+          _order == ["variant", "saved"] and _m["start_log"].call_count == 0 and _m["password"].call_count == 0
+          and "GARMIN_OUTPUT_DIR" not in _env)
+
+with _isolated_log_env("du_b_nobase") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", saved=True, extra={"base_dir": ""})
+    check("D8 B saved but the merged settings carry no base_dir: exit code 2", _code == 2 and _rec.m["error"] == _SETTINGS_LINES)
+
+# ══════════════════════════════════════════════════════════════════════════════
+section("D9. daily_update.main(): an unknown variant stops first (E-4); variant A as before")
+
+with _isolated_log_env("du_unknown") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", unknown=True)
+    check("D9 unknown variant: exit code 3 and exactly one fixed error line (no text of the exception)",
+          _code == 3 and _rec.m["error"] == [_VARIANT_LINE])
+    check("D9 nothing was read or started: no settings, no check of saved settings, no password, no daily log, no output folder",
+          _order == ["variant"] and _m["settings"].call_count == 0 and _m["start_log"].call_count == 0
+          and "GARMIN_OUTPUT_DIR" not in _env and "GARMIN_EMAIL" not in _env)
+
+with _isolated_log_env("du_missing") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", unknown="import")
+    check("D9 a missing build_variant.py (ImportError): exit code 3 and the same fixed line, not a traceback with exit code 1",
+          _code == 3 and _rec.m["error"] == [_VARIANT_LINE])
+    check("D9 the text of that exception is nowhere in the log, and nothing was read or started",
+          "EXC-TEXT-MARKER-6e3b-k" not in " ".join(sum(_rec.m.values(), []))
+          and _order == ["variant"] and _m["settings"].call_count == 0 and _m["start_log"].call_count == 0)
+
+import build_variant as _bvd  # noqa: E402
+
+_bvd_saved = _bvd.BUILD_VARIANT
+try:
+    _bvd.BUILD_VARIANT = "A"
+    _isp_a = _du._is_personal()
+    _bvd.BUILD_VARIANT = "B"
+    _isp_b = _du._is_personal()
+    _isp_x = "unset"
+    for _bad in ("X", "", None, "a"):
+        _bvd.BUILD_VARIANT = _bad
+        try:
+            _du._is_personal()
+            _isp_x = "no error"
+            break
+        except ValueError:
+            _isp_x = "ValueError"
+finally:
+    _bvd.BUILD_VARIANT = _bvd_saved
+check("D9 the real _is_personal(): A is False, B is True", _isp_a is False and _isp_b is True)
+check("D9 the real _is_personal() lets every unknown variant (X, empty, None, lower case) raise ValueError, it never answers", _isp_x == "ValueError")
+check("D9 the variant is back at its value after the cases", _bvd.BUILD_VARIANT == _bvd_saved)
+
+_bv_mod = _sysd.modules.get("build_variant")
+_sysd.modules["build_variant"] = None   # makes "import build_variant" raise ImportError, as a missing file does
+try:
+    try:
+        _du._is_personal()
+        _isp_imp = "answered"
+    except ImportError:
+        _isp_imp = "ImportError"
+finally:
+    _sysd.modules["build_variant"] = _bv_mod
+check("D9 the real _is_personal() with a build_variant that cannot be imported raises ImportError, it never answers", _isp_imp == "ImportError")
+
+with _isolated_log_env("du_a_nomail") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", personal=False, email="")
+    check("D9 A without an e-mail: exit code 2 with the two usual lines, as before", _code == 2 and _rec.m["error"] == _SETTINGS_LINES)
+    check("D9 A the settings check of B is not asked, nothing else started", _order == ["variant"] and _m["saved"].call_count == 0
+          and _m["password"].call_count == 0)
+
+with _isolated_log_env("du_a_ok") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", personal=False, email="a@b.c")
+    check("D9 A with an e-mail: exit code 0 and every step of variant A in its order", _code == 0 and _order == _A_ORDER)
+    check("D9 A the password is loaded once and the sync sees the account", _m["password"].call_count == 1
+          and _seen == {"email": "a@b.c", "password": "pw", "migrate": None})
+    check("D9 A no B line in the log", not any("variant B" in x for x in _rec.m["info"]))
+    check("D9 A the settings check of B is never asked", _m["saved"].call_count == 0)
+
+with _isolated_log_env("du_a_gap") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", personal=False, email="a@b.c", gap=_GAP_BIG)
+    check("D9 A a gap of 31 days: hard stop, exit code 3, the sync does not run",
+          _code == 3 and _m["gap"].call_count == 1 and _m["sync"].call_count == 0
+          and _rec.m["error"] == ["  31 days missing in archive.", "  Gap too large for automated sync — please open the app."])
+
+with _isolated_log_env("du_a_version") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", personal=False, email="a@b.c", newer=("v9.9.9", {"x": 1}))
+    check("D9 A a newer release: the version check ran and the run ends with exit code 5", _code == 5 and _m["version"].call_count == 1)
+
+with _isolated_log_env("du_a_migrate") as _b:
+    _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", personal=False, email="a@b.c", outdated=True,
+                                                   extra={"daily_update_auto_migrate": True})
+    check("D9 A auto_migrate on: the safety copy is made and GARMIN_SCHEMA_MIGRATE reaches the sync",
+          _code == 0 and _m["snapshot"].call_count == 1 and _seen["migrate"] == "1")
+
+# ══════════════════════════════════════════════════════════════════════════════
+section("D10. daily_update._run_personal_sync(): reload of garmin_config, the entry point, its flags and exit codes (E-2, E-5)")
+
+from gla_testenv import cfg as _cfgd  # noqa: E402
+
+_MARK_X = "EXC-TEXT-MARKER-6e3b-not-a-value"
+
+
+def _call_personal(main, env=None):
+    """_run_personal_sync() with a stand-in for garmin_personal_entry and the REAL reload of garmin_config; garmin_config and the
+    environment are put back afterwards (the capitals of the module are saved and restored)."""
+    rec = _Rec()
+    snap = {k: getattr(_cfgd, k) for k in dir(_cfgd) if k.isupper()}
+    had = _sysd.modules.get("garmin_personal_entry")
+    fake = type(_sysd)("garmin_personal_entry")
+    fake.main = main
+    _sysd.modules["garmin_personal_entry"] = fake
+    try:
+        with patch.dict(os.environ, env or {}, clear=False), patch.object(_du, "log", rec):
+            ok = _du._run_personal_sync()
+    finally:
+        if had is None:
+            _sysd.modules.pop("garmin_personal_entry", None)
+        else:
+            _sysd.modules["garmin_personal_entry"] = had
+        for k, v in snap.items():
+            setattr(_cfgd, k, v)
+    return ok, rec
+
+
+_ctx_env = {"GARMIN_SESSION_LOG_PREFIX": "daily", "GARMIN_DAYS_BACK": "45", "GARMIN_SYNC_MODE": "recent"}
+_seen_cfg = {}
+
+
+def _entry_ok(flags):
+    def main(stop_event=None):
+        _seen_cfg["prefix"] = _cfgd.SESSION_LOG_PREFIX
+        _seen_cfg["days"] = _cfgd.SYNC_DAYS
+        _seen_cfg["called"] = _seen_cfg.get("called", 0) + 1
+        return flags
+    return main
+
+
+_seen_cfg.clear()
+_ok, _rec = _call_personal(_entry_ok({"had_errors": False, "had_incomplete": False}), _ctx_env)
+check("D10 clean run: True and one success line, no error and no warning", _ok is True and _rec.m["error"] == []
+      and _rec.m["warning"] == [] and "  ✓ Personal sync complete" in _rec.m["info"])
+check("D10 the entry sees the values of step 7 after the reload (prefix daily, 45 days)",
+      _seen_cfg == {"prefix": "daily", "days": 45, "called": 1})
+check("D10 garmin_config is back at its values afterwards", _cfgd.SYNC_DAYS == int(os.environ["GARMIN_DAYS_BACK"])
+      and _cfgd.SESSION_LOG_PREFIX == "garmin")
+
+_ok, _rec = _call_personal(_entry_ok({"had_errors": False, "had_incomplete": True}), _ctx_env)
+check("D10 incomplete days: still True (exit code 0 of the daily run), one warning line, no error line",
+      _ok is True and len(_rec.m["warning"]) == 1 and "incomplete days" in _rec.m["warning"][0] and _rec.m["error"] == [])
+
+_ok, _rec = _call_personal(_entry_ok({"had_errors": True, "had_incomplete": False}), _ctx_env)
+check("D10 errors: False and one error line that names log/fail", _ok is False and len(_rec.m["error"]) == 1
+      and "finished with errors" in _rec.m["error"][0] and "log/fail" in _rec.m["error"][0])
+
+_ok, _rec = _call_personal(_entry_ok({"had_errors": True, "had_incomplete": True}), _ctx_env)
+check("D10 errors and incomplete days: False (errors win), the error line and no success line",
+      _ok is False and len(_rec.m["error"]) == 1 and "  ✓ Personal sync complete" not in _rec.m["info"])
+
+
+def _exit_with(code):
+    def main(stop_event=None):
+        raise SystemExit(code)
+    return main
+
+
+for _code_x, _want in ((1, False), (2, False), (3, False), (0, True), (None, True)):
+    _ok, _rec = _call_personal(_exit_with(_code_x), _ctx_env)
+    check(f"D10 SystemExit({_code_x}): {_want}" + (" with a line that names the code" if not _want else " and no error line"),
+          _ok is _want and (_rec.m["error"] == [f"  ✗ Personal sync exited with code {_code_x}"] if not _want else _rec.m["error"] == []))
+
+
+def _raises(main_exc):
+    def main(stop_event=None):
+        raise main_exc
+    return main
+
+
+_ok, _rec = _call_personal(_exit_with(_MARK_X), _ctx_env)
+check("D10 SystemExit with a text as code is a failure, not a success", _ok is False and len(_rec.m["error"]) == 1
+      and _rec.m["error"][0].startswith("  ✗ Personal sync exited with code "))
+_ok, _rec = _call_personal(_entry_ok({"had_errors": "no", "had_incomplete": False}), _ctx_env)
+check("D10 a flag that is a non-empty text counts as an error (fails closed), also the text \"no\"", _ok is False)
+_ok, _rec = _call_personal(_entry_ok({"had_errors": False, "had_incomplete": False, "extra": 1}), _ctx_env)
+check("D10 extra keys in the flag dict are ignored", _ok is True and _rec.m["error"] == [])
+
+_ok, _rec = _call_personal(_raises(RuntimeError(_MARK_X)), _ctx_env)
+check("D10 an exception: False and a line with the type only", _ok is False and _rec.m["error"] == ["  ✗ Personal sync failed (RuntimeError)"])
+check("D10 the text of the exception is nowhere in the log", _MARK_X not in " ".join(sum(_rec.m.values(), [])))
+
+_ok, _rec = _call_personal(lambda stop_event=None: None, _ctx_env)
+check("D10 an entry that returns nothing is a failure (TypeError), not a success", _ok is False
+      and _rec.m["error"] == ["  ✗ Personal sync failed (TypeError)"])
+_ok, _rec = _call_personal(lambda stop_event=None: {"had_errors": False}, _ctx_env)
+check("D10 an entry that returns an incomplete dict is a failure (KeyError)", _ok is False
+      and _rec.m["error"] == ["  ✗ Personal sync failed (KeyError)"])
+
+_seen_cfg.clear()
+_ok, _rec = _call_personal(_entry_ok({"had_errors": False, "had_incomplete": False}), {**_ctx_env, "GARMIN_DAYS_BACK": "not-a-number"})
+check("D10 a reload that fails: False, the fixed line with the type, the entry point is not called",
+      _ok is False and _rec.m["error"] == ["  ✗ The configuration could not be reloaded (ValueError). Nothing was started."]
+      and _seen_cfg.get("called", 0) == 0)
+check("D10 garmin_config is back at its values after a failed reload too",
+      _cfgd.SESSION_LOG_PREFIX == "garmin" and isinstance(_cfgd.SYNC_DAYS, int))
+
+
 summary()

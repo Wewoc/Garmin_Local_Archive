@@ -447,6 +447,22 @@ password itself is never persisted, only the on/off preference.
 
 ---
 
+## Variant B (Personal API): what stays empty
+
+*(v1.7.9.7)* The dashboards read the same fields in both variants. In variant B the Personal API does not deliver some series (full table with origin: README.md, section "Personal API (variant B, source code only)"); the specialists below show no value or no line for them. How each dashboard looks with a Personal-only archive has not been checked with real data yet.
+
+| Specialist | Fields that stay empty in B |
+|---|---|
+| `timeseries_garmin_html-xls_dash` | `stress_series`, `respiration_series`; `heart_rate_series`, `spo2_series`, `body_battery_series` only for days up to 123 days old |
+| `heatmap_garmin_html_dash` | `steps_series`, `stress_series`, `respiration_series`; the other three series as above |
+| `live_tracking_html_dash` | `steps_series`, `stress_series`; `heart_rate_series`, `body_battery_series` as above |
+| `explorer_garmin-context_html_dash` | intraday `stress` and `respiration`; `heart_rate` and `body_battery` as above |
+| `sleep_recovery_context_dash` | intraday `stress` and `respiration`; `heart_rate` and `body_battery` as above |
+
+Origin: the field lists are read from the specialists' own field tables (`_FIELDS`, `_METRICS`, `_TODAY_FIELDS`); what B does not deliver is read from `garmin_personal_adapter.py` and was measured on one account (README.md, source note).
+
+---
+
 ## Broker interface
 
 Routing, request/response contract, and error behaviour for `health_map.get()`

@@ -89,6 +89,7 @@ All modules import via `import garmin_config as cfg`.
 | `PERSONAL_RAW_DIR` | `PERSONAL_DIR/raw` | One JSON file per local day with the raw day built from the answers of the Personal API (`garmin_personal_YYYY-MM-DD.json`) |
 | `PERSONAL_SOURCE_DIR` | `PERSONAL_DIR/source` | One JSON file per local day with the answers as they came (`garmin_personal_source_YYYY-MM-DD.json`) |
 | `PERSONAL_EMPTY_FILE_NAME` | `"personal_empty_answers.json"` | A name only: the counters of the Personal run (how often a day was answered with a clear empty answer) in the root of `PERSONAL_DIR`, not in `raw/` or `source/`. `garmin_personal_writer` builds the path when it is used, so that a changed `PERSONAL_DIR` is followed |
+| `PERSONAL_LOCK_FILE_NAME` | `"personal_run.lock"` | A name only (v1.7.9.7): the lock file of the Personal run in the root of `PERSONAL_DIR`. Created, locked and released only by `garmin_personal_lock.py`; the path is built by `garmin_personal_writer.lock_path()` and nothing else reads it. Empty, never written, never deleted |
 | `GARMIN_TOKEN_DIR` | `LOG_DIR/garmin_token` | Temp dir for the garminconnect library — used only by the SSO login (Path 3: the library writes `garmin_tokens.json` there, `save_token()` encrypts it and removes the folder). Since v1.7.8.3 a login with a saved token (Path 1) hands the token to the library from memory and creates no folder; `login()` removes a leftover folder at its start |
 | `GARMIN_TOKEN_FILE` | `LOG_DIR/garmin_token.enc` | AES-256-GCM encrypted OAuth token |
 | `CAPABILITY_CONFIG_FILE` | `LOG_DIR/garmin_api_capability_config.json` | API-Capability-Scan config — sole owner: `garmin_api_capability.py` (v1.6.8) |
@@ -188,6 +189,7 @@ it fits directly into one WCM credential entry.
 ├── README.md
 ├── SECURITY.md
 ├─── requirements.txt
+├─── requirements-personal.txt  ← variant B (v1.7.9.7): requirements.txt without garminconnect
 │
 └── src/                        ← all source files (v1.6.0.1+)
     ├── garmin_app.py               ← Entry Point Target 1+2 (GUI)
@@ -349,6 +351,7 @@ it fits directly into one WCM credential entry.
     │
     ├── bat/                        ← Dev launcher scripts (Doppelklick, cd .. vor Ausführung)
     │   ├── run_T1.bat              ← check_deps → garmin_app.py
+    │   ├── run_T1_B.bat            ← T1 start of variant B in a test copy (v1.7.9.7; default D:\Garmin\T1_B or %GLA_T1B_DIR%): copies src, selects B in the copy only, builds its own venv from requirements-personal.txt, starts with a test home (settings, default archive and lock files stay in the copy; the Windows Credential Manager is not redirected)
     │   ├── run_build_all.bat       ← build_all.py (Tests laufen im Gate via run_tests.ps1)
     │   ├── run_build_all_-_check_deps.bat ← check_deps → build_all.py
     │   ├── run_cve_check.bat       ← Standalone CVE whitelist check (v1.6.0.4.4+)
@@ -362,11 +365,14 @@ it fits directly into one WCM credential entry.
     │   │                              a GitHub Release. Never imported locally.
     │   ├── build_manifest.py       ← Single source of truth for all script lists
     │   ├── build_standalone.py
-    │   └── build_venv.py           ← ensure_build_venv(root, step) — shared
-    │                                  by build.py/build_standalone.py (v1.7.3.2,
-    │                                  replaces two identical copies). Not in
-    │                                  SHARED_SCRIPTS — build-time tool, not
-    │                                  bundled into the shipped app.
+    │   ├── build_venv.py           ← ensure_build_venv(root, step) — shared
+    │   │                              by build.py/build_standalone.py (v1.7.3.2,
+    │   │                              replaces two identical copies). Not in
+    │   │                              SHARED_SCRIPTS — build-time tool, not
+    │   │                              bundled into the shipped app.
+    │   └── select_variant.py       ← `python compiler/select_variant.py A|B|--check` (v1.7.9.7):
+    │                                  writes the line BUILD_VARIANT in garmin/build_variant.py;
+    │                                  build-time tool, not in SHARED_SCRIPTS.
     │
     ├── scheduler/                  ← Daily Sync entry points
     │   ├── daily_update.py         ← Entry Point Daily Sync (headless, all targets)
@@ -848,6 +854,8 @@ checksum file, so both distributed targets can self-update.
 
 `compiler/build_all.py` runs `run_tests.ps1` (all suites, one list) before the build. After both targets complete, `test_build_output.py` runs as a post-build gate.
 `compiler/build_manifest.py` is the single source of truth for all script lists.
+
+**Variant A and variant B (v1.7.9.7):** one source tree, two builds. `garmin/build_variant.py` holds the constant `BUILD_VARIANT` (`"A"`, the default: the `garminconnect` library as before; `"B"`: the official Personal API with the user's own key); `python compiler/select_variant.py A|B|--check` writes it, and `REQUIREMENTS_BY_VARIANT` names the matching requirements file (`requirements.txt` or `requirements-personal.txt`). The build scripts do not know the variant: they build the state of the constant (today `"A"`), and variant B is source code only (no asset, no updater, no executable; an executable is planned as block v1.7.9.8). `run_T1_B.bat` starts a copy of the program in variant B for a test.
 
 **Post-v1.7.2 (garmin_collector-3_experiment, Bausteine 27/31/32/33):** both `compiler/build.py`'s and `compiler/build_standalone.py`'s `build_exe()` now invoke PyInstaller from a shared, isolated venv (`compiler/build_manifest.py::BUILD_VENV_DIR`, `D:\Garmin\.venv_gla`) instead of `sys.executable` — `ensure_build_venv()` creates it on first use, installs `requirements.txt` + PyInstaller into it, and reuses it afterwards. Prevents a package installed globally for a different project on the same build machine from being swept into a GLA build (root cause of a >8 GB T3 ZIP, see `CHANGELOG.md`). New `compiler/build_gui.py` ("🦄 Garmin Local Archiv Builder", `bat/run_build_gui.bat`) wraps the manual "copy working dir into a build folder, then run `build_all.py`" workflow into one Tkinter window with a live, elapsed-time-stamped log — not a new build target, just a GUI front end for the existing `build_all.py` sequence (`build_all.py`, whose pre-build gate runs `run_tests.ps1`). Verified end-to-end on a real Windows build. **(v1.7.3.2)** `ensure_build_venv()` itself used to be two identical copies, one in each of `build.py`/`build_standalone.py` — now lives once in `compiler/build_venv.py`, both scripts call `build_venv.ensure_build_venv(root, step=...)`; `step` is each script's own progress-print prefix ("1/4" vs "1/3" — the two scripts have a different total step count, unrelated to this change).
 

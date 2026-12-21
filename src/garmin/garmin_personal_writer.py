@@ -335,6 +335,20 @@ def _empty_path():
     return cfg.PERSONAL_DIR / cfg.PERSONAL_EMPTY_FILE_NAME
 
 
+def lock_path():
+    """
+    The place of the lock file against two runs that write the Personal store (P6c-2): personal/ + PERSONAL_LOCK_FILE_NAME. The
+    folder personal/ is made here (this module owns it); an OSError is not raised: the lock reads a folder that is not
+    there as "unavailable" (this module does not know the lock itself; a guard in test_static holds that). One place for the two callers (the Personal run and the Force-Refetch commit). Never raises.
+    """
+    import garmin_config as cfg
+    try:
+        cfg.PERSONAL_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass                            # the lock then reports "unavailable"; nothing is made up here
+    return cfg.PERSONAL_DIR / cfg.PERSONAL_LOCK_FILE_NAME
+
+
 def _read_empty():
     """
     (state, counters) of the counter file. state: "missing", "damaged", "unreadable", "newer", "unsupported"

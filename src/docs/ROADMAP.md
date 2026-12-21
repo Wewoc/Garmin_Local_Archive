@@ -6,7 +6,7 @@
 
 ---
 
-**Currently stable — v1.7.9.6**
+**Currently stable — v1.7.9.7**
 
 ---
 
@@ -15,41 +15,73 @@
 An optional second access path through Garmin's official Personal API. Every
 step is its own release; the order below is the build order.
 
-### v1.7.9.7 — Build B, source only
+### v1.7.9.8 — Build B as an executable (local build)
 
-- Second requirements profile, variant constant written by a selection script,
-  key entry in the Connection panel, daily run through the Personal path.
-- Dialog and entry point for the Personal Force-Refetch (the library of
-  v1.7.9.6: preview, commit with a way back, display of the winner).
-- Missing metrics (sleep movement, stress and respiration curves, 15-minute
-  steps, training status, readiness, race predictions) documented openly in
-  the README, the app and the dashboard.
-- Steps backfill, race-prediction catch-up, capability scan and live fetch are
-  off in this build.
-
-*Pre-condition: v1.7.9.6.*
-
----
-
-### v1.7.9.8 — Tests and mutation round for the new modules
-
-Property tests and a Cosmic Ray round over the modules built in v1.7.9.x; last
-step of the line.
+- The build scripts take the variant: a second package profile without
+  `garminconnect` and its helpers, own EXE and ZIP names for variant B.
+- The updater of a variant B build never offers an update of variant A, and the
+  updater of variant A never offers one of variant B.
+- Built locally by the maintainer; no download asset is published.
 
 *Pre-condition: v1.7.9.7.*
 
 ---
 
-**Not in this line:** installer assets for build B, a combined build with both
+### v1.7.9.9 — Risk assessment (analysis only)
+
+Repeat of the security risk assessment (STRIDE per trust boundary, mapped to
+the topics of the EU Cyber Resilience Act, Annex I) against the current code,
+including the Personal API path: key storage, token handling, the connection
+to Garmin's official API and the container import. The result is a document;
+measures derived from it are separate steps.
+
+*Pre-condition: v1.7.9.8.*
+
+---
+
+### v1.7.9.10 — Tests and mutation round for the new modules
+
+Property tests and a Cosmic Ray round over the modules built in v1.7.9.x; last
+step of the line.
+
+*Pre-condition: v1.7.9.9.*
+
+---
+
+**Not in this line:** a published download asset for build B (the local build
+is v1.7.9.8), a combined build with both
 access paths, and a Personal API path for the steps backfill, race-prediction
 catch-up, capability scan and live fetch.
 
-**Candidates (not scheduled):** the day label for steps treats a skeleton array
+**Candidates (not scheduled):** a hint in the dashboards themselves for the metrics that variant B does not deliver (today the README, the user guide and the settings say it); the display of the source that wins a day (`day_winners()`), which has a use only with two sources in one archive. The day label for steps treats a skeleton array
 as data; the steps backfill has no age window. Both are pinned by tests first,
 changed only as their own step. A repair for damaged Personal day files (the
 check reports them since v1.7.9.5; built only when a real run shows one). Two more: a retry window for a second access
 path (the `garminconnect` path has 130 days), and one source for the window and
 the give-up limit instead of the controller's equal copies.
+
+---
+
+## Planned — v1.7.10
+
+### v1.7.10 — Hardening and clean-up before FIT
+
+A maintenance pass over code, tests and documents, built as small separate
+steps. No new features.
+
+- Guards for the sole-write-authority rule where today only the documentation
+  holds it (first: `context_writer` for `context_data/`).
+- Remove tests that only mirror names or lists (manifest signature
+  inventories, function-name existence checks, the doubled tool count in the
+  MCP test); the behaviour tests stay. Each step states which edits no longer
+  have to happen together.
+- One source for the ownership table instead of copies in several documents.
+- Repeat the dependency / silent-failure audit on the current code with a
+  fresh dependency map; the reliability audit follows as a before/after
+  comparison.
+- Close gaps in the existing test suites that have grown since v1.3.
+
+*Pre-condition: v1.7.9.10.*
 
 ---
 
@@ -270,9 +302,6 @@ Four suites parallel to the pipeline structure:
 `test_fixture/` — synthetic mini-archive with known quality levels,
 intentionally corrupted JSONs, prepared backup ZIPs. Validates that
 the pipeline actually runs inside the bundle — not just that files are present.
-
-In the same pass: harden existing test suites — close gaps that have grown
-since v1.3.
 
 **Scope boundary vs. v1.6.5.7:** Netz 2 (fixture-based headless functional
 tests) covers the same ground. The cut is decided in v1.6.5.7 Session 1,

@@ -42,6 +42,7 @@ sys.modules["keyring"] = _NoRealKeyring()
 
 import garmin_personal_api as papi  # noqa: E402
 import garmin_personal_day as pd  # noqa: E402
+import garmin_personal_lock as plock  # noqa: E402
 import garmin_personal_orchestrator as orch  # noqa: E402
 import garmin_personal_writer as pw  # noqa: E402
 import garmin_quality as quality  # noqa: E402
@@ -225,6 +226,9 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     check("three days in a row end the run", orch.OUTAGE_ABORT_DAYS == 3)
     check("the call budget: 8 per day + 5, one more per 1000 days",
           [orch._call_budget(n) for n in (0, 1, 30, 999, 1000, 2500)] == [5, 13, 245, 7997, 8006, 20007])
+    check("call_budget is the public name of the same formula (P6f-1: the Force-Refetch uses it)",
+          [orch.call_budget(n) for n in (0, 1, 30, 999, 1000, 2500)] == [orch._call_budget(n) for n in (0, 1, 30, 999, 1000, 2500)]
+          and callable(orch.call_budget))
     _fresh()
     with rng(2):
         result, text, box = _run({D(1): "rich", D(2): "rich"})
@@ -1266,5 +1270,165 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
         result, text, box = _run({D(1): "rich"}, stop_event=_EvThenRaise(1), spy_backup=False)
     check("a stop_event whose is_set raises an Exception during the backup: counted as a failure of the backup (ok False), not raised, the run is exit 0",
           result["exit_code"] == 0 and result["backup"]["ok"] is False and result["stored"] == 1)
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    section("P6c-2 the lock against a second Personal run (run_personal)")
+
+    def _snap(root):
+        """Every file under root: relative path -> (bytes, mtime_ns), folders too ('dir'): a created or changed file shows."""
+        out = {}
+        for q in sorted(root.rglob("*")):
+            out[q.relative_to(root).as_posix()] = (q.read_bytes(), q.stat().st_mtime_ns) if q.is_file() else ("dir", 0)
+        return out
+
+    def _lock_state():
+        """What a second handle of this process sees at the place of the lock: 'busy' while the run holds it, 'held' when free."""
+        probe = plock.try_lock(pw.lock_path())
+        state = probe.state
+        probe.release()
+        return state
+
+    _fresh()
+    place = pw.lock_path()
+    check("the place of the lock: personal/ and the name of the constant, the folder was made",
+          place == cfg.PERSONAL_DIR / cfg.PERSONAL_LOCK_FILE_NAME and cfg.PERSONAL_DIR.is_dir())
+
+    # -- the lock is held by someone else: the run does not start ----------------------------------------------------------
+    _fresh()
+    _store(D(5))
+    _qlog(D(5))
+    with rng(2), plock.try_lock(pw.lock_path()) as outside:
+        before = _snap(base)
+        firsts = []
+        with patch.object(orch, "_first_day", lambda: firsts.append(1)):
+            result, text, box = _run({D(1): "rich", D(2): "rich"}, ctor_exc=AssertionError("PersonalApi was created"))
+        after = _snap(base)
+    check("the lock held by another: exit 1, stop_reason 'locked', the fixed message, no flags",
+          outside.state == "released" and result["exit_code"] == 1 and result["stop_reason"] == "locked"
+          and result["message"] == orch._TXT_LOCKED and result["had_errors"] is False and result["had_incomplete"] is False)
+    check("... nothing was read or started: no first-day look, no PersonalApi, no call, no backup",
+          firsts == [] and box.events == [] and box.apis == [] and box.calls == [] and box.backups == [] and result["selected"] == 0
+          and result["backup"] is None and result["finish"] is None)
+    check("... and nothing was written: every file of the archive has the same bytes and the same time as before (also the log and summary/)",
+          after == before and not cfg.SUMMARY_DIR.exists())
+    check("... the log says it in the fixed words, with no path, no value and no key",
+          orch._TXT_LOCKED in text and str(cfg.PERSONAL_DIR) not in text and SENTINEL not in text and "personal_run" not in text)
+    with rng(1):
+        result, text, box = _run({D(1): "rich"})
+    check("once the other holder is gone the same call runs, and the lock is free again afterwards",
+          result["exit_code"] == 0 and result["stored"] == 1 and _lock_state() == "held")
+
+    # -- the lock cannot be taken -----------------------------------------------------------------------------------------
+    _fresh()
+    with rng(2), patch.object(orch.plock, "try_lock", lambda path: plock.PersonalLock("unavailable")):
+        result, text, box = _run({D(1): "rich"}, ctor_exc=AssertionError("PersonalApi was created"))
+    check("the lock cannot be taken: exit 1, stop_reason 'lock_unavailable' (another word than 'locked'), its own fixed message, nothing started",
+          result["exit_code"] == 1 and result["stop_reason"] == "lock_unavailable" and result["message"] == orch._TXT_LOCK_UNAVAILABLE
+          and orch._TXT_LOCKED != orch._TXT_LOCK_UNAVAILABLE and box.events == [] and box.calls == [] and box.backups == []
+          and orch._TXT_LOCK_UNAVAILABLE in text)
+    _fresh()
+    with rng(1), patch.object(orch.plock, "try_lock", lambda path: plock.PersonalLock("released")):
+        result, text, box = _run({D(1): "rich"})
+    check("any other state than held and busy is 'lock_unavailable' as well (the run never starts without the lock)",
+          result["exit_code"] == 1 and result["stop_reason"] == "lock_unavailable" and box.calls == [])
+
+    # -- the settings are looked at before the lock: a refused setting makes no folder and no lock file ----------------------
+    _fresh()
+    shutil.rmtree(cfg.PERSONAL_DIR, ignore_errors=True)
+    with _cfg_values(MAX_DAYS_PER_SESSION=-1):
+        result, text, box = _run({D(1): "rich"})
+    check("a refused setting (a negative day limit): exit 1 'config', no personal/ folder and no lock file were made",
+          result["exit_code"] == 1 and result["stop_reason"] == "config" and not cfg.PERSONAL_DIR.exists())
+    with _cfg_values(SYNC_DATES=[D(1)]):
+        result, text, box = _run({D(1): "rich"})
+    check("... the same for GARMIN_SYNC_DATES", result["stop_reason"] == "config" and not cfg.PERSONAL_DIR.exists())
+    with rng(1), plock.try_lock(pw.lock_path()):
+        result, text, box = _run({D(1): "rich"}, stop_event=object())
+    check("a refused setting wins over a held lock (the stop_event without is_set): 'config', not 'locked'",
+          result["exit_code"] == 1 and result["stop_reason"] == "config")
+
+    class _BadEvent:
+        @property
+        def is_set(self):
+            raise RuntimeError(SECRET_TEXT)
+
+    for label, kw, event, kind in (("a day limit of None", {"MAX_DAYS_PER_SESSION": None}, None, "TypeError"),
+                                   ("a day limit that is a text", {"MAX_DAYS_PER_SESSION": "30"}, None, "TypeError"),
+                                   ("a stop_event whose is_set raises", {}, _BadEvent(), "RuntimeError")):
+        _fresh()
+        shutil.rmtree(cfg.PERSONAL_DIR, ignore_errors=True)
+        with _cfg_values(**kw):
+            caught = _catch(lambda: _run({D(1): "rich"}, stop_event=event))
+            result, text, box = _run({D(1): "rich"}, stop_event=event) if caught is None else (None, "", None)
+        check(f"{label}: run_personal does not raise (its contract), exit 1 'config', the type only in the message, nothing made",
+              caught is None and result["exit_code"] == 1 and result["stop_reason"] == "config"
+              and result["message"] == orch._TXT_PREPARE.format(kind=kind) and SECRET_TEXT not in text
+              and not cfg.PERSONAL_DIR.exists() and box.events == [])
+
+    _fresh()
+    shutil.rmtree(cfg.PERSONAL_DIR, ignore_errors=True)
+    with patch.object(orch, "_config_problem", side_effect=KeyboardInterrupt()):
+        caught = _catch(lambda: _run({D(1): "rich"}))
+    check("a KeyboardInterrupt in the early look at the settings leaves run_personal (it is not swallowed), nothing was made, the lock is free",
+          isinstance(caught, KeyboardInterrupt) and not cfg.PERSONAL_DIR.exists() and _lock_state() == "held")
+    shutil.rmtree(cfg.PERSONAL_DIR, ignore_errors=True)
+
+    # -- the lock is held for the whole run, from before the first read to the backup ----------------------------------------
+    _fresh()
+    seen = {"first_day": [], "connect": [], "backup": []}
+    orig_first_day, orig_connect = orch._first_day, FakeApi.connect
+
+    def first_day_spy():
+        seen["first_day"].append(_lock_state())
+        return orig_first_day()
+
+    def connect_spy(self):
+        seen["connect"].append(_lock_state())
+        return orig_connect(self)
+
+    def backup_spy(should_stop=None):
+        seen["backup"].append(_lock_state())
+        return {"ok": True, "stopped": False}
+
+    with rng(1), patch.object(orch, "_first_day", first_day_spy), patch.object(FakeApi, "connect", connect_spy), \
+            patch.object(orch.bkp, "backup_all", backup_spy):
+        result, text, box = _run({D(1): "rich"}, spy_backup=False)
+    check("a normal run holds the lock from before the first-day look (the quality log may be migrated there), over the connect, to the backup step",
+          result["exit_code"] == 0 and result["stored"] == 1
+          and seen == {"first_day": ["busy"], "connect": ["busy"], "backup": ["busy"]})
+    check("... and the lock is free when the run has ended", _lock_state() == "held")
+    _fresh()
+    _store(D(1))
+    _store(D(2))
+    seen["backup"].clear()
+    with rng(2), patch.object(orch.bkp, "backup_all", backup_spy):
+        result, text, box = _run(spy_backup=False)
+    check("a run with nothing to fetch holds the lock for the finish step and the backup as well, and frees it",
+          result["message"] == "Nothing to fetch" and seen["backup"] == ["busy"] and _lock_state() == "held")
+
+    # -- every way out frees the lock ---------------------------------------------------------------------------------------
+    for label, patch_target, exc in (("a KeyboardInterrupt in the start phase", "_prepare", KeyboardInterrupt()),
+                                     ("an unexpected exception that is not caught (a bug in _prepare)", "_prepare", RuntimeError("boom"))):
+        _fresh()
+
+        def _raiser(*a, _exc=exc, **k):
+            raise _exc
+
+        with rng(1), patch.object(orch, patch_target, _raiser):
+            caught = _catch(lambda: _run({D(1): "rich"}))
+        check(f"{label} leaves run_personal, and the lock is free afterwards", caught is exc and _lock_state() == "held")
+    _fresh()
+    with rng(1):
+        caught = _catch(lambda: _run({D(1): ("exc", KeyboardInterrupt())}))
+    check("a KeyboardInterrupt in the loop leaves run_personal (the finish step ran), and the lock is free afterwards",
+          isinstance(caught, KeyboardInterrupt) and _lock_state() == "held")
+    _fresh()
+    with rng(1):
+        result, text, box = _run({D(1): "rich"}, connect_exc=papi.PersonalKeyError("no key"))
+    check("a run that ends with a stop error (the key) frees the lock too", result["exit_code"] == 2 and _lock_state() == "held")
+
+    # -- the module -------------------------------------------------------------------------------------------------------------
+    check("the two reasons are in the documented result words of the module",
+          all(w in (orch.__doc__ or "") for w in ('"locked"', '"lock_unavailable"')))
 
 summary()

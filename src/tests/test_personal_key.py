@@ -20,6 +20,7 @@ Shared setup and helpers live in gla_testenv.py.
 import ast
 import contextlib
 import fnmatch
+import io
 import json
 import logging
 import re
@@ -405,6 +406,14 @@ with _fresh("clr") as fk:
     check("6 afterwards: (None, None) and no expiry", pk.get_key_status() == (None, None) and pk.get_expiry() is None)
     check("6 a second clear_key() is still True", pk.clear_key() is True)
 
+with _fresh("clr_ok_log") as fk:
+    pk.store_key(SENTINEL)
+    _aes_for_log = fk.store[_PERSONAL]
+    with _capture_logs() as cap_ok:
+        ok_result = pk.clear_key()
+    check("6 a successful clear_key logs nothing that holds the key or the AES secret (the secret now lives for the whole call)",
+          ok_result is True and len(cap_ok.records) >= 1 and SENTINEL not in cap_ok.text() and _aes_for_log not in cap_ok.text())
+
 with _fresh("clr2") as fk:
     pk.store_key(SENTINEL)
     fk.fail_delete = RuntimeError(f"delete failed {SENTINEL}")
@@ -412,8 +421,26 @@ with _fresh("clr2") as fk:
 
 with _fresh("clr3") as fk:
     pk.store_key(SENTINEL)
-    fk.fail_get = RuntimeError("wcm down")
-    check("6 the WCM cannot be read: False", pk.clear_key() is False)
+    file_before = _file().read_bytes()
+    fk.fail_get = RuntimeError(f"wcm down {SENTINEL}")
+    deletes_before = fk.n("delete")
+    with _capture_logs() as cap_rd:
+        read_failed_result = pk.clear_key()
+    check("6 the WCM cannot be read: False", read_failed_result is False)
+    check("6 ... with one error line of this module that says what failed, and neither the key nor the exception text in any record",
+          sum("AES key could not be removed" in r.getMessage() and r.levelname == "ERROR" and r.name == "garmin_personal_key"
+              for r in cap_rd.records) == 1 and SENTINEL not in cap_rd.text())
+    check("6 ... and nothing was removed: the key file is still there, byte for byte, and no delete call reached the Credential Manager",
+          _file().exists() and _file().read_bytes() == file_before and fk.n("delete") == deletes_before)
+    fk.fail_get = None
+    check("6 ... and once the Credential Manager can be read again the key still works (the half state never happened)",
+          pk.key_info()[1] is None and pk.clear_key() is True and not _file().exists() and _PERSONAL not in fk.store)
+
+with _fresh("clr3b") as fk:
+    pk.store_key(SENTINEL)
+    fk.store.pop(_PERSONAL, None)
+    check("6 the AES secret is not there (no error): the file is removed as before and the result is True",
+          pk.clear_key() is True and not _file().exists())
 
 with _fresh("clr4") as fk:
     pk.store_key(SENTINEL)
@@ -750,6 +777,217 @@ with _fresh("pk11") as _fake11:
           not any(SENTINEL.encode("utf-8") in data for files in _unpacked.values() for data in files.values()))
     check("11 the container file itself (as bytes) does not hold the key text or the key file name",
           SENTINEL.encode("utf-8") not in _cont.read_bytes() and b"personal_key" not in _cont.read_bytes())
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  12. key_info: the state and the expiry date in ONE read, never the key (v1.7.9.7, block P6d-0)
+# ══════════════════════════════════════════════════════════════════════════════
+section("12. key_info: state and expiry date in one read, without the key")
+
+with _fresh("ki1") as fk:
+    check("12 no key stored: (None, None)", pk.key_info() == (None, None))
+    pk.store_key(SENTINEL)
+    check("12 a key without a date: ({'expires': None}, None)", pk.key_info() == ({"expires": None}, None))
+    pk.store_key(SENTINEL, "2027-06-10")
+    _info, _err = pk.key_info()
+    check("12 a key with a date: the date, of exactly the type date, and no error",
+          _err is None and _info == {"expires": date(2027, 6, 10)} and type(_info["expires"]) is date)
+    check("12 the dict has exactly the one key 'expires'", set(_info) == {"expires"})
+    check("12 the key is nowhere in the result (repr and json)",
+          SENTINEL not in repr(pk.key_info()) and SENTINEL not in json.dumps(_info, default=str))
+    _r1, _ = pk.key_info()
+    _r1["expires"] = "tampered"
+    _r1["key"] = "x"
+    _r2, _ = pk.key_info()
+    check("12 every call gives a fresh dict (changing one does not change the next)",
+          _r2 == {"expires": date(2027, 6, 10)} and _r2 is not _r1)
+    pk.store_key(SENTINEL, "2028-01-02")
+    check("12 nothing is cached: after a new date is stored the next call shows it", pk.key_info() == ({"expires": date(2028, 1, 2)}, None))
+    pk.clear_key()
+    check("12 ... and after clear_key it says no key", pk.key_info() == (None, None))
+
+
+def _info_fails(fk, label, prepare):
+    """store, break the state with prepare(), read: (None, text) — the text of get_key_status, no key, no secret, no message.
+    get_expiry() says None here (the gap that key_info closes)."""
+    secret = fk.store.get(_PERSONAL)
+    prepare()
+    _status_err = pk.get_key_status()[1]
+    try:
+        _info, _err = pk.key_info()
+        _raised = None
+    except Exception as _exc:   # noqa: BLE001 — the check below reports it cleanly
+        _info, _err, _raised = None, None, type(_exc).__name__
+    check(f"12 {label}: key_info() raises nothing", _raised is None)
+    check(f"12 {label}: (None, text); the text is the one of get_key_status(); no key or secret in it",
+          _info is None and isinstance(_err, str) and bool(_err) and _err == _status_err and SENTINEL not in _err
+          and (secret is None or secret not in _err))
+    check(f"12 {label}: get_expiry() says None for it (the same as for 'no date'), key_info() says error",
+          pk.get_expiry() is None and _err is not None)
+
+
+with _fresh("kf1") as fk:
+    pk.store_key(SENTINEL, "2027-03-15")
+    _info_fails(fk, "the AES secret is missing in the WCM", lambda: fk.store.pop(_PERSONAL))
+
+with _fresh("kf2") as fk:
+    pk.store_key(SENTINEL, "2027-03-15")
+    _info_fails(fk, "a wrong AES secret", lambda: fk.store.__setitem__(_PERSONAL, "b" * 64))
+
+with _fresh("kf3") as fk:
+    pk.store_key(SENTINEL, "2027-03-15")
+    _info_fails(fk, "the WCM cannot be read (its message quotes the key)",
+                lambda: setattr(fk, "fail_get", RuntimeError(f"backend broke on {SENTINEL}")))
+    _i, _e = pk.key_info()
+    check("12 ... the text names the exception type only, not its message", "RuntimeError" in _e and "backend broke" not in _e)
+
+with _fresh("kf4") as fk:
+    pk.store_key(SENTINEL, "2027-03-15")
+
+
+    def _flip_last():
+        data = bytearray(_file().read_bytes())
+        data[-1] ^= 0x01
+        _file().write_bytes(bytes(data))
+    _info_fails(fk, "a manipulated file (last byte flipped)", _flip_last)
+
+with _fresh("kf5") as fk:
+    pk.store_key(SENTINEL, "2027-03-15")
+    _info_fails(fk, "a manipulated file (a byte in the middle)",
+                lambda: _file().write_bytes(bytes(b ^ 0x10 if i == 30 else b for i, b in enumerate(_file().read_bytes()))))
+
+with _fresh("kf6") as fk:
+    pk.store_key(SENTINEL, "2027-03-15")
+    _info_fails(fk, "a truncated file", lambda: _file().write_bytes(_file().read_bytes()[:20]))
+
+with _fresh("kf7") as fk:
+    pk.store_key(SENTINEL, "2027-03-15")
+    _info_fails(fk, "an empty file", lambda: _file().write_bytes(b""))
+
+with _fresh("kf8") as fk:
+    pk.store_key(SENTINEL, "2027-03-15")
+
+
+    def _dir_in_place():
+        _file().unlink()
+        _file().mkdir()
+    _info_fails(fk, "the file cannot be read (a folder in its place)", _dir_in_place)
+
+for _label, _payload in [
+    ("broken JSON", b"{not json at all " + SENTINEL.encode()),
+    ("JSON without a key", b'{"expires": null}'),
+    ("a key that is not text", b'{"key": 5, "expires": null}'),
+    ("an empty key", b'{"key": "", "expires": null}'),
+    ("an expiry in the wrong format", b'{"key": "abcdefghij", "expires": "2027-13-40"}'),
+    ("an expiry of the wrong type", b'{"key": "abcdefghij", "expires": 20270101}'),
+    ("JSON that is not an object", b'["abcdefghij"]'),
+    ("bytes that are not UTF-8", b"\xff\xfe\xfa"),
+]:
+    with _fresh("kfj") as fk:
+        pk.store_key(SENTINEL)
+        _info_fails(fk, f"valid encryption, content: {_label}", lambda: _craft(fk, _payload))
+
+with _fresh("kf9") as fk:
+    pk.store_key(SENTINEL, "2027-03-15")
+    for _label, _target, _args in [
+        ("the decryption", "_decrypt", {"side_effect": RuntimeError(f"decrypt says {SENTINEL}")}),
+        ("the file read", "_key_file", {"side_effect": OSError(f"cannot open {SENTINEL}")}),
+    ]:
+        with patch.object(pk, _target, **_args):
+            _i, _e = pk.key_info()
+            _status_err = pk.get_key_status()[1]
+        check(f"12 an exception that quotes the key in {_label}: (None, text) as get_key_status(), the type and not the message",
+              _i is None and isinstance(_e, str) and _e == _status_err and SENTINEL not in _e and "says" not in _e
+              and "cannot open" not in _e and ("RuntimeError" in _e or "OSError" in _e))
+    with patch.object(pk.json, "loads", side_effect=ValueError(f"bad json near {SENTINEL}")):
+        _i, _e = pk.key_info()
+    check("12 an exception that quotes the key in the JSON parse: (None, text) without the message",
+          _i is None and isinstance(_e, str) and SENTINEL not in _e and "bad json" not in _e and "ValueError" in _e)
+
+# ── one read ───────────────────────────────────────────────────────────────────
+with _fresh("kone") as fk:
+    pk.store_key(SENTINEL, "2027-06-10")
+    _count = {"n": 0}
+    _real_decrypt = pk._decrypt
+
+    def _counting(secret, data):
+        _count["n"] += 1
+        return _real_decrypt(secret, data)
+
+    with patch.object(pk, "_decrypt", _counting):
+        fk.calls.clear()
+        pk.key_info()
+        _ki_decrypts, _ki_gets = _count["n"], fk.n("get")
+        _count["n"] = 0
+        fk.calls.clear()
+        pk.get_key_status()
+        pk.get_expiry()
+        _old_decrypts, _old_gets = _count["n"], fk.n("get")
+    check("12 one call of key_info() asks the credential manager once and decrypts once", _ki_gets == 1 and _ki_decrypts == 1)
+    check("12 (for comparison) get_key_status() plus get_expiry() ask twice and decrypt twice", _old_gets == 2 and _old_decrypts == 2)
+
+# ── quiet: no log, no output, no write, no registration ────────────────────────
+with _fresh("kquiet") as fk:
+    pk.store_key(SENTINEL, "2027-06-10")
+    garmin_redact.clear_secrets()
+    _tree_before = sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in cfg.LOG_DIR.rglob("*"))
+    _store_before = dict(fk.store)
+    fk.calls.clear()
+    with _capture_logs() as _cap, contextlib.redirect_stdout(io.StringIO()) as _out, contextlib.redirect_stderr(io.StringIO()) as _errout:
+        for _ in range(3):
+            _res = pk.key_info()
+    check("12 key_info() writes no log record (any logger), nothing to stdout or stderr", _cap.records == [] and _out.getvalue() == "" and _errout.getvalue() == "")
+    check("12 it changes no file and no entry of the credential manager, and asks it only to read",
+          sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in cfg.LOG_DIR.rglob("*")) == _tree_before
+          and fk.store == _store_before and fk.calls and all(c[0] == "get" for c in fk.calls))
+    check("12 it registers nothing with garmin_redact (the key is not masked after it)",
+          garmin_redact.redact(f"k={SENTINEL}") == f"k={SENTINEL}" and _res == ({"expires": date(2027, 6, 10)}, None))
+
+# ── it follows the current log folder ──────────────────────────────────────────
+with _fresh("kdirA") as fk:
+    pk.store_key(SENTINEL, "2027-06-10")
+    _in_a = pk.key_info()
+    with _isolated_log_env("kdirB"):
+        _in_b = pk.key_info()
+    _back_a = pk.key_info()
+check("12 key_info() reads the file of the current cfg.LOG_DIR (folder A: the date, folder B: no key, back in A: the date)",
+      _in_a == ({"expires": date(2027, 6, 10)}, None) and _in_b == (None, None) and _back_a == _in_a)
+
+# ── the same answer as the older functions, in every state ─────────────────────
+for _label, _setup in [
+    ("nothing stored", lambda fk: None),
+    ("a key without a date", lambda fk: pk.store_key(SENTINEL)),
+    ("a key with a date", lambda fk: pk.store_key(SENTINEL, "2027-06-10")),
+    ("a wrong AES secret", lambda fk: (pk.store_key(SENTINEL, "2027-06-10"), fk.store.__setitem__(_PERSONAL, "b" * 64))),
+    ("a flipped byte", lambda fk: (pk.store_key(SENTINEL, "2027-06-10"), _file().write_bytes(_file().read_bytes()[:-1] + b"\x00"))),
+]:
+    with _fresh("kcons") as fk:
+        _setup(fk)
+        _info, _err = pk.key_info()
+        _key, _status_err = pk.get_key_status()
+        _exp = pk.get_expiry()
+        if _status_err is not None:
+            _ok = _info is None and _err == _status_err
+        elif _key is None:
+            _ok = _info is None and _err is None
+        else:
+            _ok = _err is None and _info == {"expires": _exp}
+        check(f"12 {_label}: key_info() agrees with get_key_status() and get_expiry()", _ok)
+
+# ── the source of the function ─────────────────────────────────────────────────
+_kmod = ast.parse((Path(__file__).parent.parent / "garmin" / "garmin_personal_key.py").read_text(encoding="utf-8"))
+_kfn = [n for n in _kmod.body if isinstance(n, ast.FunctionDef) and n.name == "key_info"]
+_kbody = [n for stmt in _kfn[0].body for n in ast.walk(stmt)] if _kfn else []
+_knames = {n.id for n in _kbody if isinstance(n, ast.Name)} | {n.attr for n in _kbody if isinstance(n, ast.Attribute)}
+check("12 the source: one function key_info, public, that uses only _read_payload (no _register, no log, no other reader)",
+      len(_kfn) == 1 and _knames == {"_read_payload", "payload", "error"})
+
+sys.path.insert(0, str(_SRC / "compiler"))
+import build_manifest as _bm  # noqa: E402
+
+_kmarkers = _bm.SCRIPT_SIGNATURES_BASE["garmin/garmin_personal_key.py"]
+_ksrc = (_SRC / "garmin" / "garmin_personal_key.py").read_text(encoding="utf-8")
+check("12 the manifest lists def key_info for this module, and every marker of the module is in the code",
+      "def key_info" in _kmarkers and all(m in _ksrc for m in _kmarkers))
 
 garmin_redact.clear_secrets()
 summary()

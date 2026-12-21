@@ -42,6 +42,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
+from . import a_only_guard
 from .dialog_docs import DocViewerDialog
 
 log = logging.getLogger(__name__)
@@ -405,6 +406,9 @@ class PanelHome(QWidget):
         """Update Live button handler. Fires fetch_live() in a background
         thread (panel_outputs._run_live_fetch()) — immediate log feedback
         since the fetch itself takes 30-60s."""
+        # Variant B (P6e-2): the status line would contradict the reason line; one line only.
+        if a_only_guard.blocked(self._app, "Update Live"):
+            return
         self._app._log("🔄  Updating Live Tracking ...")
         self._app._panel_outputs._run_live_fetch()
 
@@ -413,9 +417,16 @@ class PanelHome(QWidget):
     def _on_daily_sync(self):
         """Daily Sync button handler. Main Thread only.
         Gap check → optional dialog → Garmin Sync → Context Sync →
-        Create All → Export Data (if export_auto_run is set, v1.7.4)."""
+        Create All → Export Data (if export_auto_run is set, v1.7.4).
+
+        v1.7.9.7 (P6e-2): the variant is decided first (unknown: one fixed line, nothing is locked). The gap dialog
+        is variant A only (its text points to the background timer, which variant B does not have). The button is
+        free again when the sync did not start (e.g. the e-mail is missing)."""
+        route = a_only_guard.route(self._app)
+        if route is None:
+            return
         gap = self._detect_gap()
-        if gap > 7:
+        if route == "A" and gap > 7:
             dlg = QDialog(self._app)
             dlg.setWindowTitle("Daily Sync")
             dlg.setModal(True)
@@ -488,7 +499,8 @@ class PanelHome(QWidget):
             self._app._panel_outputs._run_context_sync(
                 on_done=_on_context_done)
 
-        self._app._panel_outputs._run_collector(on_done=_on_garmin_done)
+        if not self._app._panel_outputs._run_collector(on_done=_on_garmin_done):
+            self._daily_sync_btn.setEnabled(True)
 
     # ── Mirror ─────────────────────────────────────────────────────────────────
 

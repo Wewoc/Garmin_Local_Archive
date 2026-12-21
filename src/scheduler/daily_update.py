@@ -31,6 +31,7 @@ Exit codes (Task Scheduler):
   1 = migration required (folder structure or schema) — open the app
   2 = settings missing — open the app
   3 = API error (Garmin and/or Context) — check log/daily/
+      (variant B, v1.7.9.7: also a failed Personal run, and a build_variant.py that is missing, damaged or holds an unknown variant)
   4 = dashboard error — check log/daily/
   5 = update available — open GitHub (T1, or T2/T3 with the
       "daily_update_auto_update" setting off; also returned if T2/T3
@@ -39,6 +40,14 @@ Exit codes (Task Scheduler):
 Console behaviour:
   - All OK           → window closes automatically (sys.exit(0))
   - Error / Update   → window stays open, press Enter to close
+
+Variant B (v1.7.9.7, P6e-3b, the official Personal API): the same script, the same steps 1 to 7, but without what only
+variant A has. No e-mail and no password (step 1 asks instead whether the app ever saved its settings), no hints 4b to 4f,
+no gap detection and no hard stop (the Personal run chooses its days itself), no schema migration (a schema that is
+outdated stops the run with exit code 1 and one more line), no version check and no auto-update (the releases it asks for
+are those of variant A). Step 8 reloads garmin_config, so that the values of step 7 reach the run, and calls
+garmin_personal_entry.main() in this process; its two flags decide: had_errors is a failed step (exit code 3), had_incomplete
+one warning line. A build_variant.py that cannot be read or holds an unknown variant stops the run before anything else (exit code 3).
 
 Unattended self-update (v1.7.2.4 T3, v1.7.2.4-Nacherweiterung auch T2,
 opt-in via the "daily_update_auto_update" setting): reuses the same
@@ -196,6 +205,27 @@ def _load_password() -> str:
         return keyring.get_password(KEYRING_SERVICE, KEYRING_USER) or ""
     except Exception:
         return ""
+
+
+def _is_personal() -> bool:
+    """True in variant B (the official Personal API), False in variant A. An unknown variant raises ValueError and the
+    caller stops: a tree whose variant is unknown must not run as A. Lazy import: garmin/ is put on sys.path by
+    _setup_paths()."""
+    import build_variant
+    return build_variant.is_personal_variant()
+
+
+def _settings_saved() -> bool:
+    """Variant B: did the app ever save its settings? load_settings() hides a missing or damaged file behind the defaults
+    (e-mail "" and the base_dir ~/local_archive), and in B there is no e-mail left to tell the two apart. True only if the
+    settings file exists and holds a JSON object with a base_dir that is a non-empty text; every failure is False."""
+    try:
+        import garmin_app_settings as _s
+        data = json.loads(Path(_s.SETTINGS_FILE).read_text(encoding="utf-8"))
+        base = data.get("base_dir") if isinstance(data, dict) else None
+        return isinstance(base, str) and bool(base.strip())
+    except Exception:
+        return False
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -592,11 +622,18 @@ def _build_env(s: dict, password: str, date_from: date | None, date_to: date | N
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _run_garmin_sync() -> bool:
-    """Run garmin_collector.main(). Returns True on success."""
+    """Run garmin_collector.main() (variant A) or the Personal run (variant B, _run_personal_sync). Returns True on success."""
     log.info("=" * 60)
     log.info("STEP: Garmin Sync")
     log.info("=" * 60)
     try:
+        # Variant B (the official Personal API): the garminconnect sync is not available, the Personal run takes its place
+        # (P6e-3b), before the collector is imported (its steps 1 to 3j work on the archive before the login). The import
+        # is here and not at the head of the file: garmin/ is put on sys.path by _setup_paths(), after the head of the
+        # file has run. An unknown variant raises ValueError (is_personal_variant) and ends as a failed step.
+        import build_variant
+        if build_variant.is_personal_variant():
+            return _run_personal_sync()
         import garmin_collector as collector
         collector.main()
         log.info("  ✓ Garmin sync complete")
@@ -609,6 +646,44 @@ def _run_garmin_sync() -> bool:
     except Exception as e:
         log.error(f"  ✗ Garmin sync failed: {e}")
         return False
+
+
+def _run_personal_sync() -> bool:
+    """Variant B: the Personal run in this process (garmin_personal_entry.main()). Returns True on success.
+
+    garmin_config is reloaded first: it was imported at step 3b (through garmin_redact) with only GARMIN_OUTPUT_DIR set, so the
+    values of step 7 (days, mode, the prefix "daily", the log level) would not reach the run. A reload that fails stops the
+    step with its own line, before anything is started. The entry point ends the run with SystemExit for an exit code other
+    than 0 (a failed step) and hands back its two flags otherwise: had_errors is a failed step, had_incomplete one warning
+    line (the exit code of the daily run stays 0). Only fixed texts and the type of an exception are logged, never the text
+    of an exception. No key and no password is read here: the entry point does that."""
+    try:
+        import importlib
+        import garmin_config
+        importlib.reload(garmin_config)
+    except Exception as e:
+        log.error(f"  ✗ The configuration could not be reloaded ({type(e).__name__}). Nothing was started.")
+        return False
+    try:
+        import garmin_personal_entry as entry
+        outcome = entry.main()
+        had_errors = bool(outcome["had_errors"])
+        had_incomplete = bool(outcome["had_incomplete"])
+    except SystemExit as e:
+        success = e.code in (None, 0)
+        if not success:
+            log.error(f"  ✗ Personal sync exited with code {e.code}")
+        return success
+    except Exception as e:
+        log.error(f"  ✗ Personal sync failed ({type(e).__name__})")
+        return False
+    if had_errors:
+        log.error("  ✗ The Personal run finished with errors; its session log is kept in log/fail.")
+        return False
+    if had_incomplete:
+        log.warning("  The Personal run finished with incomplete days (an endpoint failed); its session log is kept in log/fail.")
+    log.info("  ✓ Personal sync complete")
+    return True
 
 
 def _run_context_sync(s: dict) -> bool:
@@ -817,15 +892,32 @@ def main() -> int:
     log.info(f"Version: {APP_VERSION}")
     log.info(f"Date:    {date.today().isoformat()}")
 
+    # ── 0. Variant (v1.7.9.7, P6e-3b) ─────────────────────────────────────────
+    # Asked once, before anything else: variant B has no e-mail, no password, no gap detection and no version check
+    # (the steps below say so with `personal`). A variant that is neither A nor B, or a build_variant.py that cannot be read,
+    # stops here, loudly, and starts nothing: it must not run as A. Any exception is the same stop and only the fixed line is
+    # logged (never the text of the exception). The line goes to the console only, the daily log is not started yet.
+    try:
+        personal = _is_personal()
+    except Exception:   # an unknown variant (ValueError), a missing or damaged build_variant.py (ImportError, SyntaxError ...): the same stop
+        log.error("  ✗ The program file build_variant.py could not be read or holds an unknown variant (neither A nor B). Nothing was started.")
+        return 3
+
     # ── 1. Settings ───────────────────────────────────────────────────────────
+    # A: the e-mail and the data folder are saved. B has no e-mail: the app must have saved its settings (a file with a
+    # data folder), because load_settings() would otherwise fall back to the defaults and the run would start in ~/local_archive.
     s = _load_settings()
-    if not s or not s.get("email") or not s.get("base_dir"):
+    if personal:
+        settings_ok = bool(s) and _settings_saved() and bool(s.get("base_dir"))
+    else:
+        settings_ok = bool(s) and bool(s.get("email")) and bool(s.get("base_dir"))
+    if not settings_ok:
         log.error("  Settings missing or incomplete.")
         log.error("  Please open the app and save your settings first.")
         return 2
 
     base_dir = Path(s["base_dir"]).expanduser()
-    password = _load_password()
+    password = "" if personal else _load_password()
 
     # Start file logging now that we know base_dir
     _start_daily_log(base_dir)
@@ -855,54 +947,71 @@ def main() -> int:
     # v1.7.6.4: with the opt-in "daily_update_auto_migrate" the run goes on and migrates in
     # step 7b (after the gap check, so an aborted run makes no safety copy).
     schema_outdated = _check_schema_migration(base_dir)
-    auto_migrate    = bool(s.get("daily_update_auto_migrate", False))
+    auto_migrate    = bool(s.get("daily_update_auto_migrate", False)) and not personal   # B does not migrate summaries
     if schema_outdated and not auto_migrate:
         log.error("  Schema migration required.")
         log.error("  Please open the app to run the migration first.")
+        if personal:
+            log.error("  Variant B does not migrate summaries.")
         return 1
 
     # ── 4b. Resting-HR repair hint — RESTING-HR-REPAIR v1.7.5.7 — removable ───
-    # Warning only, the run goes on.
-    _check_resting_hr_repair(base_dir)
+    # Warning only, the run goes on. The hints 4b to 4f describe repairs that only variant A runs: not in B.
+    if not personal:
+        _check_resting_hr_repair(base_dir)
 
     # ── 4c. Track migration hint — TRACK-MIGRATION v1.7.6.3 — removable ───────
     # Warning only, the run goes on.
-    _check_track_migration(base_dir)
+    if not personal:
+        _check_track_migration(base_dir)
 
     # ── 4d. Device repair hint — DEVICE-REPAIR v1.7.6.9 — removable ────────────
     # Warning only, the run goes on.
-    _check_device_repair(base_dir)
+    if not personal:
+        _check_device_repair(base_dir)
 
     # ── 4e. Prediction repair hint — PREDICTION-REPAIR v1.7.6.10 — removable ───
     # Warning only, the run goes on.
-    _check_prediction_repair(base_dir)
+    if not personal:
+        _check_prediction_repair(base_dir)
 
     # ── 4f. Prediction catch-up hint — PREDICTION-CATCHUP v1.7.6.11.2 — removable ──
     # Warning only, the run goes on.
-    _check_prediction_catchup(base_dir)
+    if not personal:
+        _check_prediction_catchup(base_dir)
 
     # ── 5. Version check (non-blocking)───────────────────────────────────────
-    update_available, release_json = _check_version()
+    # B: no check. The releases it asks for are those of variant A; an auto-update would put variant A in its place.
+    if personal:
+        update_available, release_json = None, None
+        log.info("  Update check is off in variant B.")
+    else:
+        update_available, release_json = _check_version()
     if update_available:
         log.warning(f"  A new version is available: {update_available}")
         log.warning(f"  You are running: {APP_VERSION}")
         log.warning("  https://github.com/Wewoc/Garmin_Local_Archive/releases/latest")
 
     # ── 6. Gap detection ──────────────────────────────────────────────────────
-    date_from, date_to, gap_days = _detect_gap(base_dir)
+    # B: no gap detection and no hard stop, the Personal run chooses its days itself (newest first, the days it already has are skipped).
+    if personal:
+        date_from, date_to, gap_days = None, None, 0
+        log.info("  Variant B: the Personal run chooses its days itself.")
+    else:
+        date_from, date_to, gap_days = _detect_gap(base_dir)
 
-    if gap_days > GAP_HARD_STOP_DAYS:
-        log.error(f"  {gap_days} days missing in archive.")
-        log.error("  Gap too large for automated sync — please open the app.")
-        return 3
+        if gap_days > GAP_HARD_STOP_DAYS:
+            log.error(f"  {gap_days} days missing in archive.")
+            log.error("  Gap too large for automated sync — please open the app.")
+            return 3
 
-    if gap_days > 0:
-        log.info(f"  Gap detected: {gap_days} day(s) — syncing {date_from} → {date_to}")
-    elif gap_days == 0 and date_from is None:
-        log.info("  Archive empty or up to date — running yesterday sync.")
+        if gap_days > 0:
+            log.info(f"  Gap detected: {gap_days} day(s) — syncing {date_from} → {date_to}")
+        elif gap_days == 0 and date_from is None:
+            log.info("  Archive empty or up to date — running yesterday sync.")
 
     # ── 7. Full ENV setup ─────────────────────────────────────────────────────
-    env = _build_env(s, password, date_from, date_to)
+    env = _build_env({**s, "email": ""} if personal else s, password, date_from, date_to)   # B: no account
     for k, v in env.items():
         os.environ[k] = v
 

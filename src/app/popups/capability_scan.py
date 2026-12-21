@@ -37,6 +37,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
+from .. import a_only_guard
+
 
 def open_popup(panel):
     """API Capability Scan — chooser dialog: Start Scan / Edit Config / Clear Config."""
@@ -101,6 +103,11 @@ def _start_scan_dialog(panel):
     mode via the same subprocess mechanism as Sync Garmin (panel._app._run)
     — no separate login/UI code needed here, garmin_collector.py's own
     '0b. Capability Scan mode' branch handles login independently."""
+    # Variant B (P6b-2): the scan runs the collector (variant A only). Only Start Scan is blocked;
+    # Edit Config and Clear Config work on the local config and stay available.
+    if a_only_guard.blocked(panel._app, "The capability scan"):
+        return
+
     dlg = QDialog(panel._app)
     dlg.setWindowTitle("Start Capability Scan")
     dlg.setModal(True)

@@ -401,6 +401,19 @@ detail that goes stale the next time a field is added.
 
 ---
 
+## Fields in variant B (Personal API)
+
+*(v1.7.9.7)* The tools and the field registry are the same in both variants. In variant B some fields stay empty because the Personal API does not deliver or the adapter does not take over the source (full table with origin: README.md, section "Personal API (variant B, source code only)"):
+
+- **Curves:** `stress_series`, `respiration_series`, `steps_series` (no curve; the day values `stress_avg`, `steps_total` and `steps_goal` arrive). `heart_rate_series`, `spo2_series`, `body_battery_series` only for days up to 123 days old.
+- **Training:** `training_status`, `training_load_7d`, `readiness_score`, `readiness_level`, `readiness_feedback`, `endurance_score`, `hill_score`.
+- **Day values not taken over:** `floors_climbed`, `distance`.
+- **No processed health field in either variant:** race predictions and the sleep movement series.
+
+A query for one of these fields returns the empty values of the field as usual; there is no extra marker for variant B in the answer yet. Origin: the field names come from `maps/garmin_health_map.py`, what B does not deliver from `garmin_personal_adapter.py` (measured on one account, README.md).
+
+---
+
 ## `clients/mcp_stats.py` — statistical support tools (v1.7.5)
 
 Four MCP tools. `baselines()`/`anomalies()`/`gaps()` (Block A) read

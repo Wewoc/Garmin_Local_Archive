@@ -8,7 +8,7 @@ the backup step v1.7.9.5, block P4a-2b)
 
 One run of Build B: which days, connect, the loop over the days, the finish step (summary/, quality-log entries and
 marks), the result and the exit code. A thin orchestrator over shared leaf modules; there is no branch in the collector's main().
-Nothing here is wired to the app or to a process start yet (P6.5): no sys.exit, no session log, no print.
+Nothing here is wired to the app or to a process start yet (P6e): no sys.exit, no session log, no print.
 
     result = run_personal(stop_event=None)        # a threading.Event (or anything with is_set()) or None
 
@@ -77,12 +77,17 @@ Steps
     run or the sync start of the collector, step 3g-2, makes it good). Whether a failed backup is an error of the session
     log is left to the entry point (P6.5).
 
+Before step 1 (block P6c-2): the settings are looked at (no file is made), then the lock against a second Personal run is taken
+(garmin_personal_lock.try_lock on garmin_personal_writer.lock_path()) and held to the very end, also after an error and a
+KeyboardInterrupt. A lock that is held by another run, or cannot be taken, ends the run before anything is read or written: exit 1,
+stop_reason "locked" or "lock_unavailable", a fixed message, no PersonalApi, no connect, no other file. The lock is not waited for.
+
 Exit codes: 0 the run ended normally (also with problems on single days, like the collector; also a stop by the user
 and an empty date range), 1 the start failed (nothing was fetched), 2 a stop by the key, Garmin or the call budget,
 3 the run was aborted (no connection, or three days in a row without a usable answer).
 
-Result (dict): exit_code, stop_reason (None, "config", "connect", "key", "rate_limit", "auth", "budget", "stop", "user",
-"outage", "errors"), message (a fixed text), selected (days chosen for this run), waiting (days left for later runs),
+Result (dict): exit_code, stop_reason (None, "config", "locked", "lock_unavailable", "connect", "key", "rate_limit", "auth", "budget",
+"stop", "user", "outage", "errors"), message (a fixed text), selected (days chosen for this run), waiting (days left for later runs),
 given_up_before (days left out because they are given up), processed, stored, empty, endpoint_failed, write_failed,
 errors, given_up_now (days that reached the limit in this run), counter_unwritable, stored_incomplete (stored although
 an endpoint failed), finish (the counts of garmin_personal_finish.apply_personal: summaries, entries, existing, marked,
@@ -95,8 +100,10 @@ error), otherwise {"ok": bool, "stopped": bool} (only these two, no counts and n
 
 Known limits (decided with the maintainer on 2026-12-06)
 -------------------------------------------------------
- - This block does not guard against two runs at the same time (the counter file is a read-modify-write without a
-   lock): the entry point of P6.5 has to make sure that one run is going.
+ - Two runs at the same time are excluded for what this function and the Force-Refetch commit write (block P6c-2): both take
+   the lock of garmin_personal_lock (personal/personal_run.lock) for the whole run and refuse when it is held (exit 1,
+   stop_reason "locked"; "lock_unavailable" when it cannot be taken at all, for example off Windows or without the folder).
+   The importer, silo repair and the collector's own process are not covered (decided with P6e).
  - A persistent partial failure (for example 7 of 8 endpoints) never ends the run by itself: it ends with the budget.
  - A day that comes back in every run without being stored or counted (write_failed: the store refuses it; endpoint_failed:
    not stored, no counter) stays at the top of the newest-first list and uses a place of the day budget each time. With as
@@ -134,6 +141,7 @@ import garmin_config as cfg
 import garmin_personal_api as papi
 import garmin_personal_day as day_mod
 import garmin_personal_finish as fin
+import garmin_personal_lock as plock
 import garmin_personal_run as prun
 import garmin_personal_writer as writer
 import garmin_quality as quality
@@ -167,6 +175,8 @@ _TXT_NOTHING = "Nothing to fetch"
 _TXT_USER = "Stopped by the user"
 _TXT_OUTAGE = "Aborted: {n} days in a row without a usable answer (all endpoints failed)"
 _TXT_ERRORS = "Aborted: {n} days in a row ended with an error"
+_TXT_LOCKED = "Another Personal run or Force-Refetch is writing the Personal store; this run did not start (try again later)"
+_TXT_LOCK_UNAVAILABLE = "The lock against a second Personal run could not be taken; this run did not start"
 _TXT_BACKUP_NOT_OK = "Personal backup: not everything could be backed up (see the lines above) — tried again at the next run"
 _TXT_BACKUP_FAILED = "Personal backup failed ({kind})"
 
@@ -421,12 +431,38 @@ def _summary_line(result: dict) -> str:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  Public function
+#  Public functions
 # ══════════════════════════════════════════════════════════════════════════════
+
+def call_budget(day_count: int) -> int:
+    """The call budget of a run over day_count days (the endpoint calls of the days plus the slack). Public for the Personal
+    Force-Refetch (garmin_personal_force_run), which builds its own PersonalApi and must use the formula of a run."""
+    return _call_budget(day_count)
+
 
 def run_personal(stop_event=None) -> dict:
     """One run of the Personal API (see the module docstring). Returns the result dict; never raises an Exception."""
     result = _new_result()
+    try:
+        problem = _config_problem(stop_event)               # values only: a refused setting makes no folder and no lock file
+    except Exception as e:                                  # noqa: BLE001 — run_personal never raises an Exception (a day limit of None, an is_set that raises)
+        problem = _TXT_PREPARE.format(kind=type(e).__name__)
+    if problem is not None:
+        _start_failed(result, problem)
+        return result
+    lock = plock.try_lock(writer.lock_path())
+    try:
+        if not lock:
+            reason, text = ("locked", _TXT_LOCKED) if lock.state == "busy" else ("lock_unavailable", _TXT_LOCK_UNAVAILABLE)
+            log.warning(f"  {text}")
+            return _end(result, EXIT_START, reason, text)
+        return _run_locked(result, stop_event)
+    finally:
+        lock.release()
+
+
+def _run_locked(result: dict, stop_event) -> dict:
+    """The run itself (everything after the lock was taken); run_personal() releases the lock when this returns or raises."""
     today = date.today()
     days = _prepare(result, stop_event, today)
     if days is None:

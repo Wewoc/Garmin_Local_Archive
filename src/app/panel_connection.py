@@ -27,6 +27,7 @@ from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QFont
 
 import garmin_app_controller as _controller
+from . import a_only_guard
 
 
 # ── Dialog helpers ─────────────────────────────────────────────────────────────
@@ -354,6 +355,11 @@ class PanelConnection(QWidget):
     # ── Connection test ────────────────────────────────────────────────────────
 
     def _run_connection_test(self, on_success=None):
+        # Variant B (P6b-2): the test is a login through garminconnect (variant A only); nothing is
+        # reset, no thread is started. In P6d the key mask replaces this path.
+        if a_only_guard.blocked(self._app, "The connection test"):
+            return
+
         s = self._app._panel_settings._collect_settings()
         if not s["email"] or not s["password"]:
             self._app._log("✗ Connection test: email or password missing.")

@@ -15,6 +15,7 @@ Responsibilities:
   - get_key_status() / load_key()  decrypt it again; the key is registered with
                    garmin_redact so that it cannot reach a log line
   - get_expiry() / days_until_expiry() / expiry_warning()  the stored expiry date, a warning a week ahead
+  - key_info()     the state and the expiry date in ONE read, never the key (the key mask, v1.7.9.7, P6d-0)
   - clear_key()    remove the file and the Credential Manager entry
 
 Design:
@@ -31,6 +32,9 @@ Design:
     secret or an exception message (those can quote the key): only fixed text and the name of
     the exception type. Nothing here logs the key.
   - The file is written through atomic_io (the one atomic-write helper of the project).
+  - key_info() is the read for a caller that needs only the state and the date: one decryption, a result built from
+    the expiry date alone, no registration with garmin_redact (it hands out no key). get_expiry() answers None for
+    every failed read, the same as for "no date saved"; key_info() tells the two apart.
 
 Imports: garmin_config, garmin_redact and keyring only inside the functions (a module-level
 import of garmin_config freezes BASE_DIR at import time, see daily_update.py; keyring is
@@ -201,6 +205,21 @@ def has_key() -> bool:
     return get_key_status()[0] is not None
 
 
+def key_info() -> tuple[dict | None, str | None]:
+    """
+    The state of the stored key and its expiry date in ONE read, without the key. Returns
+    ({"expires": date | None}, None) when a key is stored and readable, (None, None) when none is stored (the file is
+    missing) and (None, text) on any failure: the same fixed texts as get_key_status() (fixed text plus the name of an
+    exception type, never a message). The key never leaves this function: the result is built from payload["expires"]
+    alone, nothing is logged or written, and nothing is registered with garmin_redact (nothing here hands out a key).
+    Unlike get_expiry(), a failed read is an error text and not "no date".
+    """
+    payload, error = _read_payload()
+    if payload is None:
+        return None, error
+    return {"expires": payload["expires"]}, None
+
+
 def store_key(key, expires=None) -> bool:
     """
     Encrypts the key (trimmed) and the optional expiry date (a date, a "YYYY-MM-DD" text or None)
@@ -259,9 +278,16 @@ def store_key(key, expires=None) -> bool:
 def clear_key() -> bool:
     """
     Removes personal_key.enc and the AES secret from the Credential Manager. "Not there" counts as
-    success. Returns False if a step failed (logged, without key content).
+    success. Returns False if a step failed (logged, without key content). The AES secret is read first: if
+    the Credential Manager cannot be read, nothing is removed (a key file without its secret would stay behind
+    as an unreadable orphan, and the secret would stay behind as the other half).
     """
     ok = True
+
+    secret, wcm_error = _wcm_get()
+    if wcm_error is not None:
+        log.error(f"  Personal API key AES key could not be removed — {wcm_error}")
+        return False
 
     try:
         _key_file().unlink(missing_ok=True)
@@ -269,11 +295,7 @@ def clear_key() -> bool:
         log.error(f"  Personal API key file could not be removed ({type(e).__name__})")
         ok = False
 
-    secret, wcm_error = _wcm_get()
-    if wcm_error is not None:
-        log.error(f"  Personal API key AES key could not be removed — {wcm_error}")
-        ok = False
-    elif secret is not None:
+    if secret is not None:
         try:
             import keyring
             keyring.delete_password(KEYRING_SERVICE, KEYRING_PERSONAL_USER)

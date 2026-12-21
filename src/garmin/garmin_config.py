@@ -121,6 +121,9 @@ PERSONAL_SOURCE_DIR         = PERSONAL_DIR / "source"
 PERSONAL_FILE_PREFIX        = "garmin_personal_"
 PERSONAL_SOURCE_FILE_PREFIX = "garmin_personal_source_"
 PERSONAL_EMPTY_FILE_NAME    = "personal_empty_answers.json"
+# The lock file against two runs that write the Personal store (v1.7.9.7, P6c-1). Taken and freed by
+# garmin_personal_lock only; the path is built by garmin_personal_writer.lock_path() and nothing else reads it.
+PERSONAL_LOCK_FILE_NAME     = "personal_run.lock"
 
 # Personal store backup (sole owner: garmin_backup_personal.py, v1.7.9.5)
 # The day files of personal/raw/ and personal/source/ in the month-folder / monthly-ZIP scheme of raw/ (one folder

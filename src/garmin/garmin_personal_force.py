@@ -8,7 +8,8 @@ garmin_personal_force.py — the Personal Force-Refetch: phase 1 the preview (v1
 A forced new fetch of days that the Personal store already holds (or holds damaged): fetch the days again, compare them with
 the stored ones and show what would change (phase 1, preview()), then write what the user confirmed (phase 2, commit()).
 preview() reads and writes nothing: no silo file, no counter, no summary, no quality log, no backup. commit() writes only
-through the sole writers (see below). Nothing here is wired to the app yet (block P6: key mask, the dialog).
+through the sole writers (see below). The app reaches it through garmin_personal_force_run and the dialog of
+app/outputs/force_refetch_personal.py (variant B, block P6f).
 
     out = preview(api, ["2026-12-01", "2026-12-02"], should_stop=None, today=None)
     out["results"]       one entry per day, in the order given (see below)
@@ -91,8 +92,12 @@ second commit of a day would overwrite the safety copies with the new state). It
 entry of a day that has none (garmin_personal_finish.apply_personal): hand it only the days of out["finish"]["days"].
 
 Contract for the caller: QUALITY_LOCK must NOT be held when commit() or finish_days() is called (it is a plain Lock and not
-re-entrant); both take it themselves, commit() only around the look at the log and around finish_days(), not around the
-days (no other writer of a Personal day runs at the same time: block P6.5).
+re-entrant); both take it themselves, commit() only around the look at the log and around finish_days(), not around the days.
+Against a second Personal run (block P6c-2): commit() takes the lock of garmin_personal_lock (personal/personal_run.lock) when
+there is a day to write, before the look at the log, and holds it to the end, finish_days() included. A lock that is held, or
+cannot be taken, ends the commit with the outcome "locked" for every day to write and finish["reason"] "locked" or
+"lock_unavailable"; it is not waited for. finish_days() takes no such lock (it writes the quality log only, under QUALITY_LOCK);
+inside commit() the lock is held, and a second handle of the same process would be "busy". preview() takes no lock (it reads only).
 
 Known limits
 ------------
@@ -101,7 +106,9 @@ Known limits
  - The label of an existing quality-log entry is not looked at: the preview shows quality_before and quality_after of the days
    themselves. The commit (P5c-2) never relabels an existing entry (garmin_quality.record_personal_entries).
  - A should_stop() that raises leaves preview() with the exception (the days read so far are lost).
- - No lock: a Personal run or another preview at the same time is not excluded (block P6.5).
+ - A preview is not excluded from a run that writes (it reads only; a day stored in between shows in the commit as a day that
+   changed). Two commits, or a commit and a Personal run, exclude each other (block P6c-2); the importer, silo repair and the
+   collector's own process do not take the lock.
  - Nothing in a log line or in an entry (but _responses and _raw) is a value of a day, the key or a token: only the day, fixed
    words, the label words and counts.
  - commit(): a day without an earlier file has no way back; if the write breaks half way a half day can stay (the words of
@@ -125,6 +132,7 @@ import garmin_personal_adapter as adapter
 import garmin_personal_api as papi
 import garmin_personal_day as day_mod
 import garmin_personal_finish as fin
+import garmin_personal_lock as plock
 import garmin_personal_writer as writer
 import garmin_quality as quality
 import garmin_writer as gw
@@ -166,11 +174,14 @@ OUT_KEPT = "kept"
 OUT_WRITE_FAILED = "write_failed"
 OUT_SUMMARY_FAILED = "summary_failed"
 OUT_ERROR = "error"
+OUT_LOCKED = "locked"                       # another Personal run or commit holds the lock (or it cannot be taken): nothing was written
 
 # The reasons of finish_days() when the log did not get what it should
 FIN_LOG_NOT_USABLE = "log_not_usable"
 FIN_SAVE_FAILED = "save_failed"
 FIN_ERROR = "error"
+FIN_LOCKED = "locked"                       # reason of the commit when the lock is held by another run
+FIN_LOCK_UNAVAILABLE = "lock_unavailable"   # reason of the commit when the lock cannot be taken
 FIN_INCOMPLETE = "incomplete"               # saved (or nothing to save), but a day got no mark (counts no_entry / failed_days)
 
 
@@ -496,10 +507,12 @@ def commit(results, confirmed) -> dict:
     before anything is written.
 
     Returns {"results": [one entry per day], "finish": finish_days-dict}. An entry: date, outcome ("committed" | "rejected" |
-    "not_writable" | "not_in_preview" | "no_snapshot" | "log_not_usable" | "kept" | "write_failed" | "summary_failed" |
+    "not_writable" | "not_in_preview" | "no_snapshot" | "log_not_usable" | "locked" | "kept" | "write_failed" | "summary_failed" |
     "error"), written (the word of the store or None), snapshot (the two results of the safety copies or None), restore (None
     or {"personal", "summary"}: the results of the way back), counter_unwritable. Never raises for the failure of a day.
-    The caller must not hold QUALITY_LOCK.
+    The caller must not hold QUALITY_LOCK. When there is a day to write, the lock against a second Personal run
+    (garmin_personal_lock) is taken first and held to the end, finish_days() included; held by another run, or not to be taken:
+    every day to write is "locked", nothing is written, finish["reason"] is "locked" or "lock_unavailable". Not waited for.
     """
     confirmed_days = _check_commit_args(results, confirmed)
     outs, todo = [], []
@@ -517,17 +530,27 @@ def commit(results, confirmed) -> dict:
 
     finish = {"ran": False, "days": [], "saved": None, "changed": False, "counts": None, "reason": None}
     if todo:
-        usable, reason = _log_usable_now()
-        if not usable:
-            for index, day_text, _entry in todo:
-                outs[index] = _out(day_text, OUT_LOG_NOT_USABLE)
-            finish["reason"] = reason
-            return {"results": outs + missing, "finish": finish}
-        done = []
-        for index, day_text, entry in todo:
-            outs[index], ok = _commit_day(day_text, entry)
-            if ok:
-                done.append(day_text)
-        if done:
-            finish = finish_days(done)
+        lock = plock.try_lock(writer.lock_path())
+        try:
+            if not lock:
+                for index, day_text, _entry in todo:
+                    outs[index] = _out(day_text, OUT_LOCKED)
+                finish["reason"] = FIN_LOCKED if lock.state == "busy" else FIN_LOCK_UNAVAILABLE
+                log.warning(f"  Personal Force-Refetch: {finish['reason']}; nothing was written")
+                return {"results": outs + missing, "finish": finish}
+            usable, reason = _log_usable_now()
+            if not usable:
+                for index, day_text, _entry in todo:
+                    outs[index] = _out(day_text, OUT_LOG_NOT_USABLE)
+                finish["reason"] = reason
+                return {"results": outs + missing, "finish": finish}
+            done = []
+            for index, day_text, entry in todo:
+                outs[index], ok = _commit_day(day_text, entry)
+                if ok:
+                    done.append(day_text)
+            if done:
+                finish = finish_days(done)
+        finally:
+            lock.release()
     return {"results": outs + missing, "finish": finish}

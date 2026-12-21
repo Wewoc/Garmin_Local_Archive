@@ -20,6 +20,12 @@ SHARED_SCRIPTS = [
     "app/__init__.py",
     "app/dialogs.py",
     "app/_client_loader.py",
+    "app/a_only_guard.py",
+    "app/key_status.py",
+    "app/archive_env.py",
+    "app/key_mask.py",
+    "app/key_mask_wiring.py",
+    "app/outputs/force_refetch_personal.py",
     "app/dialog_force_refetch.py",
     "app/dialog_chat_history.py",
     "app/dialog_context_check.py",
@@ -82,6 +88,7 @@ SHARED_SCRIPTS = [
     "garmin/__init__.py",
     "garmin/garmin_config.py",
     "garmin/garmin_utils.py",
+    "garmin/build_variant.py",         # v1.7.9.7 — which variant (A garminconnect, B Personal API) this tree is, and the one check a_only_notice (P6a, P6b-1); in garmin/ so that the collector process finds it
     "garmin/atomic_io.py",             # v1.7.8.2 — the one atomic-write helper (Block 8), leaf node; in garmin/ so that a script in garmin/ finds it
     "garmin/garmin_api.py",
     "garmin/garmin_security.py",
@@ -95,6 +102,10 @@ SHARED_SCRIPTS = [
     "garmin/garmin_personal_orchestrator.py",  # v1.7.9.3 — the Personal run: days, connect, loop, finish step, exit code (P2c-2b-2, P3c-2c)
     "garmin/garmin_personal_finish.py",    # v1.7.9.4 — after the Personal run: summary, entry and mark of the Personal days (P3c-2b)
     "garmin/garmin_personal_force.py",     # v1.7.9.6 — the Personal Force-Refetch: preview, commit, finish (P5c-1, P5c-2b)
+    "garmin/garmin_personal_lock.py",      # v1.7.9.7 — the lock against two runs that write the Personal store (P6c-1)
+    "garmin/garmin_session_log.py",        # v1.7.9.7 — the session log file of one run: start, close, copy to log/fail, clean-up per prefix (P6e-1)
+    "garmin/garmin_personal_entry.py",     # v1.7.9.7 — the entry point of the Personal run: console, session log, run_personal, exit code (P6e-1)
+    "garmin/garmin_personal_force_run.py", # v1.7.9.7 — the flow of the Personal Force-Refetch: access, session log, lines, stop, fixed texts (P6f-1)
     "garmin/garmin_validator.py",
     "garmin/garmin_normalizer.py",
     "garmin/garmin_quality.py",
@@ -265,6 +276,7 @@ SCRIPT_SIGNATURES_BASE = {
     "app/garmin_app_settings.py": ["def load_settings", "def save_settings", "def load_password", "def save_password"],
     "app/garmin_dashboard_presets.py": ["def load_presets", "def save_preset", "def delete_preset"],
     "dashboards/custom_dash_builder.py": ["def build_ad_hoc_specialist", "def list_available_fields"],
+    "garmin/build_variant.py": ["def is_personal_variant", "def a_only_notice"],   # v1.7.9.7 (P6a, P6b-1)
     "app/garmin_app_controller.py": ["def build_env_dict", "def check_connection", "def timer_run_repair", "def check_integrity", "def timer_run_source_backfill", "def timer_run_steps_backfill", "def timer_run_bulk_field_backfill"],
     "app/panel_settings.py":    ["class PanelSettings"],
     "app/panel_connection.py":  ["class PanelConnection"],
@@ -272,6 +284,12 @@ SCRIPT_SIGNATURES_BASE = {
     "app/panel_timer.py":       ["class PanelTimer"],
     "app/dialogs.py":           ["class PasswordConfirmDialog"],
     "app/_client_loader.py":    ["def _load_client_module"],
+    "app/a_only_guard.py":      ["def blocked", "def route"],
+    "app/key_status.py":        ["def describe", "def expiry_from_choice"],
+    "app/archive_env.py":       ["def apply_base_dir"],
+    "app/key_mask.py":          ["class KeyMask"],
+    "app/key_mask_wiring.py":   ["def make_key_mask"],
+    "app/outputs/force_refetch_personal.py": ["def run_personal_force_refetch"],
     "app/dialog_chat_history.py": ["class ChatHistoryDialog"],
     "app/dialog_context_check.py": ["class ContextCheckResultDialog", "class ContextCoordinateFixDialog"],
     "app/dialog_docs.py":       ["class DocViewerDialog"],   # v1.7.6.4
@@ -339,18 +357,22 @@ SCRIPT_SIGNATURES_BASE = {
                                    "record_personal_entries"],
     "garmin/garmin_config.py":     ["GARMIN_EMAIL"],
     "garmin/garmin_security.py":   ["def read_token_json", "def save_token_json", "def save_token"],
-    "garmin/garmin_personal_key.py": ["def store_key", "def load_key", "def get_key_status"],  # v1.7.9.2
+    "garmin/garmin_personal_key.py": ["def store_key", "def load_key", "def get_key_status", "def key_info"],  # v1.7.9.2; key_info v1.7.9.7 (P6d-0)
     "garmin/garmin_personal_api.py": ["def connect", "def fetch_day", "def fetch_range"],      # v1.7.9.2 (P1b)
     "garmin/garmin_personal_adapter.py": ["def build_raw", "def device_ids"],                  # v1.7.9.2 (P1c)
     "garmin/garmin_density.py": ["def value_count", "def real_value_count", "def richer", "def merge_sides"],  # v1.7.9.4 (P3a)
     "garmin/garmin_personal_writer.py": ["def write_day", "def load_day", "def load_source", "def list_days", "def list_source_days",
                                          "def load_empty_answers", "def record_empty_answer", "def reset_empty_answer",
                                          "def import_day_file", "def import_empty_answers", "def describe_container_path",
-                                         "def force_write_day", "def restore_personal_day_file", "def day_file_path"],  # v1.7.9.3 (P2a, P2c-1), v1.7.9.5 (P4b), v1.7.9.6 (P5a, P5b)
+                                         "def force_write_day", "def restore_personal_day_file", "def day_file_path", "def lock_path"],  # v1.7.9.3 (P2a, P2c-1), v1.7.9.5 (P4b), v1.7.9.6 (P5a, P5b)
     "garmin/garmin_personal_run.py": ["def select_days"],                                                                # v1.7.9.3 (P2c-1)
     "garmin/garmin_personal_day.py": ["def fetch_answers", "def process_day"],                                           # v1.7.9.3 (P2c-2a)
     "garmin/garmin_personal_force.py": ["def preview", "def commit", "def finish_days"],                                                                  # v1.7.9.6 (P5c-1, P5c-2b)
-    "garmin/garmin_personal_orchestrator.py": ["def run_personal"],                                                      # v1.7.9.3 (P2c-2b-2)
+    "garmin/garmin_personal_lock.py": ["def try_lock", "class PersonalLock"],                                                           # v1.7.9.7 (P6c-1)
+    "garmin/garmin_personal_orchestrator.py": ["def run_personal", "def call_budget"],                                                      # v1.7.9.3 (P2c-2b-2)
+    "garmin/garmin_session_log.py": ["def start", "class SessionLog"],                                                      # v1.7.9.7 (P6e-1)
+    "garmin/garmin_personal_entry.py": ["def main"],                                                                         # v1.7.9.7 (P6e-1)
+    "garmin/garmin_personal_force_run.py": ["def run_preview", "def run_commit"],                                          # v1.7.9.7 (P6f-1)
     "garmin/garmin_personal_finish.py": ["def day_files", "def log_is_usable", "def apply_personal"],                    # v1.7.9.4 (P3c-2b)
     "garmin/garmin_normalizer.py": ["def normalize", "def summarize", "def own_day_prediction"],
     "garmin/garmin_validator.py":  ["def validate", "def reload_schema", "def current_version"],

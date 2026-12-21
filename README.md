@@ -146,9 +146,29 @@ The import dialog offers two parts: **Daily values (JSON)** and, since v1.7.6, *
 
 ---
 
-### Personal API (in preparation)
+### Personal API (variant B, source code only)
 
-Garmin offers an official Personal API next to the library the app uses today. Since v1.7.9.2 the app has the building blocks to use it as a second source: the key you create at Garmin is stored encrypted (never in a log, mirror or backup), the answers of a day are kept in their own folder `garmin_data/personal/` and are never mixed into `raw/`, and where a day exists in both sources the one with more content is used. The store is backed up, carried by the mirror container and restored by the mirror import, and the Archive check reports damaged files of the store. A Force-Refetch for the store (fetch days again, show what would change, write only what you confirm, with a safety copy and a way back) is built as well. Nothing of this starts from the app yet — there is no switch, key input or schedule in this version; they follow in the next steps of the line.
+Garmin offers an official Personal API next to the library the app uses today. **Variant B** of this source tree fetches from it instead of the `garminconnect` library, with a key that you create at Garmin and enter in the app. For now it is offered **as source code only**: there is no download, installer or updater for variant B, and the standard app described above is variant A.
+
+**Switch to variant B** (from the `src` folder): `python compiler/select_variant.py B` writes the one line `BUILD_VARIANT` in `src/garmin/build_variant.py`, and you install `requirements-personal.txt` instead of `requirements.txt` (the same list without `garminconnect`). `python compiler/select_variant.py A` switches back, `--check` only shows the variant.
+
+**In the app:** Settings has a section **Personal API key** (save, test and remove the key, with its expiry date). **Sync Garmin**, the daily sync (Task Scheduler) and the **Force-Refetch** then work through the Personal API; the answers of a day are kept in their own folder `garmin_data/personal/` and never mixed into `raw/`, and where a day exists in both sources the one with more content is used. The store is backed up, carried by the mirror container and restored by the mirror import, and the Archive check reports damaged files of the store. The buttons that need the `garminconnect` access (Update Live, the connection test, the background timer, the Capability Scan) do not start in variant B; they write one line to the log.
+
+**The key is personal.** Use it only with your own tools and never give it away or publish it. It is stored encrypted, never in a log, mirror or backup, and it has an expiry date that you set when you create it at Garmin; the key section shows a warning before it runs out.
+
+**What variant B does not deliver.** The Personal API gives less than the library variant A uses. These parts stay empty in variant B (the same table is the single source for the other documents):
+
+| Metric | In variant B | What stays empty |
+|---|---|---|
+| Training status, training readiness | not in the answers of the Personal API | AI-tool fields `training_status`, `training_load_7d`, `readiness_score`, `readiness_level`, `readiness_feedback` |
+| Endurance score, hill score | not taken over in this version | AI-tool fields `endurance_score`, `hill_score` |
+| Race predictions | not delivered; nothing is stored | no race predictions in the archive |
+| Stress curve, breathing curve, 15-minute steps | only the day totals arrive (average and maximum stress, step total, step goal) | the curves `stress_series`, `respiration_series`, `steps_series`: Timeseries, Heatmaps, Live Tracking, Explorer and Sleep & Recovery show no line for them |
+| Sleep movement | sleep arrives without the movement series (the highest and lowest breathing value come with it) | nothing in the dashboards or AI tools uses the movement series |
+| Heart-rate, HRV, SpO2 and body-battery curves | only up to an age of 123 days | no curve for older days; after a pause of more than 123 days the curve of the missed days cannot be fetched any more |
+| Floors climbed, distance | not taken over: the Personal values matched variant A on only 7 of 19 days for floors and on 17 of 19 days for distance | AI-tool fields `floors_climbed`, `distance` |
+
+Steps, step goal, calories, intensity minutes, resting heart rate and the average and maximum stress arrived with the same values as in variant A on all 19 days compared. **Source:** counts and names measured by the maintainer on one account on 2026-12-04 (19 days, not every value); other accounts can differ. What is "not taken over" is read from the code (`garmin_personal_adapter.py`). How a Garmin export you import fills these gaps, and how every dashboard looks with a Personal-only archive, has not been checked with real data yet.
 
 ---
 
@@ -348,7 +368,7 @@ garmin_data/
 ├── source/     – unmodified API responses (~250 KB/day) — replay-safe intraday backup
 ├── summary/    – compact daily JSONs (~2 KB/day)  — basis for dashboards and analysis; for export days API data first, the export fills the gaps (v1.7.6.1)
 ├── bulk/       – data from the Garmin export: heart-rate series (one JSON per day), daily values (bulk/aggregates, v1.7.6.1) + the unchanged export files — separate from the API archive (v1.7.6); backed up in backup/bulk/ and carried by the mirror (v1.7.6.2)
-├── personal/   – answers of the official Garmin Connect Personal API (v1.7.9.x, in preparation: not started by the app yet); backed up in backup/personal/ and carried by the mirror
+├── personal/   – answers of the official Garmin Connect Personal API (variant B, v1.7.9.x); backed up in backup/personal/ and carried by the mirror
 └── log/        – session logs, quality register, encrypted token (and, once you use the Personal API, its encrypted key)
 
 context_data/

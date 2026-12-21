@@ -9,10 +9,27 @@ Provides shared fixtures for pytest-qt tests (test_qt_app.py).
 The existing test_app_logic.py is a standalone script and does not use pytest.
 """
 
+import atexit
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
+
+# ── Home of the test run — keep this block ABOVE every import of the app ───────────────────────────────────────────
+# GarminApp reads ~/.garmin_archive_settings.json (base_dir = the real archive on a developer machine), the archive panel
+# then writes index.html into that archive, and the window overwrites ~/.garmin_gui_lock (the PID file daily_update's
+# auto-apply reads). SETTINGS_FILE and PRESETS_FILE are made at import time from Path.home(), which reads USERPROFILE
+# when it is called. So the home is pointed at an empty temporary folder before anything of the app is imported; no
+# settings file is put there, the defaults of the program apply. Guard 7j in test_static.py keeps this order;
+# test_home_isolated.py checks the result.
+os.environ["GLA_REAL_HOME_FOR_TEST"] = str(Path.home())   # only test_home_isolated.py uses it (stat, never a write)
+_TEST_HOME = Path(tempfile.mkdtemp(prefix="gla_home_"))
+os.environ["USERPROFILE"] = str(_TEST_HOME)
+os.environ["HOME"] = str(_TEST_HOME)
+atexit.register(shutil.rmtree, _TEST_HOME, ignore_errors=True)
 
 # ── sys.path — mirrors the structure of test_app_logic.py ─────────────────────
 _ROOT = Path(__file__).parent.parent
@@ -44,6 +61,13 @@ collect_ignore = [
     "test_personal_orchestrator.py",  # v1.7.9.3 — the Personal run: days, connect, loop, marks (P2c-2b-2)
     "test_personal_finish.py",    # v1.7.9.4 — after the Personal run: summary, entry and mark of the Personal days (P3c-2b)
     "test_personal_force.py",     # v1.7.9.6 — the Personal Force-Refetch: preview, commit, finish (P5c-1, P5c-2b)
+    "test_personal_lock.py",      # v1.7.9.7 — the lock against two runs that write the Personal store (P6c-1)
+    "test_session_log.py",        # v1.7.9.7 — the session log file of one run (P6e-1)
+    "test_personal_entry.py",     # v1.7.9.7 — the entry point of the Personal run (P6e-1)
+    "test_personal_force_run.py", # v1.7.9.7 — the flow of the Personal Force-Refetch (P6f-1)
+    "test_variant.py",            # v1.7.9.7 — the variant constant, the selection script and the two requirements files (P6a)
+    "test_key_status.py",         # v1.7.9.7 — the state of the stored Personal API key for the key mask (P6d-1)
+    "test_archive_env.py",        # v1.7.9.7 — the shared pre-step: set GARMIN_OUTPUT_DIR, reload garmin_config (before the key mask)
     "test_api_capability.py",
     "test_normalizer.py",
     "test_validator.py",

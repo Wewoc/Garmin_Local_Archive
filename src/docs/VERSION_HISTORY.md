@@ -2,13 +2,13 @@
 
 Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 
-## v1.7.9.2 – v1.7.9.6 — Personal API (in preparation)
+## v1.7.9.2 – v1.7.9.7 — Personal API (build B, source only)
 
 - The official Garmin Connect Personal API is prepared as a second source next to the library the app uses today: your key is stored encrypted, and the answers are kept in a store of their own and are never mixed into the existing raw files (v1.7.9.2, v1.7.9.3).
 - Where a day exists in both sources, the one with more content is used; a day only the Personal API holds gets its own daily summary, and the dashboards read both sources (v1.7.9.4).
 - The new store is backed up, carried by the mirror container and restored by the mirror import, and the Archive check reports damaged files of the store (v1.7.9.5).
 - A Force-Refetch for the new store is built: it fetches days again, shows what would change and writes only what you confirm, with a safety copy and a way back; which source a value of a day comes from can be told (v1.7.9.6).
-- Nothing starts from the app yet: the switch, the key input and the schedule follow in the next steps of this line.
+- A build can now run on the Personal API alone: a switch between the two builds, the key input in the settings, the sync button, the daily run and the Force-Refetch work in the new build, and what only the old build can do says so instead of starting; some metrics stay empty in the new build, and the README lists them (v1.7.9.7).
 
 ## v1.7.9.1 — The same rule for the background timers, a shorter retry window
 

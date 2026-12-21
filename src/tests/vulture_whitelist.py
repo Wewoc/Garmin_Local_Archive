@@ -136,19 +136,19 @@ VULTURE_WHITELIST: dict[tuple[str, str], str] = {
     # read_diary_optin(), so nothing reads this constant yet.
     ("garmin\\garmin_config.py", "MCP_DIARY_EXPORT_ENABLED"): "state of the export switch at import, tested in tests/test_basics.py; the export reads the switch fresh",
     # ── PERSONAL-UNWIRED (v1.7.9.x): public functions of the Personal API line that no production code calls yet ──
-    # The wiring to the app comes with the blocks P6 (key mask, connection panel, the run). A silo repair of the Personal
-    # store is not built (P4d-3, option C); read_counter_copy stays until a caller exists or the function goes (open).
+    # State at the end of block P6 (2026-12-20): the key mask, the run and the force flow are wired; the nine entries below are
+    # API or constants that no program code calls (tests, the selection script or later blocks use them). A silo repair of
+    # the Personal store is not built (P4d-3, option C); read_counter_copy stays until a caller exists or the function goes (open).
     # Each entry is tested by the file named in its reason. REMOVE each entry when its caller exists
     # (TODO_personal_api.md, P6.9): `grep PERSONAL-UNWIRED`. check_vulture.py does not report a stale whitelist entry,
     # so an entry that stays would hide real dead code later.
-    ("garmin\\garmin_personal_orchestrator.py", "run_personal"): "PERSONAL-UNWIRED: the Personal run; its entry point comes with P6.5, tested in tests/test_personal_orchestrator.py",
-    ("garmin\\garmin_personal_api.py", "test_connection"): "PERSONAL-UNWIRED: the connection test of the key mask (P6.4), tested in tests/test_personal_api.py",
-    ("garmin\\garmin_personal_key.py", "store_key"): "PERSONAL-UNWIRED: saved by the key mask (P6.4), tested in tests/test_personal_key.py",
-    ("garmin\\garmin_personal_key.py", "load_key"): "PERSONAL-UNWIRED: read by the run and the key mask (P6), tested in tests/test_personal_key.py",
-    ("garmin\\garmin_personal_key.py", "clear_key"): "PERSONAL-UNWIRED: the remove button of the key mask (P6.4), tested in tests/test_personal_key.py",
-    ("garmin\\garmin_personal_key.py", "expiry_warning"): "PERSONAL-UNWIRED: the expiry hint of the key mask (P6.4), tested in tests/test_personal_key.py",
-    ("garmin\\garmin_personal_adapter.py", "device_ids"): "PERSONAL-UNWIRED: the device list as a partial source (P1.8, wired in P6), tested in tests/test_personal_adapter.py",
+    ("garmin\\garmin_personal_key.py", "load_key"): "PERSONAL-UNWIRED: the thin wrapper of get_key_status; the run reads the key through get_key_status, the key mask through key_info, tested in tests/test_personal_key.py",
+    ("garmin\\garmin_personal_key.py", "expiry_warning"): "PERSONAL-UNWIRED: tested API; the key mask works out its expiry hint from key_info and nothing calls this one, tested in tests/test_personal_key.py",
+    ("app\\key_status.py", "STATES"): "PERSONAL-UNWIRED: the five states of describe() (P6d-2), tested in tests/test_key_status.py",
+    ("garmin\\garmin_personal_adapter.py", "device_ids"): "PERSONAL-UNWIRED: the device list as a partial source (P1.8); no caller yet, the device table is not decided there, tested in tests/test_personal_adapter.py",
     ("garmin\\garmin_backup_personal.py", "read_counter_copy"): "PERSONAL-UNWIRED: the reader a silo repair of the Personal store would use (not built, P4d-3 option C; caller open), tested in tests/test_backup_personal.py",
     ("garmin\\garmin_personal_api.py", "fetch_range"): "PERSONAL-UNWIRED: part of the access API, no caller in the app yet (the day run asks range endpoints one day at a time with fetch_day), tested in tests/test_personal_api.py",
-    ("garmin\\garmin_redact.py", "clear_secrets"): "PERSONAL-UNWIRED: the counterpart of register_secret, no caller in the app yet, tested in tests/test_redact.py",
+    ("garmin\\garmin_redact.py", "clear_secrets"): "PERSONAL-UNWIRED: API without a caller: the counterpart of register_secret, tested in tests/test_redact.py",
+    ("garmin\\build_variant.py", "REQUIREMENTS_BY_VARIANT"): "PERSONAL-UNWIRED: read by compiler/select_variant.py when the file runs as a script and by tests/test_variant.py; no program code reads it (P6a)",
+    ("garmin\\garmin_personal_lock.py", "LOCK_STATES"): "PERSONAL-UNWIRED: the four state words of the lock, tested in tests/test_personal_lock.py; the callers (run_personal, commit) compare the words busy and held directly",
 }

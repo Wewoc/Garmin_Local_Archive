@@ -29,6 +29,7 @@ from support import check, section, summary
 
 import atomic_io as aio  # noqa: E402
 import garmin_personal_adapter as ad  # noqa: E402
+import garmin_personal_lock as plock  # noqa: E402
 import garmin_personal_writer as pw  # noqa: E402
 import garmin_quality as quality  # noqa: E402
 import garmin_writer as gwr  # noqa: E402
@@ -429,10 +430,16 @@ with _isolated_log_env("personal_writer") as base, _cfg_values(
     check("module level: standard library, atomic_io and garmin_density only (both leaf modules, both used)",
           set(top) <= set(__import__("sys").stdlib_module_names) | {"atomic_io", "garmin_density"} and {"atomic_io", "garmin_density"} <= set(top))
     forbidden_calls = {"write_text", "write_bytes", "replace", "rename", "unlink", "mkdir", "rmdir", "open", "remove", "makedirs"}
+    lock_fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "lock_path"]
+    in_lock_fn = {id(c) for n in lock_fn for c in ast.walk(n)}
     found = sorted({(n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id) for n in ast.walk(tree)
                     if isinstance(n, ast.Call) and isinstance(n.func, (ast.Attribute, ast.Name))
+                    and id(n) not in in_lock_fn
                     and (n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id) in forbidden_calls})
-    check("no direct file writing in the module: every write goes through atomic_io", found == [])
+    check("no direct file writing in the module: every write goes through atomic_io (the one exception is the folder made in lock_path)", found == [])
+    lock_calls = sorted((c.func.attr if isinstance(c.func, ast.Attribute) else c.func.id) for fn in lock_fn for c in ast.walk(fn)
+                        if isinstance(c, ast.Call) and isinstance(c.func, (ast.Attribute, ast.Name)))
+    check("lock_path makes the folder personal/ and nothing else (one mkdir, no file is written)", len(lock_fn) == 1 and lock_calls == ["mkdir"])
     check("the guard looks at something (aio.write_atomic is called)",
           any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "write_atomic" for n in ast.walk(tree)))
 
@@ -1516,5 +1523,46 @@ with _isolated_log_env("personal_writer") as base, _cfg_values(
           all(pw.day_file_path(wh, DAY) is None for wh in _bad_which))
     check("day_file_path reads and creates nothing: no folder exists after the calls", not cfg.PERSONAL_DIR.exists())
     check("day_file_path is named in the public list of the module docstring", "day_file_path(which, d)" in pw.__doc__)
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    section("P6c-2 lock_path: the place of the lock file against two runs")
+    _fresh()
+    shutil.rmtree(cfg.PERSONAL_DIR, ignore_errors=True)
+    path = pw.lock_path()
+    check("lock_path: personal/ + the name of the constant (not a text of its own), the folder was made, the file was not",
+          path == cfg.PERSONAL_DIR / cfg.PERSONAL_LOCK_FILE_NAME and cfg.PERSONAL_DIR.is_dir() and not path.exists())
+    check("a second call is the same path and does no harm", pw.lock_path() == path)
+    with _cfg_values(PERSONAL_LOCK_FILE_NAME="other.lock"):
+        check("the name of the file is the constant of the configuration, not a text of its own", pw.lock_path().name == "other.lock")
+    (cfg.PERSONAL_DIR / "raw").mkdir(exist_ok=True)
+    before = sorted(q.name for q in cfg.PERSONAL_DIR.rglob("*"))
+    pw.lock_path()
+    check("an existing folder and what it holds are left as they are", sorted(q.name for q in cfg.PERSONAL_DIR.rglob("*")) == before)
+    shutil.rmtree(cfg.PERSONAL_DIR, ignore_errors=True)
+    cfg.PERSONAL_DIR.write_text("a file where the folder should be", encoding="utf-8")
+    try:
+        path = pw.lock_path()
+        raised = None
+    except Exception as e:  # noqa: BLE001
+        raised = e
+    check("a file where the folder should be: no exception (try_lock reads it as unavailable), the same path is returned",
+          raised is None and path == cfg.PERSONAL_DIR / cfg.PERSONAL_LOCK_FILE_NAME)
+    cfg.PERSONAL_DIR.unlink()
+    with patch.object(type(cfg.PERSONAL_DIR), "mkdir", side_effect=PermissionError("no")):
+        try:
+            path = pw.lock_path()
+            raised = None
+        except Exception as e:  # noqa: BLE001
+            raised = e
+    check("a folder that cannot be made (PermissionError): no exception, the path is returned", raised is None and path.name == cfg.PERSONAL_LOCK_FILE_NAME)
+    _fresh()
+    pw.lock_path()
+    pw.write_day(DAY, {"x": [1]}, {"date": DAY, "user_summary": {"totalSteps": 7}})
+    with plock.try_lock(pw.lock_path()):
+        st = pw.check_store()
+    check("the lock file in personal/ is not a day: check_store does not report it, list_days does not list it",
+          st["failed"] is False and pw.list_days() == [DAY] and pw.list_source_days() == [DAY])
+    check("describe_container_path does not know the lock file (the mirror container does not pack it)",
+          pw.describe_container_path(f"garmin_data/personal/{cfg.PERSONAL_LOCK_FILE_NAME}") is None)
 
 summary()

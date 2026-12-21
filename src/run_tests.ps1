@@ -95,6 +95,13 @@ Run-And-Tee "python" @("tests/test_personal_day.py")              "test_personal
 Run-And-Tee "python" @("tests/test_personal_orchestrator.py")     "test_personal_orchestrator.py"      # v1.7.9.3 — the Personal run: days, connect, loop, marks (P2c-2b-2)
 Run-And-Tee "python" @("tests/test_personal_finish.py")           "test_personal_finish.py"            # v1.7.9.4 — after the Personal run: summary, entry and mark of the Personal days (P3c-2b)
 Run-And-Tee "python" @("tests/test_personal_force.py")            "test_personal_force.py"             # v1.7.9.6 — the Personal Force-Refetch: preview, commit, finish (P5c-1, P5c-2b)
+Run-And-Tee "python" @("tests/test_personal_lock.py")             "test_personal_lock.py"              # v1.7.9.7 — the lock against two runs that write the Personal store (P6c-1)
+Run-And-Tee "python" @("tests/test_session_log.py")              "test_session_log.py"               # v1.7.9.7 — the session log file of one run (P6e-1)
+Run-And-Tee "python" @("tests/test_personal_entry.py")            "test_personal_entry.py"            # v1.7.9.7 — the entry point of the Personal run (P6e-1)
+Run-And-Tee "python" @("tests/test_personal_force_run.py")        "test_personal_force_run.py"        # v1.7.9.7 — the flow of the Personal Force-Refetch (P6f-1)
+Run-And-Tee "python" @("tests/test_variant.py")                  "test_variant.py"                    # v1.7.9.7 — the variant constant, the selection script and the two requirements files (P6a)
+Run-And-Tee "python" @("tests/test_key_status.py")               "test_key_status.py"                 # v1.7.9.7 — the state of the stored Personal API key for the key mask (P6d-1)
+Run-And-Tee "python" @("tests/test_archive_env.py")              "test_archive_env.py"                # v1.7.9.7 — the shared pre-step: set GARMIN_OUTPUT_DIR, reload garmin_config (before the key mask)
 Run-And-Tee "python" @("tests/test_api_capability.py")          "test_api_capability.py"
 Run-And-Tee "python" @("tests/test_normalizer.py")          "test_normalizer.py"
 Run-And-Tee "python" @("tests/test_validator.py")          "test_validator.py"
@@ -148,6 +155,11 @@ Run-And-Tee "python" @("tests/test_export.py")          "test_export.py"
 Run-And-Tee "python" @("tests/test_app_logic.py")       "test_app_logic.py"
 Run-And-Tee "python" @("tests/test_updater.py")         "test_updater.py"
 Run-And-Tee "pytest"  @("tests/test_qt_app.py", "-v")   "test_qt_app.py"
+Run-And-Tee "pytest"  @("tests/test_home_isolated.py", "-v")   "test_home_isolated.py"
+Run-And-Tee "pytest"  @("tests/test_key_mask.py", "-v")   "test_key_mask.py"
+Run-And-Tee "pytest"  @("tests/test_key_mask_wiring.py", "-v")   "test_key_mask_wiring.py"
+Run-And-Tee "pytest"  @("tests/test_personal_sync.py", "-v")   "test_personal_sync.py"
+Run-And-Tee "pytest"  @("tests/test_force_refetch_personal.py", "-v")   "test_force_refetch_personal.py"
 Run-And-Tee "pytest"  @("tests/test_diary_panel.py", "-v") "test_diary_panel.py"   # DIARY v1.7.8 — removable
 Run-And-Tee "pytest"  @("tests/test_cloud_llm.py", "-v")            "test_cloud_llm.py"
 Run-And-Tee "pytest"  @("tests/test_mcp_tool_chat.py", "-v")        "test_mcp_tool_chat.py"

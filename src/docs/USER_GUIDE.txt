@@ -38,6 +38,31 @@ GARMIN ACCOUNT
   Password    Your Garmin Connect password
               (stored in Windows Credential Manager, not in a text file)
 
+PERSONAL API KEY (variant B only)
+  If you run the source code in variant B (the official Garmin
+  Personal API), the Settings tab shows a section "Personal API key"
+  instead of using Email and Password:
+    Key         paste the key you created at Garmin, choose how long
+                it lasts (or an exact date), click "Save key"
+    Test        "Test connection" asks the Personal API once
+    Remove      "Remove key" asks first; the key is gone afterwards
+  The key is never shown again and never written to a log, mirror
+  or backup. It is personal: use it only with your own tools and
+  never give it away.
+  While a sync or another run is going, the buttons of this section
+  answer "Another operation is still running; please wait." and do
+  nothing; try again when the run has finished.
+  In variant B, Sync Garmin and the Daily Sync fetch through the
+  Personal API without the steps of the library variant (no connection
+  test, no repair questions, no live fetch, no background timer).
+  Every run writes its own session log in log/recent/ (a copy in
+  log/fail/ after a failed or incomplete run). A second run at the
+  same time does nothing and says so.
+  What variant B does not deliver (training status and readiness,
+  race predictions, the stress, breathing and 15-minute step curves,
+  curves older than 123 days, floors and distance): see the table
+  in README.md, section "Personal API (variant B, source code only)".
+
 DATA FOLDER
   Folder for the local archive — e.g. C:\Garmin\Data
   The folder is created automatically on first sync.
@@ -401,7 +426,10 @@ if that day's data is wrong or incomplete (e.g. a Bluetooth dropout
 during sync). Force Refetch deliberately re-downloads a single day,
 bypassing that protection.
 
-Settings -> Data Collection -> "Force Refetch" opens a calendar dialog:
+Settings -> Data Collection -> "Force Refetch" opens a calendar dialog
+(in variant B the same dialogs fetch through the Personal API; days
+that cannot be written are left out of the review, and if a stop ends
+the fetch, the days fetched so far are still offered):
 
 1. Select dates
    Click days to toggle them in/out. Each day's current quality is
@@ -833,6 +861,13 @@ update or the server start comes first.
 Prerequisite: the app must be configured at least once (email,
 password, folder, location saved) before `daily_update` can run.
 Running it before setup results in a hard stop with a clear message.
+Variant B (v1.7.9.7): the Personal API key replaces email and
+password. `daily_update` runs the Personal run (exit code 0 = ok, 3 =
+a step failed; days that could not be completed only give a warning
+line), skips gap detection and the version check, does not run the
+data update (a summary schema that is outdated stops the run with
+exit code 1 and a line in the log), and still builds context and
+dashboards. A second run at the same time does nothing and says so.
 
 After updating the app: a fresh build occasionally causes Garmin to
 reject the saved token on the next login, sometimes paired with a

@@ -34,6 +34,7 @@ import logging
 import random
 import time
 
+import build_variant
 import garmin_config as cfg
 import garmin_utils as utils
 
@@ -228,6 +229,13 @@ def login(on_key_required=None, on_token_expired=None, on_mfa_required=None,
                              Returns True to proceed, False to cancel.
                              If None (e.g. headless/standalone), SSO starts automatically.
     """
+    # Variant B (the official Personal API) has no garminconnect login: stop before the library is imported and before
+    # anything is read or written (v1.7.9.7, P6b-1). In variant A the check returns None and nothing changes. The entry
+    # points of the app answer earlier and in plain words; this is the hard stop for a way that was forgotten.
+    notice = build_variant.a_only_notice("Login")
+    if notice is not None:
+        raise GarminLoginError(notice)
+
     try:
         from garminconnect import Garmin
     except ImportError:
