@@ -86,7 +86,7 @@ Public functions:
 
 garmin_config is imported inside the functions (not at module level): the test suite sets
 GARMIN_OUTPUT_DIR and reloads the config after this module is first imported. Standard library and
-atomic_io only; atomic_io is in garmin/, which is the only project folder on sys.path of the collector
+atomic_io and garmin_density only (both leaf modules); both are in garmin/, which is the only project folder on sys.path of the collector
 subprocess.
 """
 
@@ -96,6 +96,7 @@ import re
 from datetime import datetime
 
 import atomic_io as aio
+import garmin_density as density
 
 log = logging.getLogger(__name__)
 
@@ -188,12 +189,9 @@ def _list(folder, prefix):
 
 
 def _value_count(node):
-    """The number of values in a parsed JSON: anything but None, "", [] and {}; containers count by their content."""
-    if isinstance(node, dict):
-        return sum(_value_count(v) for v in node.values())
-    if isinstance(node, (list, tuple)):
-        return sum(_value_count(v) for v in node)
-    return 0 if node is None or node == "" else 1
+    """The number of values in a parsed JSON: anything but None, "", [] and {}; containers count by their content.
+    The one copy of the count lives in garmin_density.value_count (v1.7.9.4, P3a); this name stays for the callers."""
+    return density.value_count(node)
 
 
 def _envelope(date_str, fetched_at, key, content):

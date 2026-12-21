@@ -17,7 +17,7 @@ raw is the canonical truth.
 Covered checks (reconstructability principle — KONZEPT §3):
   #1  raw without quality_log entry      (orphan — processed but not logged)
   #3  source without raw                 (raw rebuildable from existing source)
-  #5  summary without raw or export data (orphan summary — source raw gone)
+  #5  summary without raw, export data or Personal day (orphan summary — source raw gone)
   #7  raw or export data without summary (derived file missing — rebuildable)
   #8  bulk file lost                     (v1.7.6.2: the quality log marks the day as one with
                                           bulk data — entry["bulk"]["intraday"] / ["aggregates"] —
@@ -38,6 +38,14 @@ summary is the last copy of the resolved export values and must not be removed (
 repair restores the file instead. The check looks at file names and at the marks of the
 quality log only; a damaged file is not detected, and a day without a quality-log entry has
 no mark.
+
+A "Personal day" (v1.7.9.4, P3c-1) is a day with a file in the Personal store's day folder
+(personal/raw). The summary of such a day is made from that file (garmin_writer.rebuild_summary;
+the Personal run calls it from P3c-2 on), also when the day has no raw file and no export data,
+so that summary is no orphan (#5) and the repair, which removes the orphans, must not remove it.
+Like the aggregates, only the file name counts: a damaged Personal file still protects its
+summary. The content of the Personal store is for the silo check of P4; a Personal day
+without a summary is not a finding #7 here.
 
 #9 has two sources of evidence for a lost original (bulk/source/<xx>/<hash>.fit or .json):
   - the intraday day files: every one is read for its source_files (nothing else is read) and the
@@ -149,6 +157,13 @@ def _collect_bulk_day_dates() -> set[date]:
     """Returns the set of dates with a file in the bulk store's intraday folder (v1.7.6.2),
     from the file names only."""
     return _collect_dates_in(cfg.BULK_RAW_DIR, cfg.BULK_FILE_PREFIX)
+
+
+def _collect_personal_dates() -> set[date]:
+    """Returns the set of dates with a day file in the Personal store (personal/raw, v1.7.9.4),
+    from the file names only. Inline like the other collectors (Leaf Node: no import of
+    garmin_personal_writer). The source folder and the counter file are not looked at."""
+    return _collect_dates_in(cfg.PERSONAL_RAW_DIR, cfg.PERSONAL_FILE_PREFIX)
 
 
 def _collect_bulk_marks() -> tuple[set[date], set[date]]:
@@ -323,8 +338,8 @@ def check_silos() -> dict:
     {
       "raw_without_quality":  [date, ...],   # #1 — orphan raw, no quality_log entry
       "source_without_raw":   [date, ...],   # #3 — source file without matching raw
-      "summary_without_raw":  [date, ...],   # #5 — orphan summary: no raw, no export data, and the
-                                             #      log does not mark the day as having export data
+      "summary_without_raw":  [date, ...],   # #5 — orphan summary: no raw, no export data, no Personal day
+                                             #      file, and the log does not mark the day as having export data
       "raw_without_summary":  [date, ...],   # #7 — raw or export data exists, summary missing
       "bulk_lost_intraday":   [date, ...],   # #8 — marked bulk.intraday in the log, file missing
       "bulk_lost_aggregates": [date, ...],   # #8 — marked bulk.aggregates in the log, file missing
@@ -380,10 +395,12 @@ def check_silos() -> dict:
     bulk_originals_missing = sorted((_collect_original_refs() | backup_fit) - _collect_original_fit_hashes())
     bulk_json_originals_missing = sorted(backup_json - _collect_original_json_hashes())
 
-    # ── #5: summary without raw (and without export data) ──────────────────────
+    # ── #5: summary without raw (and without export data, and without a Personal day) ──
     # A day whose aggregates file is lost is not an orphan (F-10): its summary holds the
     # export values, and the repair restores the file (#8) instead of removing the summary.
-    summary_without_raw = sorted(summary_dates - raw_dates - aggregate_dates - set(bulk_lost_aggregates))
+    # A day the Personal store holds is not an orphan either (P3c-1): the Personal run made its summary.
+    personal_dates = _collect_personal_dates()
+    summary_without_raw = sorted(summary_dates - raw_dates - aggregate_dates - set(bulk_lost_aggregates) - personal_dates)
 
     # ── #7: raw (or export data) without summary ───────────────────────────────
     raw_without_summary = sorted((raw_dates | aggregate_dates) - summary_dates)

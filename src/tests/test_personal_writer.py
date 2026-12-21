@@ -419,7 +419,8 @@ with _isolated_log_env("personal_writer") as base, _cfg_values(
     top = [n.split(".")[0] for node in tree.body
            for n in ([a.name for a in node.names] if isinstance(node, ast.Import)
                      else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])]
-    check("module level: standard library and atomic_io only", set(top) <= set(__import__("sys").stdlib_module_names) | {"atomic_io"} and "atomic_io" in top)
+    check("module level: standard library, atomic_io and garmin_density only (both leaf modules, both used)",
+          set(top) <= set(__import__("sys").stdlib_module_names) | {"atomic_io", "garmin_density"} and {"atomic_io", "garmin_density"} <= set(top))
     forbidden_calls = {"write_text", "write_bytes", "replace", "rename", "unlink", "mkdir", "rmdir", "open", "remove", "makedirs"}
     found = sorted({(n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id) for n in ast.walk(tree)
                     if isinstance(n, ast.Call) and isinstance(n.func, (ast.Attribute, ast.Name))

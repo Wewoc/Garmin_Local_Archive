@@ -41,6 +41,9 @@ Responsibilities:
   - Mark days that are in the personal store (record_personal_days, v1.7.9.3 —
     sets only entry["personal"] and last_checked of a day with an entry, never
     creates an entry, caller saves)
+  - Create the entry of a day that only the personal store holds
+    (record_personal_entries, v1.7.9.4 — source "personal", never changes an
+    existing entry, caller saves)
 
 All other modules receive quality data as a plain dict parameter — they
 never read or write quality_log.json directly.
@@ -52,7 +55,8 @@ Implementation is split across garmin/quality/ sub-modules:
   _maint.py  — QUALITY_RANK, _upsert_quality, _set_first_day,
                set_unknown_device_name, touch_last_checked, record_bulk_intraday,
                unmarked_bulk_days, catch_up_bulk_intraday, record_bulk_aggregates,
-               catch_up_bulk_aggregates, record_personal_days, empty_answer_count, should_catch_up,
+               catch_up_bulk_aggregates, record_personal_days, record_personal_entries,
+               empty_answer_count, should_catch_up,
                record_empty_answer, reset_empty_answers, recheck_is_open
   _stats.py  — get_archive_stats
 
@@ -102,6 +106,7 @@ from quality._maint import (
     catch_up_bulk_intraday,
     catch_up_bulk_aggregates,
     record_personal_days,
+    record_personal_entries,
     record_field_backfill_failure,
     record_field_backfill_failures,
     record_device_from_files,

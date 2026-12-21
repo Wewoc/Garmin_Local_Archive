@@ -939,6 +939,132 @@ with _isolated_log_env("personal_mark_survives"):
     check("record_personal_days: a later regular upsert of the same day (Build A fetches again) keeps the mark",
           quality._load_quality_log()["days"][0]["personal"] == {"fetched": _tl_today})
 
+# record_personal_entries (v1.7.9.4, P3c-2a) — the entry of a day only the personal store holds; never changes an existing entry
+import inspect as _inspect_pe
+_pe_yesterday = date.fromordinal(date.today().toordinal() - 1)
+
+
+def _pe_item(day, label="high", fields=None):
+    return {"day": day, "label": label, "fields": fields}
+
+
+_pe = json.loads(json.dumps(_tl_orig))
+_pe_n = len(_pe["days"])
+_pe_fields = {"steps": "high", "_downgrade_reasons": {"sleep": "x"}}
+_pe_fields_before = json.loads(json.dumps(_pe_fields))
+with patch.object(sys.modules["quality._io"], "_save_quality_log") as _pe_sv:
+    _pe_r = quality.record_personal_entries(_pe, [_pe_item("2030-01-01", "high", _pe_fields)])
+    _pe_new = _pe["days"][-1]
+    check("record_personal_entries: a day without an entry is created, the result says created 1",
+          _pe_r == {"created": 1, "existing": 0, "skipped": 0} and len(_pe["days"]) == _pe_n + 1 and _pe_new["date"] == "2030-01-01")
+    check("record_personal_entries: source personal, write False, label and reason as given, recheck False, attempts 0, last_checked today, no device",
+          _pe_new["source"] == "personal" and _pe_new["write"] is False and _pe_new["quality"] == "high"
+          and _pe_new["reason"] == "Quality: high \u2014 Personal API" and _pe_new["recheck"] is False and _pe_new["attempts"] == 0
+          and _pe_new["last_checked"] == _tl_today and _pe_new["last_attempt"] is None
+          and _pe_new["device_id"] is None and _pe_new["device_name"] == "")
+    check("record_personal_entries: no validator keys, no personal mark (that is record_personal_days), no bulk mark",
+          not any(k in _pe_new for k in ("validator_result", "validator_issues", "validator_schema_version", "personal", "bulk", "backfilled_fields")))
+    check("record_personal_entries: fields are a copy; the downgrade reasons go to field_downgrades; the caller's dict is not changed",
+          _pe_new["fields"] == {"steps": "high"} and _pe_new["field_downgrades"] == {"sleep": "x"}
+          and _pe_fields == _pe_fields_before and _pe_new["fields"] is not _pe_fields)
+    check("record_personal_entries: the older entries are not touched", _pe["days"][:_pe_n] == _tl_orig["days"])
+
+    _pe2 = {"days": []}
+    quality.record_personal_entries(_pe2, [_pe_item(_pe_yesterday, "standard", {"steps": "standard"}), _pe_item("2019-01-02", "high", None)])
+    check("record_personal_entries: a standard day of yesterday gets recheck False (prev_high False), a date object is as good as the ISO text",
+          _pe2["days"][0]["date"] == _pe_yesterday.isoformat() and _pe2["days"][0]["quality"] == "standard"
+          and _pe2["days"][0]["recheck"] is False and quality.recheck_is_open(_pe2["days"][0]) is False)
+    check("record_personal_entries: fields None gives an entry without a fields key", "fields" not in _pe2["days"][1])
+
+    # an entry that exists stays exactly as it is, whatever its source, label or age
+    _pe_ex = {"days": [
+        {"date": "2019-01-01", "quality": "failed", "source": "api", "write": False, "recheck": True, "attempts": 2,
+         "last_checked": "2020-01-01", "last_attempt": "2020-01-01T10:00:00", "device_id": None, "device_name": ""},
+        {"date": "2019-01-02", "quality": "high", "source": "bulk", "write": False, "recheck": False, "attempts": 0,
+         "last_checked": "2020-01-02", "last_attempt": None, "device_id": "d1", "device_name": "W", "fields": {"steps": "high"}},
+        {"date": "2019-01-03", "quality": "standard", "source": "personal", "write": False, "recheck": False, "attempts": 0,
+         "last_checked": "2020-01-03", "last_attempt": None, "device_id": None, "device_name": ""}]}
+    _pe_ex_orig = json.loads(json.dumps(_pe_ex))
+    _pe_ex_r = quality.record_personal_entries(_pe_ex, [_pe_item("2019-01-01", "high", {"a": "high"}), _pe_item("2019-01-02", "standard", {}),
+                                                        _pe_item("2019-01-03", "high", {"b": "high"})])
+    check("record_personal_entries: existing entries (failed/api, high/bulk, standard/personal) stay byte-equal, counted as existing 3",
+          _pe_ex_r == {"created": 0, "existing": 3, "skipped": 0} and _pe_ex == _pe_ex_orig)
+
+    # what is skipped
+    _pe3 = {"days": []}
+    _pe_bad_items = [_pe_item("2019-01-01", "failed"), _pe_item("2019-01-02", "low"), _pe_item("2019-01-03", None), _pe_item("2019-01-04", ""),
+                     _pe_item("2019-01-05", 5), _pe_item("2019-01-06", ["high"]), _pe_item("2019-01-07", "HIGH"),
+                     _pe_item("2019-01-08", "high", ["x"]), _pe_item("2019-01-09", "high", "x"),
+                     _pe_item(_dt_pd.datetime(2026, 1, 1, 10, 0)), _pe_item("2026-W01-1"), _pe_item("20260101"), _pe_item(" 2026-01-01"),
+                     _pe_item("2026-1-1"), _pe_item("2026-02-30"), _pe_item(None), _pe_item(20260101), _pe_item(b"2026-01-01"),
+                     "2019-01-10", None, 7, ["2019-01-11", "high"], {"label": "high"}, {"day": "2019-01-12"}]
+    with patch.object(sys.modules["quality._maint"], "log") as _pe_log:
+        _pe3_r = quality.record_personal_entries(_pe3, _pe_bad_items)
+    check("record_personal_entries: a label but high/standard, fields neither dict nor None, a day that is no calendar day and an item that is no dict are all skipped (%d), nothing is created" % len(_pe_bad_items),
+          _pe3_r == {"created": 0, "existing": 0, "skipped": len(_pe_bad_items)} and _pe3 == {"days": []})
+    _pe_msg = " ".join(str(c.args[0]) for c in _pe_log.warning.call_args_list)
+    check("record_personal_entries: the skip is logged once, with the number and without any of the values",
+          _pe_log.warning.call_count == 1 and str(len(_pe_bad_items)) in _pe_msg and "2026-W01-1" not in _pe_msg and "2026-02-30" not in _pe_msg)
+    with patch.object(sys.modules["quality._maint"], "log") as _pe_log2:
+        quality.record_personal_entries({"days": []}, [_pe_item("2019-01-01")])
+    check("record_personal_entries: nothing is logged when nothing is skipped", _pe_log2.warning.call_count == 0)
+
+    # a day listed twice is handled once, the first item wins; a generator is accepted; an empty list changes nothing
+    _pe4 = {"days": [{"date": "2019-01-05", "quality": "high", "source": "api"}]}
+    _pe4_r = quality.record_personal_entries(_pe4, (i for i in [_pe_item(date(2019, 1, 1), "high", {"a": "high"}), _pe_item("2019-01-01", "standard", {"a": "standard"}),
+                                                                 _pe_item("2019-01-05"), _pe_item(date(2019, 1, 5))]))
+    check("record_personal_entries: a day listed twice is created once (the first item wins), an existing day listed twice counts once",
+          _pe4_r == {"created": 1, "existing": 1, "skipped": 0} and len(_pe4["days"]) == 2
+          and _pe4["days"][1]["date"] == "2019-01-01" and _pe4["days"][1]["quality"] == "high" and _pe4["days"][1]["fields"] == {"a": "high"})
+    check("record_personal_entries: an empty list creates nothing and reports nothing",
+          quality.record_personal_entries({"days": []}, []) == {"created": 0, "existing": 0, "skipped": 0})
+    _pe_again = quality.record_personal_entries(_pe4, [_pe_item("2019-01-01", "high", {"a": "high"})])
+    check("record_personal_entries: a second call with the same day creates nothing (idempotent)",
+          _pe_again == {"created": 0, "existing": 1, "skipped": 0} and len(_pe4["days"]) == 2)
+
+    # the first VALID item of a day wins (an invalid item never blocks a later valid one); bad items after good ones are skipped too
+    _pe5 = {"days": []}
+    _pe5_r = quality.record_personal_entries(_pe5, [_pe_item("2019-02-01", "failed"), _pe_item("2019-02-01", "standard", {"a": "standard"}),
+                                                    _pe_item("2019-02-02", "high", {"b": "high"}), _pe_item("2019-02-03", "failed"),
+                                                    _pe_item("2019-02-04", "low"), _pe_item("2019-02-05", "high", ["x"])])
+    check("record_personal_entries: an invalid first item does not block a valid second one of the same day; a bad label or bad fields after a good item are skipped",
+          _pe5_r == {"created": 2, "existing": 0, "skipped": 4} and [e["date"] for e in _pe5["days"]] == ["2019-02-01", "2019-02-02"]
+          and _pe5["days"][0]["quality"] == "standard" and _pe5["days"][0]["fields"] == {"a": "standard"})
+    _pe_std = {"steps": "standard"}
+    _pe6 = {"days": []}
+    quality.record_personal_entries(_pe6, [_pe_item("2019-02-06", "standard", _pe_std)])
+    check("record_personal_entries: the fields of a standard day are a copy too (not the caller's dict)",
+          _pe6["days"][0]["fields"] == _pe_std and _pe6["days"][0]["fields"] is not _pe_std)
+
+    # a log whose days is missing or not a list raises TypeError, nothing else is touched
+    _pe_ok = True
+    for _pe_bad_log in ({"a": 1}, {"days": None}, {"days": {"a": 1}}, {"days": "2019-01-01"}, {"days": 5}, None, [], "x"):
+        try:
+            quality.record_personal_entries(_pe_bad_log, [_pe_item("2019-01-01")])
+        except TypeError:
+            pass
+        else:
+            _pe_ok = False
+            break
+    check("record_personal_entries: a log without days, with days that is no list, or that is no dict raises TypeError", _pe_ok)
+    _pe_src = _inspect_pe.getsource(quality.record_personal_entries).split('"""')[2]     # the code after the docstring
+    check("record_personal_entries: never saves (the caller saves once) and never takes the lock",
+          _pe_sv.call_count == 0 and "QUALITY_LOCK" not in _pe_src and "_save_quality_log" not in _pe_src)
+
+# the entry survives save and load as a normal entry, the log is not flagged as damaged, and the mark of the personal store can be put on it
+with _isolated_log_env("personal_entry_survives"):
+    _pel = {"first_day": "2019-01-01", "devices": [], "days": []}
+    quality.record_personal_entries(_pel, [_pe_item("2019-01-01", "high", {"steps": "high"})])
+    _pel_sum = quality._compute_checksum(_pel)
+    quality._save_quality_log(_pel)
+    _pel_loaded = quality._load_quality_log()
+    check("record_personal_entries: the entry survives save and load, the log is not flagged as damaged, the checksum is the stored one",
+          len(_pel_loaded["days"]) == 1 and _pel_loaded["days"][0]["source"] == "personal" and _pel_loaded["days"][0]["write"] is False
+          and _pel_loaded["integrity_warnings"] == [] and _pel_loaded["_checksum"] == _pel_sum)
+    check("record_personal_entries: record_personal_days marks the new entry afterwards (the order the finish step uses)",
+          quality.record_personal_days(_pel_loaded, ["2019-01-01"]) == {"marked": 1, "no_entry": 0, "skipped": 0}
+          and _pel_loaded["days"][0]["personal"] == {"fetched": _tl_today})
+
 # E17: a per-day field the log does not know survives load, save and the regular upsert
 with _isolated_log_env("bulk_field_e17"):
     _e17 = {"first_day": "2019-01-01", "devices": [], "days": [
@@ -1225,6 +1351,18 @@ _case4m("steps: empty list + total steps -> medium",
 _case4m("steps: text -> failed", {"steps": "abc"}, {})
 _case4m("steps: dict -> failed", {"steps": {"a": 1}}, {})
 
+# Pin of the actual state (concept 10.8, P3.6): a scaffold array of intraday bins without a measured value counts
+# as "high" for the steps field, because the label only asks "list not empty". This does not say it is right; a
+# change of the label is its own step and turns these checks red on purpose.
+_SK4M = [{"startGMT": "2024-01-01T08:00:00.0", "endGMT": "2024-01-01T08:15:00.0", "steps": 0, "pushes": 0}] * 95
+_SKN4M = [{"startGMT": "2024-01-01T08:00:00.0", "endGMT": "2024-01-01T08:15:00.0", "steps": None, "pushes": None}] * 95
+_case4m("steps scaffold: 95 bins with 0 steps -> high (pin of the actual state, concept 10.8)",
+        {"steps": _SK4M}, {"steps": "high"})
+_case4m("steps scaffold: 95 bins with None -> high (pin of the actual state, concept 10.8)",
+        {"steps": _SKN4M}, {"steps": "high"})
+_case4m("steps scaffold + total steps 0 -> steps high, stats medium (pin of the actual state, concept 10.8)",
+        {"steps": _SK4M, "stats": {"totalSteps": 0}}, {"steps": "high", "stats": "medium"})
+
 # -- body battery: own array, stress array, parseable as [ts, status, value] ---------------------------------------------------
 _case4m("body_battery: one triplet -> high",
         {"body_battery": {"bodyBatteryValuesArray": [[0, "M", 50]]}}, {"body_battery": "high"})
@@ -1334,8 +1472,24 @@ for _name, _raw, _label in [
     ("other user_summary keys only", {"user_summary": {"x": 1}}, "standard"),
     ("nothing", {}, "failed"),
     ("text stats and user_summary", {"stats": "abc", "user_summary": "def"}, "failed"),
+    # Pin of the actual state (concept 10.8, P3.6): the top-level label does not look at values either.
+    ("steps scaffold alone (steps do not feed the top-level label)", {"steps": _SK4M}, "failed"),
+    ("steps scaffold + total steps", {"steps": _SK4M, "stats": {"totalSteps": 0}}, "standard"),
+    ("heart-rate array without a value", {"heart_rates": {"heartRateValues": [[0, None], [1, None]]}}, "high"),
+    ("stress array without a value", {"stress": {"stressValuesArray": [[0, None]]}}, "high"),
+    ("heart-rate flat list", {"heart_rates": {"heartRateValues": [60, 62]}}, "high"),
 ]:
     check(f"4m assess_quality — {_name} -> {_label}", quality.assess_quality(_raw) == _label)
+
+# Pin of the actual state (concept 10.8, P3.6): the top-level label can be "high" while the field label of the same
+# day already says "low" with a downgrade reason.
+for _name, _raw, _field in [
+    ("heart-rate array without a value", {"heart_rates": {"heartRateValues": [[0, None], [1, None]]}}, "heart_rates"),
+    ("stress array without a value", {"stress": {"stressValuesArray": [[0, None]]}}, "stress"),
+]:
+    _fl = quality.assess_quality_fields(_raw)
+    check(f"4m assess_quality — {_name}: day label high while the field label is low (pin, concept 10.8)",
+          quality.assess_quality(_raw) == "high" and _fl[_field] == "low" and _field in _fl.get(_DG4M, {}))
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  4n. garmin_quality._io — checksums, load migrations, device table, save and
@@ -2026,6 +2180,26 @@ check("4p stats: an empty log -> zeros and None",
       and _s["last_api"] is None and _s["last_bulk"] is None)
 _s = _stats4p([{"date": "2024-03-01", "quality": "high"}])
 check("4p stats: one day -> 100 %, 0 missing", (_s["coverage_pct"], _s["missing"]) == (100, 0))
+
+# P3c-3 Ist-Stand (P3.3a point 3, decision D5 of 2026-12-06): what get_archive_stats does with entries of source 'personal'. Nothing in
+# get_archive_stats is changed for Personal days; a 'last_personal' key (or another reading) is decided with P3d/P6.
+_s = _stats4p([{"date": "2024-01-01", "quality": "high", "source": "api"},
+               {"date": "2024-01-03", "quality": "high", "source": "personal"},
+               {"date": "2024-01-05", "quality": "standard", "source": "personal"},
+               {"date": "2024-01-08", "quality": "high", "source": "bulk"}])
+check("P3c-3 Ist-Stand (P3.3a point 3): Personal entries count in total and in the quality counters like any other source",
+      (_s["total"], _s["high"], _s["standard"], _s["failed"]) == (4, 3, 1, 0))
+check("P3c-3 Ist-Stand (P3.3a point 3): they count as present days for the range and the coverage (4 of 8 days)",
+      (_s["date_min"], _s["date_max"], _s["coverage_pct"], _s["missing"]) == ("2024-01-01", "2024-01-08", 50, 4))
+check("P3c-3 Ist-Stand (P3.3a point 3): last_api and last_bulk ignore them (a Personal day is neither)",
+      (_s["last_api"], _s["last_bulk"]) == ("2024-01-01", "2024-01-08"))
+_s = _stats4p([{"date": "2024-01-01", "quality": "high", "source": "api"}, {"date": "2024-01-20", "quality": "high", "source": "personal"}])
+check("P3c-3 Ist-Stand (P3.3a point 3): a Personal day as the newest day moves date_max (the context data reach to it) while last_api stays "
+      "at the API day and last_bulk is None",
+      (_s["date_max"], _s["last_api"], _s["last_bulk"], _s["coverage_pct"], _s["missing"]) == ("2024-01-20", "2024-01-01", None, 10, 18))
+check("P3c-3 Ist-Stand (P3.3a point 3): the result has no 'last_personal' key: exactly the twelve keys of today",
+      set(_s) == {"total", "high", "standard", "failed", "recheck", "missing", "date_min", "date_max", "coverage_pct",
+                  "last_api", "last_bulk", "integrity_warnings"})
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  4y. quality/_io — the files it writes (Block 8 (a), step 8). This part holds for the module before and after it writes

@@ -361,6 +361,25 @@ check("8b parse_device_date: text '0' is the epoch (Ist-Stand), number 0 is None
 check("8b extract_date: prefix repeated twice is not stripped twice -> None",
       utils.extract_date_from_filename(_p("garmin_raw_garmin_raw_2024-03-15.json")) is None)
 
+# P3c-3 Ist-Stand (P3.3a point 7, decision D5 of 2026-12-06): which days get_local_dates counts for a Personal day. Nothing is changed for
+# Personal days; whether the A sync should upgrade a Personal day like a bulk day is decided with the A/B switch (P6).
+_b = _fresh("gld_personal")
+(_b / "raw").mkdir()
+(_b / "summary").mkdir()
+(_b / "personal" / "raw").mkdir(parents=True)
+(_b / "summary" / "garmin_2024-06-01.json").write_text("{}")                           # a pure Personal day: summary/, no raw file
+(_b / "personal" / "raw" / "garmin_personal_2024-06-02.json").write_text("{}")         # a day that only the Personal silo holds
+(_b / "personal" / "raw" / "garmin_personal_2024-06-03.json").write_text("{}")         # the Personal silo AND a summary/ file
+(_b / "summary" / "garmin_2024-06-03.json").write_text("{}")
+_d, _c = _gld(_b / "raw")
+check("P3c-3 Ist-Stand (P3.3a point 7): a pure Personal day with a summary/ file and no raw file counts as local (so the A sync does not fetch it)",
+      date(2024, 6, 1) in _d and date(2024, 6, 3) in _d)
+check("P3c-3 Ist-Stand (P3.3a point 7): a file in personal/raw does not count (the Personal silo is not one of the three places looked at)",
+      date(2024, 6, 2) not in _d and _d == {date(2024, 6, 1), date(2024, 6, 3)})
+_d, _c = _gld(_b / "raw", {date(2024, 6, 1)})
+check("P3c-3 Ist-Stand (P3.3a point 7): only the recheck set takes a Personal day out of the local days (the caller builds that set)",
+      _d == {date(2024, 6, 3)})
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  1b / 2b. garmin_config and garmin_sync.resolve_date_range — environment,
 #           MCP server config file, mode dispatch (v1.7.4.0.3).

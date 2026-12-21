@@ -631,6 +631,64 @@ def record_personal_days(data: dict, days) -> dict:
     return {"marked": marked, "no_entry": len(wanted - seen), "skipped": skipped}
 
 
+def record_personal_entries(data: dict, items) -> dict:
+    """
+    Creates the quality-log entry of a day that only the personal store holds (garmin_data/personal,
+    v1.7.9.4, P3c-2a). It is the one way a pure Personal day gets an entry; the resolver wrote its
+    summary, this gives the day its place in the log (what the timers, the stats and the backup read).
+
+    `items`: iterable of {"day": date or "YYYY-MM-DD", "label": "high" | "standard", "fields": dict or
+    None}. For a day WITHOUT an entry (of any source) a new entry is created through _upsert_quality:
+    `source` "personal", `write` False (there is no raw/ file of Build A for the day), the reason
+    "Quality: <label> — Personal API", `fields` a shallow copy of the given dict (its values are shared), no validator result, no
+    device id, and `prev_high` False, so `recheck` stays False (Build B has no retry path of its own,
+    and an open recheck would only start the timers of Build A: the same rule as for the bulk entries).
+    A day that already has an entry (any source, any label) is left exactly as it is and counted as
+    "existing": this function never relabels, never changes a field, never raises a downgrade.
+
+    The label is the one the caller took from the Personal day alone (normalize + assess_quality). That
+    differs from the wording of the concept (decision 5: the label comes from the resolved content) for a
+    day that also has bulk aggregates and no entry yet; decided by the maintainer (P3c, D4).
+
+    An item is skipped, counted and logged once without its values when it is no dict, its `day` is no
+    calendar day (see _iso_day: a datetime, a week date, other digits, a blank, a number), its label is
+    anything but "high" or "standard" (never a "failed" entry: that would set `attempts` and `recheck`)
+    or its `fields` is neither a dict nor None. A day listed twice is handled once: the first VALID item wins (an invalid item never blocks a later
+    valid one of the same day).
+
+    Does NOT save and does NOT take QUALITY_LOCK: the caller holds the lock from load to save and saves
+    once. The mark `entry["personal"]` is not set here either (record_personal_days does that). A log
+    whose "days" is missing or not a list raises TypeError. Returns {"created": entries created,
+    "existing": days that already had an entry, "skipped": items skipped}.
+    """
+    entries = data.get("days") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise TypeError("record_personal_entries: the quality log's 'days' is not a list")
+    known = {entry.get("date") for entry in entries if isinstance(entry, dict)}
+    created, existing, skipped, handled = 0, 0, 0, set()
+    for item in items:
+        day_str = _iso_day(item.get("day")) if isinstance(item, dict) else None
+        label = item.get("label") if day_str is not None else None
+        fields = item.get("fields") if day_str is not None else None
+        if day_str is None or label not in ("high", "standard") or not (fields is None or isinstance(fields, dict)):
+            skipped += 1
+            continue
+        if day_str in handled:
+            continue
+        handled.add(day_str)
+        if day_str in known:
+            existing += 1
+            continue
+        _upsert_quality(data, date.fromisoformat(day_str), label, f"Quality: {label} — Personal API",
+                        written=False, source="personal",
+                        fields=dict(fields) if fields is not None else None,
+                        validator_result=None, prev_high=False)
+        created += 1
+    if skipped:
+        log.warning(f"  record_personal_entries: {skipped} item(s) are no day with the label high or standard, or carry fields that are no dict, and were skipped")
+    return {"created": created, "existing": existing, "skipped": skipped}
+
+
 def record_field_backfill_failure(data: dict, day: date, field: str) -> int:
     """
     Increments the failed-attempt counter for one field's backfill pass

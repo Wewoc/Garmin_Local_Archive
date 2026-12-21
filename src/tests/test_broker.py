@@ -1053,7 +1053,9 @@ check("bulk track: ... but carries series_source 'api' where the API has a stres
 check("bulk track: the other intraday fields carry series_source too (None without data)",
       all("series_source" in garmin_health_map.get(f, "2026-05-20", "2026-05-20", resolution="intraday")["values"][0]
           for f in ("stress_series", "spo2_series", "respiration_series", "body_battery_series", "steps_series")))
-check("bulk track: only heart_rate_series has a bulk track", garmin_health_map._SERIES_TRACKS == {"heart_rate_series": ("api", "bulk")})
+check("bulk track: only heart_rate_series has a bulk track (v1.7.9.4: after the API and the Personal track)",
+      [f for f, tr in garmin_health_map._SERIES_TRACKS.items() if "bulk" in tr] == ["heart_rate_series"]
+      and set(garmin_health_map._BULK_SERIES_KEY) == {"heart_rate_series"})
 check("bulk track: the schema version the reader accepts is the one the writer writes", garmin_health_map._BULK_MAX_SCHEMA == _bw6.BULK_SCHEMA_VERSION)
 
 _range6 = garmin_health_map.get("heart_rate_series", "2026-05-01", "2026-05-03", resolution="intraday")
@@ -1070,6 +1072,403 @@ check("bulk track: the daily read is untouched (heart_rate_series has no daily f
 shutil.rmtree(cfg.BULK_RAW_DIR, ignore_errors=True)
 check("bulk track: without a bulk store at all the read is as before",
       _hr6("2026-05-02")["series"] is None and _hr6("2026-05-02")["series_source"] is None and _hr6("2026-05-01")["series_source"] == "api")
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  6b. Personal track in the intraday read (v1.7.9.4, P3d-1)
+# ══════════════════════════════════════════════════════════════════════════════
+
+section("6b. garmin_health_map — Personal track for heart_rate_series (v1.7.9.4)")
+
+import garmin_personal_writer as _pw6b
+import garmin_density as _dens6b
+
+_HR_KEYS6B = {"startTimestampGMT": "2026-07-01T22:00:00.0", "startTimestampLocal": "2026-07-02T00:00:00.0",
+              "endTimestampGMT": "2026-07-02T22:00:00.0", "endTimestampLocal": "2026-07-03T00:00:00.0"}
+
+
+def _hrdoc6b(values, keys=None):
+    return {**(_HR_KEYS6B if keys is None else keys), "heartRateValues": values}
+
+
+def _put_personal6b(day, raw=None, schema=1, raw_text=None, doc=None):
+    cfg.PERSONAL_RAW_DIR.mkdir(parents=True, exist_ok=True)
+    body = doc if doc is not None else {"date": day, "schema_version": schema, "generated_by": "t", "origin": "personal_api",
+                                       "fetched_at": "2026-12-01T00:00:00", "raw": raw}
+    (cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}{day}.json").write_text(raw_text if raw_text is not None else json.dumps(body), encoding="utf-8")
+
+
+def _pers_raw6b(day, values, keys=None, **more):
+    return {"date": day, "heart_rates": _hrdoc6b(values, keys), **more}
+
+
+_T6B = int(_dt6(2026, 7, 1, 22, 0, tzinfo=_tz6.utc).timestamp() * 1000)         # 22:00Z = 00:00 local on 2026-07-02 at +2 h
+_P3 = [[_T6B, 70], [_T6B + 60000, 71], [_T6B + 120000, 72]]
+_A2 = [[_T6B, 80], [_T6B + 60000, 81]]
+_A3 = [[_T6B, 80], [_T6B + 60000, 81], [_T6B + 120000, 82]]
+
+# 07-01 pure Personal day, no raw file, no bulk day
+_put_personal6b("2026-07-01", _pers_raw6b("2026-07-01", _P3))
+# 07-02 API with 2 values, Personal with 3 -> Personal
+_put_raw6("2026-07-02", {"heart_rates": _hrdoc6b(_A2)})
+_put_personal6b("2026-07-02", _pers_raw6b("2026-07-02", _P3))
+# 07-03 tie (3 against 3) -> API
+_put_raw6("2026-07-03", {"heart_rates": _hrdoc6b(_A3)})
+_put_personal6b("2026-07-03", _pers_raw6b("2026-07-03", _P3))
+# 07-04 API with 3, Personal with 2 -> API
+_put_raw6("2026-07-04", {"heart_rates": _hrdoc6b(_A3)})
+_put_personal6b("2026-07-04", _pers_raw6b("2026-07-04", _A2))
+# 07-05 API empty ([]), Personal has a series -> Personal
+_put_raw6("2026-07-05", {"heart_rates": _hrdoc6b([])})
+_put_personal6b("2026-07-05", _pers_raw6b("2026-07-05", _P3))
+# 07-06 API only, no Personal file
+_put_raw6("2026-07-06", {"heart_rates": _hrdoc6b(_A2)})
+# 07-07 Personal and Bulk, no API -> Personal (before bulk)
+_put_personal6b("2026-07-07", _pers_raw6b("2026-07-07", _P3))
+_put_bulk6("2026-07-07", values=[[_T6B, 1], [_T6B + 60000, 2], [_T6B + 120000, 3], [_T6B + 180000, 4], [_T6B + 240000, 5]])
+# 07-08 API with 2 values, Personal with 3, Bulk with 5 -> Personal (bulk is not compared)
+_put_raw6("2026-07-08", {"heart_rates": _hrdoc6b(_A2)})
+_put_personal6b("2026-07-08", _pers_raw6b("2026-07-08", _P3))
+_put_bulk6("2026-07-08", values=[[_T6B, 1], [_T6B + 60000, 2], [_T6B + 120000, 3], [_T6B + 180000, 4], [_T6B + 240000, 5]])
+# 07-09 Personal day without a usable series, Bulk -> Bulk
+_put_personal6b("2026-07-09", _pers_raw6b("2026-07-09", []))
+_put_bulk6("2026-07-09")
+# 07-10 offset pair with a time change (end 1 h later than start) -> dst_transition True, start offset used
+_put_personal6b("2026-07-10", _pers_raw6b("2026-07-10", _P3, keys={**_HR_KEYS6B, "endTimestampLocal": "2026-07-03T01:00:00.0"}))
+# unusable Personal days: the API series stays (07-11 .. 07-18 have an API day with 2 values) or nothing
+_put_personal6b("2026-07-11", raw_text="{ not json")
+_put_personal6b("2026-07-12", _pers_raw6b("2026-07-12", _P3), schema=2)
+_put_personal6b("2026-07-13", _pers_raw6b("2026-07-13", _P3), schema=0)
+_put_personal6b("2026-07-14", _pers_raw6b("2026-07-14", _P3), schema=True)
+_put_personal6b("2026-07-15", _pers_raw6b("2026-07-15", _P3), schema="1")
+_put_personal6b("2026-07-16", _pers_raw6b("2026-07-16", _P3), doc={"date": "2026-07-16", "schema_version": 1, "raw": _pers_raw6b("2026-07-17", _P3)})     # raw of another day
+_put_personal6b("2026-07-17", doc={"date": "2026-07-17", "schema_version": 1, "raw": "oops"})
+_put_personal6b("2026-07-18", raw_text=json.dumps([1, 2]))
+_put_personal6b("2026-07-19", {"date": "2026-07-19", "heart_rates": {"heartRateValues": _P3}})                                                     # array without timestamp pair
+_put_personal6b("2026-07-20", {"date": "2026-07-20", "stats": {"totalSteps": 1}})                                                                    # no heart-rate section
+_put_personal6b("2026-07-21", {"date": "2026-07-21", "heart_rates": {**_HR_KEYS6B}})                                                                  # section without an array
+_put_raw6("2026-07-24", {"heart_rates": _hrdoc6b(_A2)})
+cfg.PERSONAL_RAW_DIR.mkdir(parents=True, exist_ok=True)
+(cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}2026-07-24.json").write_bytes(b'{"x": "\xff\xfe"}')                                     # bytes that are no UTF-8
+for _d6b in ("2026-07-11", "2026-07-12", "2026-07-13", "2026-07-14", "2026-07-15", "2026-07-16", "2026-07-17", "2026-07-18", "2026-07-19", "2026-07-20", "2026-07-21"):
+    _put_raw6(_d6b, {"heart_rates": _hrdoc6b(_A2)})
+# 07-22 a Personal day for the stress field only: the other fields never read it
+_put_personal6b("2026-07-22", {"date": "2026-07-22", "stress": {"stressValuesArray": [[_T6B, 25]], "stressChartValueOffset": 0, **_HR_KEYS6B}})
+
+_e1 = _hr6("2026-07-01")
+check("personal track: a day only the Personal store has -> source 'personal'", _e1["series_source"] == "personal" and len(_e1["series"]) == 3)
+check("personal track: ... in the form of an API series: {'ts', 'value'} with a float value, the day's own offset (+2 h) applied",
+      all(set(p) == {"ts", "value"} and isinstance(p["value"], float) for p in _e1["series"])
+      and [p["ts"] for p in _e1["series"]] == ["2026-07-02T00:00:00", "2026-07-02T00:01:00", "2026-07-02T00:02:00"]
+      and [p["value"] for p in _e1["series"]] == [70.0, 71.0, 72.0])
+check("personal track: the entry keeps its four keys and no time change is reported for an even offset pair",
+      set(_e1) == {"date", "series", "dst_transition", "series_source"} and _e1["dst_transition"] is False)
+check("personal track: more values than the API -> Personal wins, whole (no mixing)",
+      _hr6("2026-07-02")["series_source"] == "personal" and [p["value"] for p in _hr6("2026-07-02")["series"]] == [70.0, 71.0, 72.0])
+check("personal track: the same number of values -> the API wins (tie)",
+      _hr6("2026-07-03")["series_source"] == "api" and [p["value"] for p in _hr6("2026-07-03")["series"]] == [80.0, 81.0, 82.0])
+check("personal track: fewer values than the API -> the API wins",
+      _hr6("2026-07-04")["series_source"] == "api" and len(_hr6("2026-07-04")["series"]) == 3)
+check("personal track: an API day empty after normalising ([]) and a Personal series -> Personal",
+      _hr6("2026-07-05")["series_source"] == "personal")
+check("personal track: no Personal file -> the API series as before", _hr6("2026-07-06")["series_source"] == "api" and len(_hr6("2026-07-06")["series"]) == 2)
+check("personal track: Personal before bulk: a day with both and no API series -> Personal",
+      _hr6("2026-07-07")["series_source"] == "personal" and len(_hr6("2026-07-07")["series"]) == 3)
+check("personal track: bulk is not compared by density: API 2, Personal 3, bulk 5 -> Personal",
+      _hr6("2026-07-08")["series_source"] == "personal")
+_e9 = _hr6("2026-07-09")
+check("personal track: a Personal day without a usable series -> the bulk series (the track order goes on)",
+      _e9["series_source"] == "bulk" and len(_e9["series"]) == 3)
+_e10 = _hr6("2026-07-10")
+check("personal track: a time change in the day's own offset pair -> dst_transition True, the start offset (+2 h) used",
+      _e10["series_source"] == "personal" and _e10["dst_transition"] is True and _e10["series"][0]["ts"] == "2026-07-02T00:00:00")
+check("personal track: the winner's dst_transition counts: an API series that wins keeps its own flag",
+      _hr6("2026-07-03")["dst_transition"] is False)
+
+# no Personal file: not opened (and no warning)
+with _patch6.object(garmin_health_map, "_read_personal_series", wraps=garmin_health_map._read_personal_series) as _rp:
+    _hr6("2026-07-06")
+    _hr6("2026-07-06", "stress_series")
+check("personal track: the reader is asked only for the field that has the track (heart_rate_series, not stress_series)", _rp.call_count == 1)
+check("personal track: a field without a Personal track gets None without a file access",
+      garmin_health_map._read_personal_series("stress_series", "2026-07-22", "stress", "stressValuesArray", garmin_health_map._FIELD_MAP["stress_series"]["intraday"][2]) is None)
+with _patch6.object(Path, "exists", autospec=True, side_effect=Path.exists) as _ex6b:
+    garmin_health_map._read_personal_series("stress_series", "2026-07-22", "stress", "stressValuesArray", garmin_health_map._FIELD_MAP["stress_series"]["intraday"][2])
+check("personal track: ... not even a look at the file", _ex6b.call_count == 0)
+check("personal track: the series fields without a Personal track never read the Personal day (stress_series of a day with a Personal stress array: None)",
+      _hr6("2026-07-22", "stress_series")["series"] is None and _hr6("2026-07-22", "stress_series")["series_source"] is None
+      and all(_hr6("2026-07-22", f)["series_source"] is None for f in ("respiration_series", "body_battery_series", "steps_series")))
+
+# unusable days behave like "not there", never an exception, one warning per day and process
+with _patch6.object(garmin_health_map.log, "warning") as _warn6b:
+    _unus = ("2026-07-11", "2026-07-12", "2026-07-13", "2026-07-14", "2026-07-15", "2026-07-16", "2026-07-17", "2026-07-18", "2026-07-19")
+    _res = {d: _hr6(d) for d in _unus}
+    check("personal track: damaged JSON, a newer schema, schema 0, schema true, schema as text, a raw day of another date, raw not an object, "
+          "not a JSON object and an array without a timestamp pair -> the API series stays, source 'api'",
+          all(r["series_source"] == "api" and len(r["series"]) == 2 for r in _res.values()))
+    _pw6 = lambda: [c for c in _warn6b.call_args_list if "personal day" in str(c)]      # noqa: E731
+    check("personal track: ... each is one warning, naming the day", len(_pw6()) == 9 and all(any(d in str(c) for c in _pw6()) for d in _unus))
+    _warn6b.reset_mock()
+    for _d in _unus:
+        _hr6(_d)
+        _hr6(_d, "heart_rate_series")
+    check("personal track: ... once per day and process, not again at the next read", len(_pw6()) == 0)
+    _warn6b.reset_mock()
+    for _d in ("2026-07-20", "2026-07-21", "2026-07-06", "2026-07-02", "2026-07-30"):
+        _hr6(_d)
+    check("personal track: no Personal file, no heart-rate section, a section without an array and a usable day give no warning", len(_pw6()) == 0)
+    check("personal track: a day without section or array is not an error: the API series stays",
+          _hr6("2026-07-20")["series_source"] == "api" and _hr6("2026-07-21")["series_source"] == "api")
+with _patch6.object(garmin_health_map.log, "warning") as _warn6c:
+    _e24 = _hr6("2026-07-24")
+    check("personal track: a file with bytes that are no UTF-8 is unusable like damaged JSON: no exception, the API series stays, one warning",
+          _e24["series_source"] == "api" and len([c for c in _warn6c.call_args_list if "personal day 2026-07-24" in str(c)]) == 1)
+check("personal track: an array without the GMT/Local pair is unusable: no fall back to UTC, no guessed offset",
+      garmin_health_map._read_personal_series("heart_rate_series", "2026-07-19", "heart_rates", "heartRateValues",
+                                              garmin_health_map._FIELD_MAP["heart_rate_series"]["intraday"][2]) is None)
+_put_raw6("2026-07-23", {"heart_rates": _hrdoc6b([])})
+_put_personal6b("2026-07-23", doc={"date": "2026-07-23", "schema_version": 1, "raw": {"date": "2026-07-23", "heart_rates": {"heartRateValues": _P3}}})
+check("personal track: ... and with an empty API series the result is the API's [] with source None",
+      _hr6("2026-07-23")["series"] == [] and _hr6("2026-07-23")["series_source"] is None)
+
+# helper and pins
+check("personal track: the heart rate has the tracks in the order API, Personal, bulk",
+      garmin_health_map._SERIES_TRACKS["heart_rate_series"] == ("api", "personal", "bulk"))
+check("personal track: the schema version the reader accepts is the one the writer writes (P2.5)",
+      garmin_health_map._PERSONAL_MAX_SCHEMA == _pw6b.PERSONAL_SCHEMA_VERSION)
+check("personal track: the density rule is the shared one (garmin_density.richer): tie False, more True",
+      _dens6b.richer([{"ts": "a", "value": 1.0}], [{"ts": "a", "value": 1.0}]) is False
+      and _dens6b.richer([{"ts": "a", "value": 1.0}], [{"ts": "a", "value": 1.0}, {"ts": "b", "value": 2.0}]) is True)
+with _patch6.object(garmin_health_map.log, "warning") as _wb6b:
+    garmin_health_map._bulk_unusable("2026-99-98", "x")
+    garmin_health_map._bulk_unusable("2026-99-98", "x")
+check("personal track: the shared warn-once helper keeps the bulk warning as it was (one per day, same wording)",
+      _wb6b.call_count == 1 and "garmin_health_map: bulk day 2026-99-98 not used: x" in str(_wb6b.call_args))
+garmin_health_map._warned_bulk_days.discard("2026-99-98")
+
+# range and the other maps
+_range6b = garmin_health_map.get("heart_rate_series", "2026-07-01", "2026-07-04", resolution="intraday")
+check("personal track: a range gives every day in order with its own source",
+      [(e["date"], e["series_source"]) for e in _range6b["values"]] == [("2026-07-01", "personal"), ("2026-07-02", "personal"), ("2026-07-03", "api"), ("2026-07-04", "api")])
+check("personal track: through health_map and gateway_map the key arrives unchanged",
+      health_map.get("heart_rate_series", "2026-07-01", "2026-07-01", resolution="intraday")["garmin"]["values"][0]["series_source"] == "personal"
+      and gateway_map.get("heart_rate_series", "2026-07-01", "2026-07-01", resolution="intraday")["health"]["garmin"]["values"][0]["series_source"] == "personal")
+
+shutil.rmtree(cfg.PERSONAL_RAW_DIR, ignore_errors=True)
+check("personal track: without a Personal folder at all the read is as before (API, bulk, nothing)",
+      _hr6("2026-07-02")["series_source"] == "api" and _hr6("2026-07-07")["series_source"] == "bulk" and _hr6("2026-07-01")["series"] is None)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  6c. Personal track for spo2_series; body_battery_series has none (v1.7.9.4, P3d-3)
+# ══════════════════════════════════════════════════════════════════════════════
+
+section("6c. garmin_health_map — Personal track for spo2_series (v1.7.9.4)")
+
+_SP_KEYS6C = {"startTimestampGMT": "2026-08-31T22:00:00.0", "startTimestampLocal": "2026-09-01T00:00:00.0",
+              "endTimestampGMT": "2026-09-01T22:00:00.0", "endTimestampLocal": "2026-09-02T00:00:00.0"}
+_H6C = 3600000
+_T6C = int(_dt6(2026, 8, 31, 22, 0, tzinfo=_tz6.utc).timestamp() * 1000)                  # 22:00Z = 00:00 local at +2 h
+_PERS24 = [[_T6C + i * _H6C, 90 + (i % 8), 1.5 + i] for i in range(24)]                    # the real Personal form: [time, spo2Level, environment float]
+_API24 = [[_T6C + i * _H6C, 80 + (i % 8)] for i in range(24)]                              # the API form: pairs
+_API10 = _API24[:10]
+
+
+def _sp6c(entries, keys=None, **more):
+    return {**(_SP_KEYS6C if keys is None else keys), "averageSpO2": 94.0, "spO2HourlyAverages": entries, **more}
+
+
+def _spday6c(day, entries, keys=None):
+    return {"date": day, "spo2": _sp6c(entries, keys)}
+
+
+def _sp(day, field="spo2_series"):
+    return _hr6(day, field)
+
+
+# 09-01 pure Personal day
+_put_personal6b("2026-09-01", _spday6c("2026-09-01", _PERS24))
+# 09-02 API 24 against Personal 24 (tie); 09-03 API 10 against 24; 09-04 API empty
+_put_raw6("2026-09-02", {"spo2": _sp6c(_API24)}); _put_personal6b("2026-09-02", _spday6c("2026-09-02", _PERS24))
+_put_raw6("2026-09-03", {"spo2": _sp6c(_API10)}); _put_personal6b("2026-09-03", _spday6c("2026-09-03", _PERS24))
+_put_raw6("2026-09-04", {"spo2": _sp6c([])}); _put_personal6b("2026-09-04", _spday6c("2026-09-04", _PERS24))
+# 09-05 API only
+_put_raw6("2026-09-05", {"spo2": _sp6c(_API24)})
+# 09-06 Personal day without a spo2 section; 09-07 array without a timestamp pair; 09-08 damaged file; 09-09 section without an array
+_put_raw6("2026-09-06", {"spo2": _sp6c(_API10)}); _put_personal6b("2026-09-06", {"date": "2026-09-06", "stats": {"totalSteps": 1}})
+_put_raw6("2026-09-07", {"spo2": _sp6c(_API10)}); _put_personal6b("2026-09-07", {"date": "2026-09-07", "spo2": {"spO2HourlyAverages": _PERS24}})
+_put_raw6("2026-09-08", {"spo2": _sp6c(_API10)}); _put_personal6b("2026-09-08", raw_text="{ not json")
+_put_personal6b("2026-09-09", {"date": "2026-09-09", "spo2": {**_SP_KEYS6C, "averageSpO2": 94.0}})
+# 09-10 heart rate only in Personal; 09-11 spo2 only in Personal (the tracks are per field)
+_put_personal6b("2026-09-10", {"date": "2026-09-10", "heart_rates": {**_SP_KEYS6C, "heartRateValues": [[_T6C, 60], [_T6C + 120000, 61]]}})
+_put_personal6b("2026-09-11", _spday6c("2026-09-11", _PERS24))
+# 09-12 a Personal day in the real form of the body battery (a list with one day block, six change points) and the scalar stress
+_put_personal6b("2026-09-12", {"date": "2026-09-12", "stress": {"averageStressLevel": 20, "maxStressLevel": 80},
+                               "body_battery": [{"date": "2026-09-12", "charged": 40, "drained": 35, **_SP_KEYS6C,
+                                                 "bodyBatteryValuesArray": [[_T6C + k * 7000000, 40 + k] for k in range(6)]}]})
+# 09-13 a time change inside the day (end offset one hour later)
+_put_personal6b("2026-09-13", _spday6c("2026-09-13", _PERS24, keys={**_SP_KEYS6C, "endTimestampLocal": "2026-09-02T01:00:00.0"}))
+
+_s1 = _sp("2026-09-01")
+check("spo2 personal: a day only the Personal store has -> source 'personal', all 24 hourly points",
+      _s1["series_source"] == "personal" and len(_s1["series"]) == 24)
+check("spo2 personal: the value is the spo2Level (index 1), never the environment float of the third element",
+      [p["value"] for p in _s1["series"]] == [float(90 + (i % 8)) for i in range(24)]
+      and all(set(p) == {"ts", "value"} and isinstance(p["value"], float) for p in _s1["series"]))
+check("spo2 personal: ... with the offset of the spo2 section's own pair (+2 h: 22:00Z = 00:00 local), hourly, no time change",
+      _s1["series"][0]["ts"] == "2026-09-01T00:00:00" and _s1["series"][1]["ts"] == "2026-09-01T01:00:00" and _s1["dst_transition"] is False)
+check("spo2 personal: the entry keeps its four keys", set(_s1) == {"date", "series", "dst_transition", "series_source"})
+check("spo2 personal: the same number of points as the API (24 against 24) -> the API wins (tie)",
+      _sp("2026-09-02")["series_source"] == "api" and _sp("2026-09-02")["series"][0]["value"] == 80.0)
+check("spo2 personal: fewer API points (10 against 24) -> Personal wins, whole",
+      _sp("2026-09-03")["series_source"] == "personal" and len(_sp("2026-09-03")["series"]) == 24)
+check("spo2 personal: an API series that is empty ([]) and a Personal series -> Personal", _sp("2026-09-04")["series_source"] == "personal")
+check("spo2 personal: no Personal file -> the API series as before", _sp("2026-09-05")["series_source"] == "api" and len(_sp("2026-09-05")["series"]) == 24)
+check("spo2 personal: a time change in the section's own pair is reported, the start offset (+2 h) is used",
+      _sp("2026-09-13")["dst_transition"] is True and _sp("2026-09-13")["series"][0]["ts"] == "2026-09-01T00:00:00")
+
+with _patch6.object(garmin_health_map.log, "warning") as _warn6c:
+    check("spo2 personal: a Personal day without a spo2 section, with an array but no timestamp pair, a damaged file -> the API series stays",
+          all(_sp(d)["series_source"] == "api" and len(_sp(d)["series"]) == 10 for d in ("2026-09-06", "2026-09-07", "2026-09-08")))
+    _pw6c = lambda: [c for c in _warn6c.call_args_list if "personal day" in str(c)]      # noqa: E731
+    check("spo2 personal: ... a warning for the pair-less array and the damaged file (naming the day), none for the day without a section",
+          len(_pw6c()) == 2 and any("2026-09-07" in str(c) for c in _pw6c()) and any("2026-09-08" in str(c) for c in _pw6c())
+          and not any("2026-09-06" in str(c) for c in _pw6c()))
+    _warn6c.reset_mock()
+    _sp("2026-09-07"); _sp("2026-09-08"); _sp("2026-09-07", "heart_rate_series")
+    check("spo2 personal: ... once per day and process, shared with the heart-rate series", len(_pw6c()) == 0)
+_e9 = _sp("2026-09-09")
+check("spo2 personal: a section without an array is not a series: None, source None", _e9["series"] is None and _e9["series_source"] is None)
+
+check("spo2 personal: the tracks are per field: a Personal day with only a heart rate gives nothing for spo2_series",
+      _sp("2026-09-10")["series"] is None and _hr6("2026-09-10")["series_source"] == "personal")
+check("spo2 personal: ... and a Personal day with only spo2 gives nothing for heart_rate_series",
+      _hr6("2026-09-11")["series"] is None and _hr6("2026-09-11")["series_source"] is None and _sp("2026-09-11")["series_source"] == "personal")
+with _patch6.object(garmin_health_map, "_read_personal_series", wraps=garmin_health_map._read_personal_series) as _rp6c:
+    _sp("2026-09-05", "stress_series"); _sp("2026-09-05", "respiration_series"); _sp("2026-09-05", "steps_series"); _sp("2026-09-05", "body_battery_series")
+check("spo2 personal: stress, respiration, steps and body battery never ask for a Personal series", _rp6c.call_count == 0)
+
+# body battery: the limit is pinned
+_bb12 = _sp("2026-09-12", "body_battery_series")
+check("body battery: a Personal day in the real form (a list with one day block, six change points) gives no series for body_battery_series",
+      _bb12["series"] is None and _bb12["series_source"] is None)
+check("body battery: ... because that field has no Personal track (the Personal day only holds the day report, another measure than the "
+      "3-minute series); stress, respiration and steps have none either",
+      all("personal" not in garmin_health_map._SERIES_TRACKS.get(f, ()) for f in ("body_battery_series", "stress_series", "respiration_series", "steps_series")))
+check("spo2 personal: only heart_rate_series and spo2_series have tracks; spo2_series has no bulk track",
+      garmin_health_map._SERIES_TRACKS == {"heart_rate_series": ("api", "personal", "bulk"), "spo2_series": ("api", "personal")}
+      and "spo2_series" not in garmin_health_map._BULK_SERIES_KEY)
+
+_rg6c = garmin_health_map.get("spo2_series", "2026-09-01", "2026-09-03", resolution="intraday")
+check("spo2 personal: a range gives every day in order with its own source",
+      [(e["date"], e["series_source"]) for e in _rg6c["values"]] == [("2026-09-01", "personal"), ("2026-09-02", "api"), ("2026-09-03", "personal")])
+check("spo2 personal: through health_map and gateway_map the source arrives unchanged",
+      health_map.get("spo2_series", "2026-09-01", "2026-09-01", resolution="intraday")["garmin"]["values"][0]["series_source"] == "personal"
+      and gateway_map.get("spo2_series", "2026-09-01", "2026-09-01", resolution="intraday")["health"]["garmin"]["values"][0]["series_source"] == "personal")
+check("spo2 personal: the daily read of spo2_avg is untouched (summary/, not the Personal day)",
+      garmin_health_map.get("spo2_avg", "2026-09-01", "2026-09-01")["fallback"] is False)
+
+shutil.rmtree(cfg.PERSONAL_RAW_DIR, ignore_errors=True)
+check("spo2 personal: without a Personal folder at all the read is as before (API, nothing)",
+      _sp("2026-09-02")["series_source"] == "api" and _sp("2026-09-01")["series"] is None)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  6d. Personal track: the log names no file content; a series without a measured value is none (v1.7.9.4, P3d-4)
+# ══════════════════════════════════════════════════════════════════════════════
+
+section("6d. garmin_health_map — Personal track: bounded log text, no series without a measured value (v1.7.9.4)")
+
+_NAN6D, _INF6D = float("nan"), float("inf")
+_SECRET6D = "SECRETVALUE"
+_LONGINT6D = 10 ** 29 + 7                                                   # 30 digits
+
+
+def _bad_schema6d(day, **kw):
+    doc = {"date": day, "raw": _pers_raw6b(day, _P3), **kw}
+    _put_personal6b(day, doc=doc)
+
+
+# F1: what a damaged schema_version puts into the log
+_bad_schema6d("2026-10-01", schema_version={"a": _SECRET6D})
+_bad_schema6d("2026-10-02", schema_version=[_SECRET6D])
+_bad_schema6d("2026-10-03", schema_version=_SECRET6D * 50)
+_bad_schema6d("2026-10-04", schema_version=True)
+_bad_schema6d("2026-10-05", schema_version="1")
+_bad_schema6d("2026-10-06", schema_version=7)
+_bad_schema6d("2026-10-07", schema_version=0)
+_bad_schema6d("2026-10-08", schema_version=_LONGINT6D)
+_bad_schema6d("2026-10-09")                                                 # no schema_version at all
+
+with _patch6.object(garmin_health_map.log, "warning") as _warn6d:
+    for _d6d in ("2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08", "2026-10-09"):
+        _hr6(_d6d)
+    _txt6d = {d: [str(c.args[0]) for c in _warn6d.call_args_list if f"personal day {d}" in str(c)]
+              for d in ("2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08", "2026-10-09")}
+check("personal log: a damaged schema_version is one warning per day, naming the day", all(len(v) == 1 for v in _txt6d.values()))
+check("personal log: ... and the content of the field never reaches the log (an object, a list, a long text)",
+      all(_SECRET6D not in v[0] for v in _txt6d.values()))
+check("personal log: ... a field that is no whole number is named by its type (object, list, text, true, text '1', missing)",
+      all(f"of type {t}" in _txt6d[d][0] for d, t in (("2026-10-01", "dict"), ("2026-10-02", "list"), ("2026-10-03", "str"),
+                                                       ("2026-10-04", "bool"), ("2026-10-05", "str"), ("2026-10-09", "NoneType"))))
+check("personal log: ... a whole number is shown as itself (7, 0), so the version is readable",
+      "schema_version 7 is not" in _txt6d["2026-10-06"][0] and "schema_version 0 is not" in _txt6d["2026-10-07"][0])
+check("personal log: ... a very long whole number is cut to 12 characters", str(_LONGINT6D)[:12] in _txt6d["2026-10-08"][0]
+      and str(_LONGINT6D)[:13] not in _txt6d["2026-10-08"][0])
+check("personal log: ... every such warning stays short (under 160 characters)", all(len(v[0]) < 160 for v in _txt6d.values()))
+check("personal log: the label helper: a whole number as text (cut), everything else by its type, a bool is not a number",
+      garmin_health_map._schema_label(5) == "5" and garmin_health_map._schema_label(True) == "of type bool"
+      and garmin_health_map._schema_label("x" * 500) == "of type str" and garmin_health_map._schema_label(_LONGINT6D) == str(_LONGINT6D)[:12]
+      and garmin_health_map._schema_label(None) == "of type NoneType")
+check("personal log: the day with such a schema is not used: the series is None for each of them",
+      all(_hr6(d)["series"] is None for d in _txt6d))
+
+# F2: a Personal series without one measured value is no series
+_put_raw6("2026-10-11", {"heart_rates": _hrdoc6b([])}); _put_personal6b("2026-10-11", _pers_raw6b("2026-10-11", [[_T6B, _NAN6D], [_T6B + 60000, _NAN6D]]))
+_put_personal6b("2026-10-12", _pers_raw6b("2026-10-12", [[_T6B, _NAN6D], [_T6B + 60000, _NAN6D]])); _put_bulk6("2026-10-12")
+_put_personal6b("2026-10-13", _pers_raw6b("2026-10-13", [[_T6B, _INF6D], [_T6B + 60000, -_INF6D]]))
+_put_personal6b("2026-10-14", _pers_raw6b("2026-10-14", [[_T6B, _NAN6D], [_T6B + 60000, 70]]))
+_put_raw6("2026-10-15", {"heart_rates": _hrdoc6b(_A3)}); _put_personal6b("2026-10-15", _pers_raw6b("2026-10-15", [[_T6B, _NAN6D], [_T6B + 60000, _NAN6D], [_T6B + 120000, _NAN6D]]))
+_put_raw6("2026-10-16", {"spo2": _sp6c([])}); _put_personal6b("2026-10-16", _spday6c("2026-10-16", [[_T6C + i * _H6C, _NAN6D, 1.5] for i in range(24)]))
+_put_personal6b("2026-10-17", _spday6c("2026-10-17", [[_T6C + i * _H6C, 90, 1.5] for i in range(3)]))
+_e11 = _hr6("2026-10-11")
+check("personal series: a Personal series of nothing but NaN does not replace an empty API series ([] stays, source None)",
+      _e11["series"] == [] and _e11["series_source"] is None)
+check("personal series: ... and does not hide a real bulk series (source bulk)",
+      _hr6("2026-10-12")["series_source"] == "bulk" and len(_hr6("2026-10-12")["series"]) == 3)
+check("personal series: ... nor does one of nothing but infinity: None, source None",
+      _hr6("2026-10-13")["series"] is None and _hr6("2026-10-13")["series_source"] is None)
+_e14 = _hr6("2026-10-14")
+check("personal series: a series with one measured value among NaN is a series (it counts one value): source personal",
+      _e14["series_source"] == "personal" and sum(1 for p in _e14["series"] if p["value"] == p["value"]) == 1)
+check("personal series: against a real API series a NaN-only Personal series loses as before (source api)",
+      _hr6("2026-10-15")["series_source"] == "api" and len(_hr6("2026-10-15")["series"]) == 3)
+_e16 = _sp("2026-10-16")
+check("personal series: the same for spo2_series: NaN-only Personal does not replace the empty API series",
+      _e16["series"] == [] and _e16["series_source"] is None)
+check("personal series: ... and a real spo2 series from the Personal store still wins where the API has none",
+      _sp("2026-10-17")["series_source"] == "personal" and len(_sp("2026-10-17")["series"]) == 3)
+
+# F3: the Personal and the bulk warnings have their own sets
+_d20, _d21, _d22 = "2026-10-20", "2026-10-21", "2026-10-22"
+_put_bulk6(_d20, raw_text="{ not json"); _put_personal6b(_d20, raw_text="{ not json")
+_put_personal6b(_d21, raw_text="{ not json")
+_put_bulk6(_d22, raw_text="{ not json")
+with _patch6.object(garmin_health_map.log, "warning") as _warn6e:
+    _hr6(_d20)
+    _w20 = lambda: [str(c.args[0]) for c in _warn6e.call_args_list if _d20 in str(c)]      # noqa: E731
+    check("shared day: a day whose bulk file and whose Personal file both cannot be used gives one warning each, with their own wording",
+          len(_w20()) == 2 and sum("bulk day" in t for t in _w20()) == 1 and sum("personal day" in t for t in _w20()) == 1)
+    _warn6e.reset_mock()
+    _hr6(_d20); _hr6(_d20, "spo2_series")
+    check("shared day: ... and none at the next reads (two sets, each once per day and process)", len(_w20()) == 0)
+    _warn6e.reset_mock()
+    _hr6(_d21); _hr6(_d22)
+    check("shared day: only the Personal file unusable -> only the Personal warning; only the bulk file unusable -> only the bulk warning",
+          [("personal day" in str(c.args[0]), "bulk day" in str(c.args[0])) for c in _warn6e.call_args_list if _d21 in str(c)] == [(True, False)]
+          and [("personal day" in str(c.args[0]), "bulk day" in str(c.args[0])) for c in _warn6e.call_args_list if _d22 in str(c)] == [(False, True)])
+
+shutil.rmtree(cfg.PERSONAL_RAW_DIR, ignore_errors=True)
+shutil.rmtree(cfg.BULK_RAW_DIR, ignore_errors=True)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1289,6 +1688,137 @@ check("sleep pct: the stress durations still read bulk/aggregates after the load
       _dur7("2026-07-02", "stress_rest_duration")["values"][0]["value"] is None
       and _dur7("2026-07-20", "stress_rest_duration")["values"][0]["value"] == 7)
 
+shutil.rmtree(cfg.BULK_AGG_DIR, ignore_errors=True)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  8b. Sleep percentages with the Personal store between raw/ and the export; get_raw stays raw/ only (v1.7.9.4, P3d-2)
+# ══════════════════════════════════════════════════════════════════════════════
+
+section("8b. garmin_health_map — sleep percentages: raw/, Personal store, export; get_raw (v1.7.9.4)")
+
+import garmin_personal_adapter as _ad8b
+import garmin_personal_api as _pa8b
+
+_PERS8B = _dto8(20000, 4000, 10000, 4000, 2000)                   # 20.0 / 50.0 / 20.0 / 10.0 %
+_PERS_PCT8B = [20.0, 50.0, 20.0, 10.0]
+
+
+def _pers8b(day, sleep="ABSENT", **kw):
+    raw = {"date": day, "stats": {"totalSteps": 1}}
+    if sleep != "ABSENT":
+        raw["sleep"] = sleep
+    _put_personal6b(day, raw, **kw)
+
+
+def _sl8b(dto):
+    return {"dailySleepDTO": dto}
+
+
+_exp8b = {"sleep": {"dailySleepDTO": _EXPORT8}}
+# raw/ usable: it wins, the Personal store is not even read
+_raw8("2026-08-01", _sl8b(_USABLE8)); _pers8b("2026-08-01", _sl8b(_PERS8B)); _put_agg7("2026-08-01", _exp8b)
+# no raw/ day: the Personal store wins before the export, the export is not read
+_pers8b("2026-08-02", _sl8b(_PERS8B)); _put_agg7("2026-08-02", _exp8b)
+# raw/ without a usable object: no sleep section, total null, 0, negative, a file that cannot be read
+_raw8("2026-08-03"); _pers8b("2026-08-03", _sl8b(_PERS8B)); _put_agg7("2026-08-03", _exp8b)
+_raw8("2026-08-04", _sl8b(_dto8(None))); _pers8b("2026-08-04", _sl8b(_PERS8B)); _put_agg7("2026-08-04", _exp8b)
+_raw8("2026-08-05", _sl8b(_dto8(0, 0, 0, 0, 0))); _pers8b("2026-08-05", _sl8b(_PERS8B)); _put_agg7("2026-08-05", _exp8b)
+_raw8("2026-08-06", _sl8b(_dto8(-5, 1, 1, 1, 1))); _pers8b("2026-08-06", _sl8b(_PERS8B)); _put_agg7("2026-08-06", _exp8b)
+_raw8("2026-08-07", raw_text="{ not json"); _pers8b("2026-08-07", _sl8b(_PERS8B)); _put_agg7("2026-08-07", _exp8b)
+# a Personal day without a usable object: the export is used (08-10 .. 08-16 usable file, unusable object; 08-17 .. 08-19 unusable file)
+_pers8b("2026-08-10", _sl8b(_dto8(None, 4000, 10000, 4000, 2000)))
+_pers8b("2026-08-11", _sl8b(_dto8(0, 4000, 10000, 4000, 2000)))
+_pers8b("2026-08-12", _sl8b(_dto8(-5, 4000, 10000, 4000, 2000)))
+_pers8b("2026-08-13", _sl8b(_dto8(True, 4000, 10000, 4000, 2000)))
+_pers8b("2026-08-14", _sl8b(_dto8("20000", 4000, 10000, 4000, 2000)))
+_pers8b("2026-08-15", _sl8b("oops"))
+_pers8b("2026-08-16")                                              # no sleep section
+_put_personal6b("2026-08-17", raw_text="{ not json")
+_pers8b("2026-08-18", _sl8b(_PERS8B), schema=2)
+_put_personal6b("2026-08-19", doc={"date": "2026-08-19", "schema_version": 1, "raw": {"date": "2026-08-20", "sleep": _sl8b(_PERS8B)}})
+for _d8b in ("2026-08-10", "2026-08-11", "2026-08-12", "2026-08-13", "2026-08-14", "2026-08-15", "2026-08-16", "2026-08-17", "2026-08-18", "2026-08-19"):
+    _put_agg7(_d8b, _exp8b)
+_pers8b("2026-08-21", _sl8b(_dto8(None)))                          # unusable and no export day at all
+# one source per day: the Personal object has a total but no REM seconds, the export has REM
+_pers8b("2026-08-22", _sl8b(_dto8(20000, 4000, 10000, None, 2000))); _put_agg7("2026-08-22", _exp8b)
+
+with _patch6.object(garmin_health_map, "_load_personal_raw", wraps=garmin_health_map._load_personal_raw) as _lp8b:
+    check("sleep pct Personal: a raw/ day with a usable total wins over the Personal store (20.0 / 50.0 / 25.0 / 5.0)",
+          _all8("2026-08-01") == [20.0, 50.0, 25.0, 5.0])
+    check("sleep pct Personal: ... and the Personal day is not even read", _lp8b.call_count == 0)
+with _patch6.object(garmin_health_map, "_load_bulk_aggregates", wraps=garmin_health_map._load_bulk_aggregates) as _lb8b:
+    _e2 = _all8("2026-08-02")
+    check("sleep pct Personal: no raw/ day, a Personal day -> the four values from the Personal object, rounded to one decimal",
+          _e2 == _PERS_PCT8B)
+    check("sleep pct Personal: ... the export is not read when the Personal store delivered", _lb8b.call_count == 0)
+check("sleep pct Personal: a raw file without a sleep section, with a total of null, 0 or negative takes the Personal object, before the export",
+      all(_all8(d) == _PERS_PCT8B for d in ("2026-08-03", "2026-08-04", "2026-08-05", "2026-08-06")))
+
+with _patch6.object(garmin_health_map.log, "warning") as _warn8b:
+    check("sleep pct Personal: a raw file that cannot be read is a warning (as before), the Personal object is used",
+          _all8("2026-08-07") == _PERS_PCT8B
+          and any("could not read" in str(c) and "2026-08-07" in str(c) for c in _warn8b.call_args_list))
+    _warn8b.reset_mock()
+    _un8b = ("2026-08-10", "2026-08-11", "2026-08-12", "2026-08-13", "2026-08-14", "2026-08-15", "2026-08-16",
+             "2026-08-17", "2026-08-18", "2026-08-19")
+    check("sleep pct Personal: a Personal object without a usable total (null, 0, negative, true, text), not an object, no sleep section, "
+          "a damaged file, a newer schema and a raw day of another date -> as if there were no Personal day: the export's object, no exception",
+          all(_all8(d) == _EX_PCT8 for d in _un8b))
+    _pw8b = [c for c in _warn8b.call_args_list if "personal day" in str(c)]
+    check("sleep pct Personal: ... a Personal file that cannot be used (damaged, newer schema, other date) is one warning each, naming the day; "
+          "a usable file with an unusable object is none",
+          len(_pw8b) == 3 and all(any(d in str(c) for c in _pw8b) for d in ("2026-08-17", "2026-08-18", "2026-08-19")))
+    _warn8b.reset_mock()
+    for _d8b in _un8b:
+        _all8(_d8b)
+    check("sleep pct Personal: ... once per day and process", len([c for c in _warn8b.call_args_list if "personal day" in str(c)]) == 0)
+check("sleep pct Personal: an unusable Personal object and no export day -> None for all four", _all8("2026-08-21") == [None] * 4)
+check("sleep pct Personal: one source per day — a Personal object with a total but no REM seconds: REM stays None, the export's REM is not mixed in",
+      _all8("2026-08-22") == [20.0, 50.0, None, 10.0])
+check("sleep pct Personal: the daily answer keeps its form (values [{date, value}], source_resolution daily, fallback False, no series_source)",
+      all(set(garmin_health_map.get(f, "2026-08-02", "2026-08-02", resolution="daily")) == {"values", "source_resolution", "fallback"}
+          and set(garmin_health_map.get(f, "2026-08-02", "2026-08-02")["values"][0]) == {"date", "value"} for f in _PCT_FIELDS))
+_r8b = garmin_health_map.get("sleep_light_pct", "2026-08-01", "2026-08-03", resolution="daily")
+check("sleep pct Personal: a range gives every day in order, each from its own source (raw/, Personal, Personal)",
+      [(e["date"], e["value"]) for e in _r8b["values"]] == [("2026-08-01", 50.0), ("2026-08-02", 50.0), ("2026-08-03", 50.0)])
+check("sleep pct Personal: through health_map and gateway_map the value arrives unchanged",
+      health_map.get("sleep_deep_pct", "2026-08-02", "2026-08-02")["garmin"]["values"][0]["value"] == 20.0
+      and gateway_map.get("sleep_deep_pct", "2026-08-02", "2026-08-02")["health"]["garmin"]["values"][0]["value"] == 20.0)
+check("sleep pct Personal: the shared loader gives the raw day of a usable file and None for none, a damaged one and another date",
+      garmin_health_map._load_personal_raw("2026-08-02")["sleep"] == _sl8b(_PERS8B)
+      and garmin_health_map._load_personal_raw("2026-08-30") is None
+      and garmin_health_map._load_personal_raw("2026-08-17") is None and garmin_health_map._load_personal_raw("2026-08-19") is None)
+shutil.rmtree(cfg.PERSONAL_RAW_DIR, ignore_errors=True)
+check("sleep pct Personal: without a Personal folder at all the export is used as before",
+      _all8("2026-08-02") == _EX_PCT8 and _all8("2026-08-01") == [20.0, 50.0, 25.0, 5.0])
+
+# get_raw stays raw/ only: the Personal day carries none of the twelve endpoints
+_ENDPOINTS8B = garmin_health_map._RAW_PASSTHROUGH_FIELDS
+_put_raw6("2026-08-31", {ep: {"x": 1} for ep in _ENDPOINTS8B.values()})                                         # positive control: raw/ answers
+_put_personal6b("2026-08-30", {"date": "2026-08-30", **{ep: {"x": 2} for ep in _ENDPOINTS8B.values()}})          # a Personal day that names every endpoint
+_orig_exists8b = Path.exists
+with _patch6.object(Path, "exists", autospec=True, side_effect=_orig_exists8b) as _ex8b:
+    _g8b = {f: garmin_health_map.get_raw(f, "2026-08-30", "2026-08-30")["values"][0]["raw"] for f in _ENDPOINTS8B}
+    _asked8b = [c.args[0] for c in _ex8b.call_args_list if Path(c.args[0]).parent == cfg.PERSONAL_RAW_DIR]
+check("get_raw: a day that only the Personal store holds gives None for each of the twelve endpoints, even if its file names them",
+      len(_g8b) == 12 and all(v is None for v in _g8b.values()))
+check("get_raw: ... and the Personal folder is not looked at", _asked8b == [])
+check("get_raw: (control) the same payload in raw/ is returned",
+      all(garmin_health_map.get_raw(f, "2026-08-31", "2026-08-31")["values"][0]["raw"] == {"x": 1} for f in _ENDPOINTS8B))
+_keys8b = set()
+for _make8b in (lambda: {"x": 1, "y": [1, 2]}, lambda: [1, 2, {"x": 1}]):
+    _keys8b |= set(_ad8b.build_raw("2026-08-30", {**{ep: _make8b() for ep in _pa8b.ENDPOINTS},
+                                                  "dailysummaries_v2": {"data": [{"calendarDate": "2026-08-30",
+                                                                                  "movement": {"steps": {"value": 1, "goal": 2}},
+                                                                                  "calories": {"burnedTotal": 3, "burnedActive": 4},
+                                                                                  "intensityMinutes": {"moderate": 5, "vigorous": 6},
+                                                                                  "heartRate": {"restingValue": 7},
+                                                                                  "stress": {"avgLevel": 8, "maxLevel": 9}}]}}))
+check("get_raw: the keys the Personal adapter can set (all endpoints answered, once as objects, once as lists) share none with the twelve "
+      "passthrough fields or their endpoint names — a new endpoint in the adapter turns this red and forces the decision",
+      "sleep" in _keys8b and "user_summary" in _keys8b and not (_keys8b & (set(_ENDPOINTS8B) | set(_ENDPOINTS8B.values()))))
+shutil.rmtree(cfg.PERSONAL_RAW_DIR, ignore_errors=True)
 shutil.rmtree(cfg.BULK_AGG_DIR, ignore_errors=True)
 
 

@@ -37,10 +37,12 @@ collect_ignore = [
     "test_personal_key.py",       # v1.7.9.2 — the Personal API key store (P1a)
     "test_personal_api.py",       # v1.7.9.2 — the Personal API access module (P1b)
     "test_personal_adapter.py",   # v1.7.9.2 — the Personal API adapter into the raw day (P1c)
+    "test_density.py",            # v1.7.9.4 — the measure of content and the rule "more content wins" (P3a)
     "test_personal_writer.py",    # v1.7.9.3 — the Personal store, sole writer of personal/ (P2a, P2c-1)
     "test_personal_run.py",       # v1.7.9.3 — the Personal run: which days to fetch (P2c-1)
     "test_personal_day.py",       # v1.7.9.3 — the Personal run: one day (P2c-2a)
     "test_personal_orchestrator.py",  # v1.7.9.3 — the Personal run: days, connect, loop, marks (P2c-2b-2)
+    "test_personal_finish.py",    # v1.7.9.4 — after the Personal run: summary, entry and mark of the Personal days (P3c-2b)
     "test_api_capability.py",
     "test_normalizer.py",
     "test_validator.py",

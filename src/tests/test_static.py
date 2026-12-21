@@ -236,7 +236,9 @@ _LEAF_NODES = ["garmin/garmin_utils.py", "garmin/garmin_validator.py", "log_util
                "garmin/garmin_bulk_normalizer.py",
                # v1.7.8.2 (Block 8 (a), Schritt 11): Leaf laut Regelwerk, importieren nur den Schreibhelfer atomic_io
                # (siehe _LEAF_NODE_FILE_EXCEPTIONS)
-               "garmin/garmin_export_scan.py", "garmin/garmin_api_capability.py", "clients/chat_session_store.py"]
+               "garmin/garmin_export_scan.py", "garmin/garmin_api_capability.py", "clients/chat_session_store.py",
+               # v1.7.9.4 (P3a): das Wertmaß und die Regel „mehr Inhalt gewinnt“, nur Standardbibliothek
+               "garmin/garmin_density.py"]
 
 # garmin_validator.py's own docstring documents this exception explicitly:
 # "No imports from other project modules except garmin_config (leaf-node
@@ -378,7 +380,7 @@ _pada_funcs = {n.name for n in _pada_tree.body if isinstance(n, ast.FunctionDef)
 check("garmin_personal_adapter.py: build_raw und device_ids existieren (der Wächter greift nicht ins Leere)",
       {"build_raw", "device_ids"} <= _pada_funcs)
 
-# ── 5f. garmin_personal_writer.py — Modulebene nur Standardbibliothek und atomic_io (v1.7.9.3, P2a) ─────────────
+# ── 5f. garmin_personal_writer.py — Modulebene nur Standardbibliothek, atomic_io und garmin_density (v1.7.9.3, P2a; P3a) ──
 # Alleinschreiber des Personal-Speichers: garmin_config nur lazy (friert cfg beim Import ein); weder Schlüssel- noch
 # Netz- noch Redaktionsmodul, kein anderes Personal-Modul (der Aufrufer baut die Rohform), und nicht die Schreiber,
 # das Quality-Log oder der Normalizer der anderen Speicher (ein Zustand, ein Schreiber).
@@ -405,8 +407,15 @@ _pwri_lazy = {
     for node in ast.walk(fn) if isinstance(node, ast.Import)
     for a in node.names
 }
-check("garmin_personal_writer.py: Modulebene nur Standardbibliothek und atomic_io",
-      bool(_pwri_top_names) and set(_pwri_top_names) <= set(sys.stdlib_module_names) | {"atomic_io"} and "atomic_io" in _pwri_top_names)
+check("garmin_personal_writer.py: Modulebene nur Standardbibliothek, atomic_io und garmin_density (beide Blattmodule, beide genutzt)",
+      bool(_pwri_top_names) and set(_pwri_top_names) <= set(sys.stdlib_module_names) | {"atomic_io", "garmin_density"}
+      and {"atomic_io", "garmin_density"} <= set(_pwri_top_names))
+_pwri_value_count = [n for n in _pwri_tree.body if isinstance(n, ast.FunctionDef) and n.name == "_value_count"]
+check("garmin_personal_writer.py: _value_count ruft nur garmin_density.value_count auf, keine zweite Kopie der Zählung (P3a)",
+      len(_pwri_value_count) == 1
+      and not [c for c in ast.walk(_pwri_value_count[0]) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "_value_count"]
+      and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "value_count"
+              and isinstance(c.func.value, ast.Name) and c.func.value.id == "density" for c in ast.walk(_pwri_value_count[0])))
 check("garmin_personal_writer.py: garmin_config nicht auf Modulebene, aber in Funktionen importiert (der Wächter greift nicht ins Leere)",
       "garmin_config" not in _pwri_top_names and "garmin_config" in _pwri_lazy)
 check("garmin_personal_writer.py: kein Schlüssel-, Netz-, Redaktions-, anderes Personal- oder anderes Speicher-Modul importiert",
@@ -489,13 +498,14 @@ check("garmin_personal_day.py: fetch_answers und process_day existieren (der Wä
 # Dünner Orchestrator über gemeinsamen Blattmodulen, keine Verzweigung im Collector. Kein Collector-, garmin_api-,
 # garminconnect-, Netz-, Schlüssel- oder Redaktionsmodul, kein anderer Schreiber, kein Normalisierer oder Adapter (die
 # gehören dem Tagesmodul), kein atomic_io; er schreibt nie selbst (das Qualitätslog nur über quality._save_quality_log, der
-# Speicher nur über den Alleinschreiber), kein print und kein sys.exit (Prozessstart, Session-Log und Exit gehören P6.5).
+# Speicher nur über den Alleinschreiber; Zusammenfassung, Einträge und Marken nur über garmin_personal_finish, P3c-2c), kein print
+# und kein sys.exit (Prozessstart, Session-Log und Exit gehören P6.5).
 # Der Wächter prüft die direkten Importe und Aufrufnamen (der Orchestrator darf also weder str.replace noch list.remove
 # benutzen), nicht die ganze Importkette.
 _porch_path = _ROOT / "garmin/garmin_personal_orchestrator.py"
 _porch_tree = ast.parse(_porch_path.read_text(encoding="utf-8"))
-_PORCH_ALLOWED = {"garmin_bulk_writer", "garmin_config", "garmin_personal_api", "garmin_personal_day", "garmin_personal_run",
-                  "garmin_personal_writer", "garmin_quality", "garmin_sync"}
+_PORCH_ALLOWED = {"garmin_bulk_writer", "garmin_config", "garmin_personal_api", "garmin_personal_day", "garmin_personal_finish",
+                  "garmin_personal_run", "garmin_personal_writer", "garmin_quality", "garmin_sync"}
 _PORCH_FORBIDDEN = ("garmin_collector", "garmin_api", "garminconnect", "requests", "keyring", "garmin_security", "garmin_redact",
                     "garmin_personal_key", "garmin_writer", "garmin_source_writer", "garmin_validator", "garmin_normalizer",
                     "garmin_personal_adapter", "atomic_io")
@@ -517,7 +527,7 @@ _porch_calls = {
     (c.func.attr if isinstance(c.func, ast.Attribute) else c.func.id if isinstance(c.func, ast.Name) else "")
     for c in ast.walk(_porch_tree) if isinstance(c, ast.Call)
 }
-check("garmin_personal_orchestrator.py: Modulebene nur Standardbibliothek und die erlaubten Projektmodule (alle acht genutzt)",
+check("garmin_personal_orchestrator.py: Modulebene nur Standardbibliothek und die erlaubten Projektmodule (alle neun genutzt)",
       bool(_porch_top_names) and set(_porch_top_names) <= set(sys.stdlib_module_names) | _PORCH_ALLOWED and _PORCH_ALLOWED <= set(_porch_top_names))
 check("garmin_personal_orchestrator.py: kein Collector-, garmin_api-, garminconnect-, Netz-, Schlüssel-, Redaktions-, anderes Schreiber-, Normalisierer-, Adapter- oder atomic_io-Modul importiert",
       not (set(_PORCH_FORBIDDEN) & set(_porch_all_names)))
@@ -525,6 +535,106 @@ check("garmin_personal_orchestrator.py: kein Schreib-, kein Exit- und kein print
       not (_PORCH_FORBIDDEN_CALLS & _porch_calls))
 check("garmin_personal_orchestrator.py: run_personal existiert (der Wächter greift nicht ins Leere)",
       "run_personal" in {n.name for n in _porch_tree.body if isinstance(n, ast.FunctionDef)})
+
+# ── 5j. garmin_writer.py — Personal-Quelle (v1.7.9.4, P3b): garmin_personal_writer und garmin_quality nur lazy ──
+# Der Schreiber liest das Personal-Silo (nur load_day und die Schema-Konstante) und nimmt aus der Qualitätsbewertung nur die
+# reine Funktion assess_quality_fields; beide Importe stehen in Funktionen, damit ein Tag ohne Personal-Tag nichts davon lädt
+# (P3.5, byteidentisch). garmin_density ist ein Blattmodul und steht auf Modulebene.
+_gw_path = _ROOT / "garmin/garmin_writer.py"
+_gw_tree = ast.parse(_gw_path.read_text(encoding="utf-8"))
+_gw_top_names = [
+    n.split(".")[0]
+    for node in _gw_tree.body
+    for n in ([a.name for a in node.names] if isinstance(node, ast.Import)
+              else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+]
+_gw_lazy = {
+    a.name.split(".")[0]
+    for fn in ast.walk(_gw_tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    for node in ast.walk(fn) if isinstance(node, ast.Import)
+    for a in node.names
+}
+
+
+def _gw_attrs(alias):
+    """The attribute names read from a module imported as `alias` (alias.name)."""
+    return {n.attr for n in ast.walk(_gw_tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == alias}
+
+
+check("garmin_writer.py: garmin_density (Blattmodul) auf Modulebene, garmin_personal_writer und garmin_quality nicht",
+      "garmin_density" in _gw_top_names and not ({"garmin_personal_writer", "garmin_quality"} & set(_gw_top_names)))
+check("garmin_writer.py: garmin_personal_writer und garmin_quality in Funktionen importiert (der Wächter greift nicht ins Leere)",
+      {"garmin_personal_writer", "garmin_quality"} <= _gw_lazy)
+check("garmin_writer.py: aus garmin_quality nur die reine Funktion assess_quality_fields, kein Zugriff auf das Quality-Log",
+      _gw_attrs("quality") == {"assess_quality_fields"})
+check("garmin_writer.py: das Personal-Silo wird nur gelesen (load_day, PERSONAL_SCHEMA_VERSION), nie geschrieben",
+      _gw_attrs("pw") == {"load_day", "PERSONAL_SCHEMA_VERSION"})
+check("garmin_writer.py: _usable_personal, _merge_personal, _summarize_day und _stages existieren (der Wächter greift nicht ins Leere)",
+      {"_usable_personal", "_merge_personal", "_summarize_day", "_stages"} <= {n.name for n in _gw_tree.body if isinstance(n, ast.FunctionDef)})
+
+# ── 5k. garmin_personal_finish.py — der Abschluss nach dem Personal-Lauf (v1.7.9.4, P3c-2b) ──
+# Muster ist garmin_collector._apply_aggregates, aber in einem eigenen Modul: der Orchestrator darf garmin_writer und
+# garmin_normalizer nicht importieren (5i). Das Modul schreibt nie selbst: die Zusammenfassung nur über garmin_writer
+# (rebuild_summary), Einträge und Marken nur über die öffentlichen Funktionen von garmin_quality, das Personal-Silo nur lesend
+# (load_day); es nimmt QUALITY_LOCK nicht (das hält der Aufrufer) und speichert das Quality-Log nicht. Kein Collector, keine API,
+# kein Schlüssel-, Netz- oder Redaktionsmodul, kein anderes Personal-Modul, kein atomic_io. Geprüft werden die direkten Importe,
+# die Aufrufnamen und die Namen, die das Modul aus den Fremdmodulen liest (nicht die ganze Importkette). Die Fremdmodule
+# kommen nur unter ihren festen Aliasen (cfg, normalizer, pw, quality, writer) und nie per from-Import ins Modul, sonst
+# liefe ein Zugriff am Attribut-Wächter vorbei.
+_pfin_path = _ROOT / "garmin/garmin_personal_finish.py"
+_pfin_tree = ast.parse(_pfin_path.read_text(encoding="utf-8"))
+_PFIN_ALLOWED = {"garmin_config", "garmin_normalizer", "garmin_personal_writer", "garmin_quality", "garmin_writer"}
+_PFIN_FORBIDDEN = ("garmin_collector", "garmin_api", "garminconnect", "requests", "keyring", "garmin_security", "garmin_redact",
+                   "garmin_personal_key", "garmin_personal_api", "garmin_personal_adapter", "garmin_personal_day",
+                   "garmin_personal_run", "garmin_personal_orchestrator", "garmin_bulk_writer", "garmin_source_writer",
+                   "garmin_validator", "atomic_io")
+_PFIN_FORBIDDEN_CALLS = {"exit", "print", "open", "replace", "rename", "mkdir", "makedirs", "unlink", "remove", "rmtree",
+                         "write_text", "write_bytes", "write", "dump", "_save_quality_log"}
+_pfin_top_names = [
+    n.split(".")[0]
+    for node in _pfin_tree.body
+    for n in ([a.name for a in node.names] if isinstance(node, ast.Import)
+              else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+]
+_pfin_all_names = [
+    n.split(".")[0]
+    for node in ast.walk(_pfin_tree)
+    for n in ([a.name for a in node.names] if isinstance(node, ast.Import)
+              else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+]
+_pfin_calls = {
+    (c.func.attr if isinstance(c.func, ast.Attribute) else c.func.id if isinstance(c.func, ast.Name) else "")
+    for c in ast.walk(_pfin_tree) if isinstance(c, ast.Call)
+}
+
+
+def _pfin_attrs(alias):
+    """The attribute names read from a module imported as `alias` (alias.name)."""
+    return {n.attr for n in ast.walk(_pfin_tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == alias}
+
+
+check("garmin_personal_finish.py: Modulebene nur Standardbibliothek und die erlaubten Projektmodule (alle fünf genutzt)",
+      bool(_pfin_top_names) and set(_pfin_top_names) <= set(sys.stdlib_module_names) | _PFIN_ALLOWED and _PFIN_ALLOWED <= set(_pfin_top_names))
+check("garmin_personal_finish.py: kein Collector-, garmin_api-, garminconnect-, Netz-, Schlüssel-, Redaktions-, anderes Personal-, anderes Schreiber- oder atomic_io-Modul importiert",
+      not (set(_PFIN_FORBIDDEN) & set(_pfin_all_names)))
+check("garmin_personal_finish.py: kein Schreib-, Exit-, print- und kein Speicheraufruf des Quality-Logs (schreiben nur über die Eigentümer)",
+      not (_PFIN_FORBIDDEN_CALLS & _pfin_calls))
+check("garmin_personal_finish.py: aus garmin_writer nur rebuild_summary (die Zusammenfassung gehört dem Schreiber)",
+      _pfin_attrs("writer") == {"rebuild_summary"})
+check("garmin_personal_finish.py: aus garmin_quality nur assess_quality, assess_quality_fields, record_personal_entries und record_personal_days, kein Lock, kein Laden, kein Speichern",
+      _pfin_attrs("quality") == {"assess_quality", "assess_quality_fields", "record_personal_entries", "record_personal_days"})
+check("garmin_personal_finish.py: das Personal-Silo wird nur gelesen (load_day, PERSONAL_SCHEMA_VERSION), nie geschrieben",
+      _pfin_attrs("pw") == {"load_day", "PERSONAL_SCHEMA_VERSION"})
+check("garmin_personal_finish.py: Projektmodule nur als 'import X as Alias' mit den festen Aliasen, nie per from-Import (kein Zugriff am Attribut-Wächter vorbei)",
+      not [n for n in ast.walk(_pfin_tree) if isinstance(n, ast.ImportFrom) and (n.level or (n.module or "").split(".")[0] not in sys.stdlib_module_names)]
+      and {(a.name, a.asname) for n in ast.walk(_pfin_tree) if isinstance(n, ast.Import) for a in n.names
+           if a.name.split(".")[0] not in sys.stdlib_module_names}
+      == {("garmin_config", "cfg"), ("garmin_normalizer", "normalizer"), ("garmin_personal_writer", "pw"),
+          ("garmin_quality", "quality"), ("garmin_writer", "writer")})
+check("garmin_personal_finish.py: aus dem Normalisierer nur normalize, aus der Konfiguration nur die vier Verzeichnis- und Präfixnamen",
+      _pfin_attrs("normalizer") == {"normalize"} and _pfin_attrs("cfg") == {"RAW_DIR", "SUMMARY_DIR", "RAW_FILE_PREFIX", "SUMMARY_FILE_PREFIX"})
+check("garmin_personal_finish.py: day_files, log_is_usable und apply_personal existieren (der Wächter greift nicht ins Leere)",
+      {"day_files", "log_is_usable", "apply_personal"} <= {n.name for n in _pfin_tree.body if isinstance(n, ast.FunctionDef)})
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  6. Regression-Wächter — spec_from_file_location-Fundstellen

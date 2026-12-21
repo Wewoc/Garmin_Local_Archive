@@ -6187,6 +6187,114 @@ with _isolated_log_env("k1_h") as _b:
     check("K1b (h) a rejected API day of source 'api' (not bulk) does not count, attempts as before",
           _k1_q["quality"] == "high" and "empty_answers" not in _k1_q and _k1_q["attempts"] == 0)
 
+# -- (j) P3c-3 Ist-Stand, P3.3a point 1: a worse API answer against an entry of source 'personal' -------------------------------
+# P3.3a point 1, decision D5 (2026-12-06): garmin_collector.py is NOT changed for Personal days; this block pins what the
+# downgrade branch does with them today. Whether A should treat 'personal' like 'bulk' is decided with the A/B switch (P6).
+_P3C3_FIELDS = {"personal_marker_field": "high"}
+
+
+def _p3c3_personal(day, label="high", recheck=False, **extra):
+    return {"date": day, "quality": label, "source": "personal", "write": False, "recheck": recheck, "attempts": 0,
+            "fields": dict(_P3C3_FIELDS), "personal": {"fetched": "2024-05-02"}, **extra}
+
+
+with _isolated_log_env("p3c3_downgrade") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_p3c3_personal("2024-05-01"))
+    _p3c3_before = dict(_qdays()["2024-05-01"])
+    with _cfg_values(SYNC_DATES=[date(2024, 5, 1)], REFRESH_FAILED=True, MAX_DAYS_PER_SESSION=0):
+        _c, _x, _f, _r = _k1_main(_k1_fetch_less)
+        _p3c3_q1 = dict(_qdays()["2024-05-01"])
+        _c, _x, _f, _r = _k1_main(_k1_fetch_less)
+        _p3c3_q2 = dict(_qdays()["2024-05-01"])
+    check("P3c-3 Ist-Stand (P3.3a point 1): a worse API answer against a pure Personal day (high, source personal, write False) is "
+          "rejected: label, source and write stay, the reason is the plain 'API downgrade rejected' (no attempts text, that is bulk only)",
+          _p3c3_q2["quality"] == "high" and _p3c3_q2["source"] == "personal" and _p3c3_q2["write"] is False
+          and _p3c3_q2["reason"] == "Quality: high — API downgrade rejected" and _k1_has(_r, "API result inferior"))
+    check("P3c-3 Ist-Stand (P3.3a point 1): the rejected try is no counted try: attempts stay 0 after two runs, no 'empty_answers' "
+          "counter (K1 counts only bulk days here), the personal mark is kept",
+          _p3c3_q1["attempts"] == 0 and _p3c3_q2["attempts"] == 0 and "empty_answers" not in _p3c3_q2
+          and _p3c3_q2["personal"] == {"fetched": "2024-05-02"})
+    check("P3c-3 Ist-Stand (P3.3a point 1): nothing is written for the day: no raw file, no summary from the API",
+          not (cfg.RAW_DIR / "garmin_raw_2024-05-01.json").exists() and not (cfg.SUMMARY_DIR / "garmin_2024-05-01.json").exists())
+    check("P3c-3 Ist-Stand (P3.3a point 1): the 'fields' of the entry are REPLACED by the fields of the rejected API answer "
+          "(the call passes fields=fields): the Personal field map is gone, the label stays 'high'",
+          "personal_marker_field" in _p3c3_before["fields"] and "personal_marker_field" not in _p3c3_q2["fields"]
+          and _p3c3_q2["fields"] != _p3c3_before["fields"])
+    check("P3c-3 Ist-Stand (P3.3a point 1): the call also puts the validator result of the rejected API answer on the Personal entry "
+          "(validator_result was absent before) and sets the recheck flag by the general rule: a rejected 'high' day is not flagged",
+          "validator_result" not in _p3c3_before and "validator_result" in _p3c3_q2 and _p3c3_q2["recheck"] is False)
+
+with _isolated_log_env("p3c3_downgrade_cmp") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_p3c3_personal("2024-05-01", recheck=True), {**_p3c3_personal("2024-05-01"), "date": "2024-05-02", "source": "bulk",
+                                                             "write": True, "recheck": True})
+    with _cfg_values(SYNC_DATES=[date(2024, 5, 1), date(2024, 5, 2)], REFRESH_FAILED=True, MAX_DAYS_PER_SESSION=0):
+        _k1_main(_k1_fetch_less)
+        _p3c3_c = _qdays()
+    check("P3c-3 Ist-Stand (P3.3a point 1): the same rejected answer against a bulk day counts the try (attempts 1, reason with the "
+          "attempts, recheck kept for a second try); a Personal day with a flag set by hand has the flag CLOSED by the same call and attempts 0",
+          _p3c3_c["2024-05-02"]["attempts"] == 1 and "(1 attempts)" in _p3c3_c["2024-05-02"]["reason"] and _p3c3_c["2024-05-02"]["recheck"] is True
+          and _p3c3_c["2024-05-01"]["attempts"] == 0 and "attempts" not in _p3c3_c["2024-05-01"]["reason"]
+          and _p3c3_c["2024-05-01"]["recheck"] is False)
+
+# 'standard' Personal day inside the retry window, the day before is 'high': the API answers 'failed' (worse)
+_P3C3_TODAY = date.today()
+_P3C3_D = (_P3C3_TODAY - timedelta(days=3)).isoformat()
+_P3C3_PREV = (_P3C3_TODAY - timedelta(days=4)).isoformat()
+with _isolated_log_env("p3c3_downgrade_std") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    cfg.QUALITY_LOG_FILE.write_text(json.dumps({"first_day": _P3C3_PREV, "devices": [], "days": [
+        {"date": _P3C3_PREV, "quality": "high", "source": "api", "write": True, "recheck": False, "attempts": 0},
+        _p3c3_personal(_P3C3_D, label="standard", recheck=True)]}), encoding="utf-8")
+    with _cfg_values(SYNC_DATES=[date.fromisoformat(_P3C3_D)], REFRESH_FAILED=True, MAX_DAYS_PER_SESSION=0):
+        _k1_main(_k1_fetch_empty)
+        _p3c3_s = dict(_qdays()[_P3C3_D])
+    check("P3c-3 Ist-Stand (P3.3a point 1): a 'standard' Personal day inside the retry window (the day before is 'high') against an answer "
+          "that is 'failed': rejected, still 'standard'/personal, and the recheck flag is closed (the branch does not pass prev_high), "
+          "attempts 0, fields of the rejected answer",
+          _p3c3_s["quality"] == "standard" and _p3c3_s["source"] == "personal" and _p3c3_s["recheck"] is False and _p3c3_s["attempts"] == 0
+          and _p3c3_s["reason"] == "Quality: standard — API downgrade rejected" and set(_p3c3_s["fields"].values()) == {"failed"})
+
+# -- (k) P3c-3 Ist-Stand, P3.3a point 7: main() does not upgrade a Personal day like a bulk day ----------------------------------------
+# P3.3a point 7, decision D5: bulk_upgrade_dates (step 7) holds only entries of source 'bulk'. A pure Personal day (summary/, no raw
+# file, an entry with an open recheck) is a local day for the normal range and is not fetched; the same day as a bulk day is.
+# Whether A should upgrade Personal days is decided with the A/B switch (P6).
+_P3C3K_DAY = (date.today() - timedelta(days=3)).isoformat()
+_P3C3K_RANGE = dict(SYNC_DATES=None, SYNC_MODE="range", SYNC_FROM=_P3C3K_DAY, SYNC_TO=_P3C3K_DAY, REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0)
+
+
+def _p3c3_open_day(source, **over):
+    """An isolated archive with one day (standard, recheck open) of the given source and a summary/ file for it, no raw file."""
+    _k1_log({"date": _P3C3K_DAY, "quality": "standard", "source": source, "write": source == "bulk", "recheck": True, "attempts": 0, **over})
+    (cfg.RAW_DIR.parent / "summary").mkdir(parents=True, exist_ok=True)
+    (cfg.RAW_DIR.parent / "summary" / f"garmin_{_P3C3K_DAY}.json").write_text("{}", encoding="utf-8")
+
+
+_p3c3k = {}
+for _src in ("personal", "bulk"):
+    with _isolated_log_env(f"p3c3_up_{_src}") as _b:
+        cfg.SUMMARY_DIR = _b / "summary"
+        _p3c3_open_day(_src)
+        with _cfg_values(**_P3C3K_RANGE):
+            _c, _x, _f, _r = _k1_main(_k1_fetch_ok)
+        _p3c3k[_src, "range"] = _fetched_dates(_f)
+        with _cfg_values(**{**_P3C3K_RANGE, "REFRESH_FAILED": True}):
+            _c, _x, _f, _r = _k1_main(_k1_fetch_ok)
+        _p3c3k[_src, "refresh"] = _fetched_dates(_f)
+check("P3c-3 Ist-Stand (P3.3a point 7): a pure Personal day (standard, open recheck, summary/ and no raw file) is NOT fetched in the normal "
+      "range, the same day as a bulk day IS (only 'bulk' entries are upgrade candidates)",
+      _p3c3k["personal", "range"] == [] and _p3c3k["bulk", "range"] == [_P3C3K_DAY])
+check("P3c-3 Ist-Stand (P3.3a point 7): with REFRESH_FAILED the open recheck takes the Personal day out of the local days: it is fetched",
+      _p3c3k["personal", "refresh"] == [_P3C3K_DAY])
+with _isolated_log_env("p3c3_up_dates") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _p3c3_open_day("personal")
+    with _cfg_values(SYNC_DATES=[date.fromisoformat(_P3C3K_DAY)], REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0):
+        _c, _x, _f, _r = _k1_main(_k1_fetch_ok)
+    check("P3c-3 Ist-Stand (P3.3a point 7): SYNC_DATES alone does not fetch a Personal day that has a summary/ file (it is a local day); "
+          "only REFRESH_FAILED does", _fetched_dates(_f) == [])
+
 # -- (i) _clear_empty_answer: what counts ---------------------------------------------------------------------------------------
 _k1_ok_info = {"failed_endpoints": [], "stopped": False}
 _k1_val_crit = {"status": "critical", "issues": [{"field": "sleep", "type": "missing_required"}]}

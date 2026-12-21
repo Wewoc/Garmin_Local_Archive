@@ -8,7 +8,7 @@ test_personal_orchestrator.py — garmin_personal_orchestrator (the Personal API
 Run from the project folder:
     python tests/test_personal_orchestrator.py
 
-run_personal() chooses the days, connects, loops over the days, marks the stored days in the quality log and
+run_personal() chooses the days, connects, loops over the days, makes the finish step (summary/, quality-log entries and marks) and
 returns a result with an exit code. No network, no real key, no real keyring: PersonalApi is replaced (as a module
 attribute) by a scripted stand-in that raises the real exception classes of the access module. Everything runs in an
 isolated temp folder with synthetic days relative to today; the values are chosen so that a mutant that swaps or
@@ -21,6 +21,7 @@ import shutil
 import sys
 import threading
 import types
+import zipfile
 from datetime import date, timedelta
 from unittest.mock import patch
 
@@ -43,6 +44,8 @@ import garmin_personal_day as pd  # noqa: E402
 import garmin_personal_orchestrator as orch  # noqa: E402
 import garmin_personal_writer as pw  # noqa: E402
 import garmin_quality as quality  # noqa: E402
+import garmin_silo_check as silo_check  # noqa: E402
+import garmin_silo_repair as silo_repair  # noqa: E402
 
 TODAY = date.today()
 SENTINEL = "SENTINEL-VALUE-DO-NOT-LEAK-7d41"
@@ -220,7 +223,7 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     check("the result has exactly the documented keys",
           set(result) == {"exit_code", "stop_reason", "message", "selected", "waiting", "given_up_before", "processed", "stored", "empty",
                           "endpoint_failed", "write_failed", "errors", "given_up_now", "counter_unwritable", "stored_incomplete",
-                          "marks", "marks_saved", "had_errors", "had_incomplete"})
+                          "finish", "finish_saved", "had_errors", "had_incomplete"})
 
     # ══════════════════════════════════════════════════════════════════════════
     section("P2c-2b-2.2 a normal run: order, counts, store, counters, marks")
@@ -246,10 +249,16 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     check("only the stored day with an entry is marked: D1 has the mark of today", after[D(1)].get("personal") == {"fetched": TODAY.isoformat()}
           and after[D(1)]["last_checked"] == TODAY.isoformat())
     check("the empty day with an entry is not marked", "personal" not in after[D(3)])
-    check("no entry was created for a pure Personal day, no other entry changed",
-          set(after) == set(before) and all(_strip(after[d]) == _strip(before[d]) for d in before))
-    check("marks: 1 marked, the 2 stored days without an entry counted, saved",
-          result["marks"] == {"marked": 1, "no_entry": 2, "skipped": 0} and result["marks_saved"] is True)
+    check("a pure Personal day gets an entry of its own (D2, D4: source personal, write False, high, marked); no other entry changed",
+          set(after) == set(before) | {D(2), D(4)}
+          and all(after[d]["source"] == "personal" and after[d]["write"] is False and after[d]["quality"] == "high"
+                  and after[d].get("personal") == {"fetched": TODAY.isoformat()} for d in (D(2), D(4)))
+          and all(_strip(after[d]) == _strip(before[d]) for d in before))
+    check("finish: 3 summaries, 2 entries made, 3 days marked, none failed, saved",
+          result["finish"] == {"summaries": 3, "entries": 2, "existing": 0, "marked": 3, "no_entry": 0, "failed_days": 0, "skipped": 0}
+          and result["finish_saved"] is True)
+    check("summary/ holds the three stored days (D1, D2, D4)", sorted(p.name for p in cfg.SUMMARY_DIR.glob("*.json"))
+          == sorted(f"garmin_{d}.json" for d in (D(1), D(2), D(4))))
     check("the quality-log lock is free after the run", quality.QUALITY_LOCK.acquire(False) and (quality.QUALITY_LOCK.release() or True))
     check("the sentinel value of a day is in no log line and not in the result", SENTINEL not in text and SENTINEL not in json.dumps(result))
 
@@ -298,7 +307,10 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     with rng(3):
         result, text, box = _run()
     check("every day is in the store: nothing to fetch, exit 0, no PersonalApi", result["message"] == "Nothing to fetch" and result["exit_code"] == 0
-          and result["stop_reason"] is None and box.apis == [] and box.events == [] and result["marks"] is None and result["marks_saved"] is None)
+          and result["stop_reason"] is None and box.apis == [] and box.events == [])
+    check("the finish step still runs on this path: the 3 days of the store get summary, entry and mark (no log existed: it is made)",
+          result["finish"] == {"summaries": 3, "entries": 3, "existing": 0, "marked": 3, "no_entry": 0, "failed_days": 0, "skipped": 0}
+          and result["finish_saved"] is True and result["had_errors"] is False and sorted(_qdays()) == sorted(D(a) for a in (1, 2, 3)))
 
     # ══════════════════════════════════════════════════════════════════════════
     section("P2c-2b-2.6 the configuration is checked before any call (exit 1)")
@@ -336,15 +348,19 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
           and "select_days: the span from start to end is longer than" in result["message"] and box.apis == [])
     _fresh()
     with rng(3):
-        class _BadDir:
-            def glob(self, pattern):
-                raise OSError(SECRET_TEXT)
-        with patch.object(orch.cfg, "RAW_DIR", _BadDir()):
+        with patch.object(orch.fin.os, "listdir", side_effect=OSError(SECRET_TEXT)):
             result, text, box = _run()
         check("an OSError while listing the raw days: exit 1, the type only, the text of the error is not logged",
               result["exit_code"] == 1 and "(OSError)" in result["message"] and SECRET_TEXT not in text and SECRET_TEXT not in result["message"]
-              and box.apis == [])
-        with patch.object(orch.writer, "list_days", side_effect=RuntimeError(SECRET_TEXT)):
+              and box.apis == [] and result["finish"] is None and result["finish_saved"] is None)
+        shutil.rmtree(cfg.RAW_DIR, ignore_errors=True)
+        cfg.RAW_DIR.parent.mkdir(parents=True, exist_ok=True)
+        cfg.RAW_DIR.write_text("a file where the folder should be", encoding="utf-8")
+        result, text, box = _run()
+        check("raw/ is a file, not a folder (the listing that Path.glob would read as 'no day'): exit 1 with the type only, nothing fetched",
+              result["exit_code"] == 1 and "(NotADirectoryError)" in result["message"] and box.apis == [])
+        cfg.RAW_DIR.unlink()
+        with patch.object(orch, "_own_days", side_effect=RuntimeError(SECRET_TEXT)):
             result, text, box = _run()
         check("an error of the store listing: exit 1 as well, run_personal does not raise",
               result["exit_code"] == 1 and "(RuntimeError)" in result["message"] and SECRET_TEXT not in text and box.apis == [])
@@ -439,7 +455,7 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     check("a raw file whose date part is not exactly an ISO day (compact date, no date) is no raw day: the old day is fetched",
           D(141) in called)
     check("raw_days: only the files with a raw name and an exact ISO day, as ISO texts",
-          orch._raw_days() == {D(age) for age in (3, 60, 100, 135, 140)})
+          orch.fin.day_files(cfg.RAW_DIR, cfg.RAW_FILE_PREFIX) == {D(age) for age in (3, 60, 100, 135, 140)})
     check("every other day of the range is fetched: 141 days minus the own day and the three days of raw/bulk outside the window "
           "(with a day limit that is not reached: nothing waits)",
           len(called) == 141 - 1 - 2 - 1 and result["selected"] == 137 and result["waiting"] == 0)
@@ -473,8 +489,8 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
           and [c for c in box.calls if c[1] == D(3)] == [("sleep_day", D(3))])
     check("exit 2, reason rate_limit, 2 days processed and stored", result["exit_code"] == 2 and result["stop_reason"] == "rate_limit"
           and result["processed"] == 2 and result["stored"] == 2)
-    check("the days stored before the stop are marked, and the connection is closed", result["marks"] == {"marked": 2, "no_entry": 0, "skipped": 0}
-          and result["marks_saved"] is True and box.apis[0].closed == 1
+    check("the days stored before the stop are marked, and the connection is closed", result["finish"]["marked"] == 2 and result["finish"]["entries"] == 0
+          and result["finish_saved"] is True and box.apis[0].closed == 1
           and all(_qdays()[d].get("personal") == {"fetched": TODAY.isoformat()} for d in (D(1), D(2))))
     _fresh()
     with rng(3):
@@ -563,7 +579,7 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     check("the event is checked before every day: set before the second day, one day stored, exit 0, reason user",
           result["exit_code"] == 0 and result["stop_reason"] == "user" and result["message"] == "Stopped by the user" and result["processed"] == 1
           and result["stored"] == 1 and _days_called(box) == [D(1)])
-    check("the day stored before the stop is marked and the connection is closed", result["marks"] == {"marked": 1, "no_entry": 0, "skipped": 0}
+    check("the day stored before the stop is marked and the connection is closed", result["finish"]["marked"] == 1 and result["finish"]["entries"] == 0
           and box.apis[0].closed == 1)
     _fresh()
     ev = threading.Event()
@@ -595,22 +611,22 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
 
     with rng(3), patch.object(quality, "_load_quality_log", spy_load), patch.object(quality, "_save_quality_log", spy_save):
         result, text, box = _run({D(i): "rich" for i in range(1, 4)})
-    check("3 stored days: the log is saved exactly once", seen["n_save"] == 1 and result["marks"]["marked"] == 3)
-    check("every load (the first day, the marks) and the save happen while the lock is held", seen["load"] == [True, True] and seen["save"] == [True])
+    check("3 stored days: the log is saved exactly once", seen["n_save"] == 1 and result["finish"]["marked"] == 3)
+    check("every load (the first day, the finish step) and the save happen while the lock is held", seen["load"] == [True, True] and seen["save"] == [True])
     _fresh()
     _qlog(D(1))
     with rng(2), patch.object(quality, "_save_quality_log", return_value=False):
         result, text, box = _run({D(1): "rich", D(2): "rich"})
-    check("a save that returns False: marks_saved False, had_errors, the run is still exit 0 and the days stay stored",
-          result["marks_saved"] is False and result["had_errors"] is True and result["exit_code"] == 0 and pw.list_days() == sorted([D(1), D(2)])
+    check("a save that returns False: finish_saved False, had_errors, the run is still exit 0 and the days stay stored",
+          result["finish_saved"] is False and result["had_errors"] is True and result["exit_code"] == 0 and pw.list_days() == sorted([D(1), D(2)])
           and "could not be saved" in text)
     for exc in (OSError(SECRET_TEXT), RuntimeError(SECRET_TEXT)):
         _fresh()
         _qlog(D(1))
         with rng(2), patch.object(quality, "_save_quality_log", side_effect=exc):
             result, text, box = _run({D(1): "rich"})
-        check(f"a save that raises {type(exc).__name__}: caught, marks_saved False, had_errors, the text of the error is not logged",
-              result["marks_saved"] is False and result["had_errors"] is True and result["exit_code"] == 0 and SECRET_TEXT not in text
+        check(f"a save that raises {type(exc).__name__}: caught, finish_saved False, had_errors, the text of the error is not logged",
+              result["finish_saved"] is False and result["had_errors"] is True and result["exit_code"] == 0 and SECRET_TEXT not in text
               and f"({type(exc).__name__})" in text)
     _fresh()
     calls_to_load = {"n": 0}
@@ -623,14 +639,16 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
 
     with rng(2), patch.object(quality, "_load_quality_log", load_that_fails_late):
         result, text, box = _run({D(1): "rich"})
-    check("a load of the marks that raises: caught, marks_saved False, the lock is free again afterwards",
-          result["marks_saved"] is False and result["had_errors"] is True and pw.list_days() == [D(1)] and quality.QUALITY_LOCK.acquire(False)
+    check("a load of the finish step that raises: caught, finish_saved False, the lock is free again afterwards",
+          result["finish_saved"] is False and result["had_errors"] is True and pw.list_days() == [D(1)] and quality.QUALITY_LOCK.acquire(False)
           and (quality.QUALITY_LOCK.release() or True))
     _fresh()
     with rng(2):
         result, text, box = _run({D(1): "rich", D(2): "rich"})
-    check("no quality log and no entry for the days: nothing is marked and no log file is created",
-          result["marks"] == {"marked": 0, "no_entry": 2, "skipped": 0} and result["marks_saved"] is True and not cfg.QUALITY_LOG_FILE.exists())
+    check("no quality log (a new archive): the log is made, with an entry of its own for each of the two Personal days, marked and saved",
+          result["finish"]["entries"] == 2 and result["finish"]["marked"] == 2 and result["finish_saved"] is True
+          and cfg.QUALITY_LOG_FILE.exists() and sorted(_qdays()) == sorted([D(1), D(2)])
+          and all(e["source"] == "personal" for e in _qdays().values()))
     _fresh()
     cfg.QUALITY_LOG_FILE.write_bytes(b"{ this is not json \xff\xfe")
     damaged = cfg.QUALITY_LOG_FILE.read_bytes()
@@ -638,7 +656,8 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
         result, text, box = _run({D(1): "rich", D(2): "rich"})
     check("a damaged quality log (no backup to restore from) is not written over by the run: the bytes are the same after it, the days are stored",
           cfg.QUALITY_LOG_FILE.exists() and cfg.QUALITY_LOG_FILE.read_bytes() == damaged and pw.list_days() == sorted([D(1), D(2)])
-          and result["marks"]["marked"] == 0)
+          and result["finish"] is None and result["finish_saved"] is False and result["had_errors"] is True
+          and sorted(p.name for p in cfg.SUMMARY_DIR.glob("*")) == [] and "not usable" in text)
     _fresh()
     _qlog(D(1))
     interrupted = [None]
@@ -665,7 +684,7 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     with rng(2):
         result, text, box = _run({D(1): "rich"}, close_exc=RuntimeError(SECRET_TEXT))
     check("a close() that raises does not stop the marks or the result, its text is not logged",
-          result["exit_code"] == 0 and result["marks"]["marked"] == 1 and result["marks_saved"] is True and SECRET_TEXT not in text
+          result["exit_code"] == 0 and result["finish"]["marked"] == 1 and result["finish_saved"] is True and SECRET_TEXT not in text
           and "Closing the connection failed (RuntimeError)" in text)
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -692,6 +711,295 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     with rng(2), patch.object(orch.day_mod.writer, "write_day", return_value="failed"):
         result, text, box = _run({D(1): "rich", D(2): "rich"})
     check("a day the store refuses is counted as write_failed, not stored, not marked, had_errors", result["write_failed"] == 2 and result["stored"] == 0
-          and result["had_errors"] is True and result["marks"] is None and result["exit_code"] == 0)
+          and result["had_errors"] is True and result["finish"] is None and result["finish_saved"] is None and result["exit_code"] == 0)
+
+    # ══════════════════════════════════════════════════════════════════════════
+    section("P3c-2c.1 a pure Personal day, end to end: store, summary, entry, mark, silo check, silo repair")
+    _fresh()
+    with rng(2):
+        result, text, box = _run({D(1): "rich", D(2): "rich"})
+    sums = {d: cfg.SUMMARY_DIR / f"garmin_{d}.json" for d in (D(1), D(2))}
+    check("the two days are in the store and have a summary/ file with the values of the Personal day",
+          pw.list_days() == sorted([D(1), D(2)]) and all(p.exists() for p in sums.values())
+          and json.loads(sums[D(1)].read_text(encoding="utf-8")).get("date") == D(1))
+    log_now = _qdays()
+    check("each has an entry of its own (source personal, write False, high) and the mark of today",
+          sorted(log_now) == sorted([D(1), D(2)])
+          and all(e["source"] == "personal" and e["write"] is False and e["quality"] == "high" and e["personal"] == {"fetched": TODAY.isoformat()}
+                  for e in log_now.values()))
+    check("exit 0, no error, finish saved", result["exit_code"] == 0 and result["had_errors"] is False and result["finish_saved"] is True)
+    findings = silo_check.check_silos()
+    check("the silo check finds nothing for these days (no orphan summary #5, no raw without entry #1, no raw without summary #7)",
+          all(isinstance(findings.get(k), list) for k in ("raw_without_quality", "summary_without_raw", "raw_without_summary"))
+          and not ({date.fromisoformat(D(1)), date.fromisoformat(D(2))} & (set(findings["raw_without_quality"])
+                   | set(findings["summary_without_raw"]) | set(findings["raw_without_summary"]))))
+    before_files = {p.name: p.read_bytes() for p in cfg.SUMMARY_DIR.glob("*.json")}
+    silo_repair.repair_silos(findings)
+    check("the silo repair deletes nothing: the summary/ files and the entries are as they were",
+          {p.name: p.read_bytes() for p in cfg.SUMMARY_DIR.glob("*.json")} == before_files and sorted(_qdays()) == sorted([D(1), D(2)]))
+
+    # ══════════════════════════════════════════════════════════════════════════
+    section("P3c-2c.2 mode auto: the entries of the Personal days do not move the first day")
+    _fresh()
+    auto = dict(SYNC_MODE="auto", SYNC_AUTO_FALLBACK=None, SYNC_DATES=[])
+    with _cfg_values(MAX_DAYS_PER_SESSION=5, **auto):
+        result, text, box = _run({D(i): "rich" for i in range(1, 11)})
+    check("run 1 (no first day, no device: the default span of 90 days, 5 days a run): the 5 newest days D1..D5",
+          _days_called(box) == sorted(D(i) for i in range(1, 6)) and sorted(_qdays()) == sorted(D(i) for i in range(1, 6)))
+    with _cfg_values(MAX_DAYS_PER_SESSION=5, **auto):
+        result, text, box = _run({D(i): "rich" for i in range(1, 11)})
+    check("run 2: the next 5 days D6..D10 are fetched (the oldest entry, D5, is not taken as the first day)",
+          _days_called(box) == sorted(D(i) for i in range(6, 11)))
+    check("the first day is calculated only in memory: the log has no first_day", json.loads(cfg.QUALITY_LOG_FILE.read_text(encoding="utf-8"))["first_day"] is None)
+    _fresh()
+    _put_log({"first_day": None, "devices": [], "days": [
+        {"date": D(3), "quality": "high", "source": "personal", "write": False},
+        {"date": D(5), "quality": "high", "source": "api", "write": True},
+        {"date": D(2), "quality": "high", "source": "personal", "write": False}]})
+    raw_log = cfg.QUALITY_LOG_FILE.read_bytes()
+    with _cfg_values(SYNC_AUTO_FALLBACK=None):
+        check("_first_day: the oldest day of an entry that is not Personal (D5), not the Personal D3", orch._first_day() == D(5))
+    _put_log({"first_day": None, "devices": [], "days": [{"date": D(3), "quality": "high", "source": "personal", "write": False}]})
+    with _cfg_values(SYNC_AUTO_FALLBACK=None):
+        check("_first_day: a log with nothing but Personal entries has no first day", orch._first_day() is None)
+    for other in ("bulk", "legacy"):
+        _put_log({"first_day": None, "devices": [], "days": [
+            {"date": D(3), "quality": "high", "source": "personal", "write": False},
+            {"date": D(7), "quality": "high", "source": other, "write": False},
+            {"date": D(5), "quality": "high", "source": "api", "write": True}]})
+        with _cfg_values(SYNC_AUTO_FALLBACK=None):
+            check(f"_first_day: only the entries of source personal are left out: an older entry of source {other} (D7) is the first day",
+                  orch._first_day() == D(7))
+    _put_log({"first_day": D(9), "devices": [], "days": [{"date": D(3), "quality": "high", "source": "personal", "write": False}]})
+    check("_first_day: a first_day that is set is kept", orch._first_day() == D(9))
+    _put_log({"first_day": None, "devices": [], "days": [{"date": D(3), "quality": "high", "source": "personal", "write": False}]})
+    in_memory = cfg.QUALITY_LOG_FILE.read_bytes()
+    with _cfg_values(SYNC_AUTO_FALLBACK=None):
+        orch._first_day()
+    check("_first_day does not change the log file", cfg.QUALITY_LOG_FILE.read_bytes() == in_memory)
+
+    # ══════════════════════════════════════════════════════════════════════════
+    section("P3c-2c.3 the finish step on every end of a run (except a start error)")
+    _fresh()
+    _store(D(9))
+    _qlog(D(9))
+    with rng(1, to_age=3):
+        result, text, box = _run()
+    check("an empty date range (exit 0): the day of an earlier run gets its summary, nothing fetched; its mark is not set here (P4: the silo check)",
+          result["exit_code"] == 0 and "date range is empty" in result["message"] and box.apis == []
+          and result["finish"]["summaries"] == 1 and result["finish"]["marked"] == 0 and result["finish_saved"] is None
+          and (cfg.SUMMARY_DIR / f"garmin_{D(9)}.json").exists() and "personal" not in _qdays()[D(9)])
+    _fresh()
+    _put_log({"first_day": None, "devices": [], "days": []})
+    _store(D(9))
+    with rng(1, to_age=3):
+        result, text, box = _run()
+    check("an empty date range with a log that is not usable: had_errors is set on this path too, the message names the range",
+          result["exit_code"] == 0 and result["finish_saved"] is False and result["had_errors"] is True and "date range is empty" in result["message"])
+    _fresh()
+    _store(D(9))
+    with rng(3):
+        result, text, box = _run(connect_exc=papi.PersonalKeyError("The Personal API key is not usable"))
+    check("a stop at connect (exit 2): the finish step runs after the connection is closed and finishes the day of the earlier run",
+          result["exit_code"] == 2 and result["stop_reason"] == "key" and box.apis[0].closed == 1
+          and result["finish"]["entries"] == 1 and result["finish_saved"] is True and D(9) in _qdays())
+    _fresh()
+    _store(D(9))
+    with rng(3):
+        result, text, box = _run({D(1): "fail_all", D(2): "fail_all", D(3): "fail_all"})
+    check("an abort after three days (exit 3): the finish step runs as well",
+          result["exit_code"] == 3 and result["stop_reason"] == "outage" and result["finish"]["entries"] == 1 and D(9) in _qdays())
+    _fresh()
+    cfg.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.LOG_DIR / "failed_days.json").write_text(json.dumps({"failed": [{"date": D(8), "quality": "low"}]}), encoding="utf-8")
+    assert not cfg.QUALITY_LOG_FILE.exists()
+    with rng(1):
+        result, text, box = _run({D(1): "rich"})
+    check("an old archive that only has failed_days.json (the first load of the run migrates it and makes quality_log.json): the log is usable, "
+          "the Personal day gets its entry next to the migrated one, the old file is gone",
+          result["finish_saved"] is True and result["finish"]["entries"] == 1 and result["had_errors"] is False
+          and sorted(_qdays()) == sorted([D(1), D(8)]) and not (cfg.LOG_DIR / "failed_days.json").exists())
+    _fresh()
+    _store(D(1))
+    with _cfg_values(MAX_DAYS_PER_SESSION=-1):
+        result, text, box = _run()
+    check("a start error (exit 1): the finish step does not run: no summary, no log, nothing in the result",
+          result["exit_code"] == 1 and result["finish"] is None and result["finish_saved"] is None and result["had_errors"] is False
+          and not list(cfg.SUMMARY_DIR.glob("*")) and not cfg.QUALITY_LOG_FILE.exists())
+    _fresh()
+    order = []
+    real_apply = orch.fin.apply_personal
+
+    def spy_apply(qdata, stored_days, own_days):
+        order.append((box_ref[0].apis[0].closed, quality.QUALITY_LOCK.locked(), list(stored_days)))
+        return real_apply(qdata, stored_days, own_days)
+
+    box_ref = [None]
+    box0 = types.SimpleNamespace(script={D(1): "rich"}, apis=[], calls=[], events=[])
+    box_ref[0] = box0
+
+    def factory0(max_calls=None):
+        api = FakeApi(box0, max_calls, None, None)
+        box0.apis.append(api)
+        return api
+
+    with rng(1), patch.object(papi, "PersonalApi", factory0), patch.object(orch.fin, "apply_personal", spy_apply):
+        orch.run_personal()
+    check("apply_personal is called once, with the connection already closed, under the lock, with the stored day",
+          order == [(1, True, [D(1)])])
+
+    # ══════════════════════════════════════════════════════════════════════════
+    section("P3c-2c.4 what is already there stays; a day of an earlier run is made good")
+    _fresh()
+    _store(D(1))
+    _qlog(D(1))
+    cfg.SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+    keep = cfg.SUMMARY_DIR / f"garmin_{D(1)}.json"
+    keep.write_bytes(b'{"date": "' + D(1).encode() + b'", "last_copy": 1}')
+    kept = keep.read_bytes()
+    with rng(1):
+        result, text, box = _run()
+    check("a summary/ file that exists is not made again (it may be the last copy of values); the entry stays, nothing to do, nothing saved",
+          keep.read_bytes() == kept and result["finish"]["summaries"] == 0 and result["finish"]["marked"] == 0 and result["finish"]["entries"] == 0
+          and result["finish_saved"] is None)
+    _fresh()
+    _store(D(1))
+    _qlog(D(1))
+    cfg.SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.SUMMARY_DIR / f"garmin_{D(1)}.json").write_text("{}", encoding="utf-8")
+    saves = []
+    with rng(1), patch.object(quality, "_save_quality_log", side_effect=lambda *a, **k: saves.append(1)):
+        result, text, box = _run()
+    check("nothing to make (summary and entry are there, no day stored now): the quality log is not saved at all", saves == [] and result["finish_saved"] is None)
+    _fresh()
+    _qlog(D(1))
+    _store(D(1))
+    before = _qdays()
+    with rng(1):
+        result, text, box = _run()
+    check("a day that has an entry already (here of the API): no second entry, the entry is unchanged (a day of an earlier run is not marked here)",
+          set(_qdays()) == set(before) and _qdays()[D(1)] == before[D(1)] and result["finish"]["summaries"] == 1 and result["finish"]["entries"] == 0)
+    _fresh()
+    _store(D(4))
+    _store(D(5))
+    with rng(3):
+        result, text, box = _run({D(1): "rich"})
+    check("two days stored by earlier runs (D4, D5) and one stored now (D1): all three finished in this run",
+          result["finish"]["summaries"] == 3 and result["finish"]["entries"] == 3 and sorted(_qdays()) == sorted([D(1), D(4), D(5)]))
+
+    # ══════════════════════════════════════════════════════════════════════════
+    section("P3c-2c.5 a log that is not usable: nothing is made, the days wait for the next run")
+    _fresh()
+    _put_log({"first_day": None, "devices": [], "days": []})
+    empty_bytes = cfg.QUALITY_LOG_FILE.read_bytes()
+    with rng(2):
+        result, text, box = _run({D(1): "rich", D(2): "rich"})
+    check("a log file that reads as empty: not written over, no summary, no entry, exit 0, loud, had_errors, the days stay stored",
+          cfg.QUALITY_LOG_FILE.read_bytes() == empty_bytes and not list(cfg.SUMMARY_DIR.glob("*")) and result["finish"] is None
+          and result["finish_saved"] is False and result["had_errors"] is True and result["exit_code"] == 0
+          and pw.list_days() == sorted([D(1), D(2)]) and "not usable" in text)
+    _put_log({"first_day": None, "devices": [], "days": [{"date": D(8), "quality": "high", "source": "api", "write": True}]})
+    with rng(2):
+        result, text, box = _run()
+    check("the next run with a log that is usable makes good what was left: both days get summary, entry and mark",
+          result["finish"]["summaries"] == 2 and result["finish"]["entries"] == 2 and result["finish"]["marked"] == 2
+          and result["had_errors"] is False and sorted(_qdays()) == sorted([D(1), D(2), D(8)]))
+    _fresh()
+    cfg.LOG_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(cfg.LOG_BACKUP_DIR / "quality_log_2026-11.zip", "w") as zf:
+        zf.writestr("quality_log.json", json.dumps({"first_day": None, "devices": [], "days": [
+            {"date": D(8), "quality": "high", "source": "api", "write": True}]}))
+    cfg.QUALITY_LOG_FILE.write_bytes(b"{ damaged again")
+    damaged_again = cfg.QUALITY_LOG_FILE.read_bytes()
+    with rng(2):
+        result, text, box = _run({D(1): "rich", D(2): "rich"})
+    check("a log restored from a backup (it has days, but the loader says 'log unreadable'): still closed, the file is not written over",
+          cfg.QUALITY_LOG_FILE.read_bytes() == damaged_again and result["finish"] is None and result["finish_saved"] is False
+          and result["had_errors"] is True and not list(cfg.SUMMARY_DIR.glob("*")))
+
+    # ══════════════════════════════════════════════════════════════════════════
+    section("P3c-2c.6 a step that fails: caught, nothing saved, the lock is free, no text of the error in the log")
+    for exc in (OSError(SECRET_TEXT), TypeError(SECRET_TEXT), RuntimeError(SECRET_TEXT)):
+        _fresh()
+        _qlog(D(8))
+        was = cfg.QUALITY_LOG_FILE.read_bytes()
+        with rng(1), patch.object(orch.fin, "apply_personal", side_effect=exc):
+            result, text, box = _run({D(1): "rich"})
+        check(f"apply_personal raises {type(exc).__name__}: caught, finish_saved False, had_errors, log file unchanged, lock free, type only in the log",
+              result["exit_code"] == 0 and result["finish_saved"] is False and result["finish"] is None and result["had_errors"] is True
+              and cfg.QUALITY_LOG_FILE.read_bytes() == was and quality.QUALITY_LOCK.acquire(False) and (quality.QUALITY_LOCK.release() or True)
+              and SECRET_TEXT not in text and f"({type(exc).__name__})" in text and pw.list_days() == [D(1)])
+    _fresh()
+    _qlog(D(8))
+    was = cfg.QUALITY_LOG_FILE.read_bytes()
+    with rng(1), patch.object(orch.fin, "apply_personal", side_effect=KeyboardInterrupt()):
+        exc = _catch(lambda: _run({D(1): "rich"}))
+    check("a KeyboardInterrupt inside the finish step is no Exception: it leaves run_personal, the lock is free, the log file is as it was",
+          isinstance(exc, KeyboardInterrupt) and quality.QUALITY_LOCK.acquire(False) and (quality.QUALITY_LOCK.release() or True)
+          and cfg.QUALITY_LOG_FILE.read_bytes() == was and pw.list_days() == [D(1)])
+    _fresh()
+    _qlog(D(8))
+    calls_to_list = {"n": 0}
+    real_list = orch._own_days
+
+    def list_that_fails_late():
+        calls_to_list["n"] += 1
+        if calls_to_list["n"] >= 2:
+            raise RuntimeError(SECRET_TEXT)
+        return real_list()
+
+    with rng(1), patch.object(orch, "_own_days", list_that_fails_late):
+        result, text, box = _run({D(1): "rich"})
+    check("the listing of the store fails in the finish step: caught, finish_saved False, had_errors, exit 0",
+          result["exit_code"] == 0 and result["finish_saved"] is False and result["had_errors"] is True and SECRET_TEXT not in text)
+    _fresh()
+    _qlog(D(8))
+    with rng(2), patch.object(orch.fin.writer, "rebuild_summary", return_value=False):
+        result, text, box = _run({D(1): "rich", D(2): "rich"})
+    check("a day whose summary cannot be made: no entry, no mark, counted as failed, had_errors; the days stay stored for the next run",
+          result["finish"]["failed_days"] == 2 and result["finish"]["entries"] == 0 and result["finish"]["marked"] == 0
+          and result["had_errors"] is True and result["finish_saved"] is None and sorted(_qdays()) == [D(8)] and pw.list_days() == sorted([D(1), D(2)]))
+
+    # ══════════════════════════════════════════════════════════════════════════
+    section("P3c-4 a store folder that cannot be listed is never read as 'no day' (audit P3c, F1)")
+    _fresh()
+    cfg.PERSONAL_RAW_DIR.parent.mkdir(parents=True, exist_ok=True)
+    cfg.PERSONAL_RAW_DIR.write_text("a file where the folder should be", encoding="utf-8")
+    check("personal/raw is a file: the store's own list_days() reads it as 'no day' (the reason it is not used by the run)",
+          pw.list_days() == [])
+    err = _catch(orch._own_days)
+    check("_own_days raises the OSError of the listing (NotADirectoryError), it does not answer []", isinstance(err, NotADirectoryError))
+    with rng(2):
+        result, text, box = _run({D(1): "rich"})
+    check("personal/raw is a file, a run: a start error (exit 1) with the type only, nothing fetched, the finish step did not run",
+          result["exit_code"] == 1 and "(NotADirectoryError)" in result["message"] and box.apis == [] and result["finish"] is None
+          and result["finish_saved"] is None and str(cfg.PERSONAL_RAW_DIR) not in text)
+    _fresh()
+    _qlog(D(1))
+    was = cfg.QUALITY_LOG_FILE.read_bytes()
+    cfg.PERSONAL_RAW_DIR.parent.mkdir(parents=True, exist_ok=True)
+    cfg.PERSONAL_RAW_DIR.write_text("a file where the folder should be", encoding="utf-8")
+    for stored in ([], [D(1)]):
+        result = orch._new_result()
+        _, text = _capture(lambda: orch._finish(result, stored))
+        orch._flags(result)
+        check(f"the finish step with personal/raw a file and {len(stored)} stored day(s): finish_saved False, had_errors, the type only in the log",
+              result["finish_saved"] is False and result["finish"] is None and result["had_errors"] is True
+              and "The finish step failed (NotADirectoryError)" in text and str(cfg.PERSONAL_RAW_DIR) not in text)
+        check("... the quality log is the same bytes, no summary/ file was made, the lock is free",
+              cfg.QUALITY_LOG_FILE.read_bytes() == was and sorted(p.name for p in cfg.SUMMARY_DIR.glob("*")) == []
+              and quality.QUALITY_LOCK.acquire(False) and (quality.QUALITY_LOCK.release() or True))
+    _fresh()
+    check("no personal/ folder at all (a new archive): no day, no error", orch._own_days() == [])
+    result = orch._new_result()
+    _, text = _capture(lambda: orch._finish(result, []))
+    orch._flags(result)
+    check("... the finish step has nothing to do: nothing loaded, no log made, finish_saved None, no error",
+          result["finish"] is None and result["finish_saved"] is None and result["had_errors"] is False and not cfg.QUALITY_LOG_FILE.exists())
+    for age in (5, 2, 9, 3, 7, 4):
+        _store(D(age))
+    (cfg.PERSONAL_RAW_DIR / "readme.txt").write_text("x", encoding="utf-8")
+    (cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}not-a-day.json").write_text("{}", encoding="utf-8")
+    check("_own_days: the sorted ISO days of the day files, no other name", orch._own_days() == sorted(D(a) for a in (5, 2, 9, 3, 7, 4)))
 
 summary()

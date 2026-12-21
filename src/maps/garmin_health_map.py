@@ -17,7 +17,8 @@ Rules:
 
 Generic field names (dashboard-side):
   no suffix   → daily    → reads from summary/
-  _series     → intraday → reads from raw/ (and, for heart_rate_series, bulk/)
+  _series     → intraday → reads from raw/ (and from personal/raw/ for heart_rate_series and
+                 spo2_series, from bulk/ for heart_rate_series only)
   daily values only the Garmin export has (stress durations) → bulk/aggregates
 
 Internal Garmin key format (garmin-side, never visible to specialists):
@@ -39,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "garmin"))
 import garmin_config as cfg
 import garmin_api_capability as capability
+import garmin_density as density
 
 # date_utils.py is domain-less, lives in src/-Root (not garmin/) — second bridge
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -720,7 +722,8 @@ def _read_raw_pct(field: str, date_from: str, date_to: str) -> dict:
     """
     Read a percentage value from raw/ by dividing seconds_key by total_key.
     For a day whose raw/ file has no usable object (no file, no sleep data, no total) the
-    object comes from bulk/aggregates instead (v1.7.6.1) — see _pct_dto(); one source per day.
+    object comes from the Personal store (v1.7.9.4), then from bulk/aggregates (v1.7.6.1) —
+    see _pct_dto(); one source per day.
     Returns {"values": [{"date": str, "value": float|None}, ...], "source_resolution": "daily"}.
     """
     section, dto_key, seconds_key, total_key = _FIELD_MAP[field]["raw_pct"]
@@ -764,13 +767,27 @@ def _read_daily(field: str, date_from: str, date_to: str) -> dict:
 
 # ── Bulk track for intraday series — v1.7.6 ────────────────────────────────────
 #
-#  Series fields that have a second track next to the API (raw/): the heart-rate
-#  series from the Garmin export, stored in garmin_data/bulk/ (garmin_bulk_writer).
-#  For such a field the tracks are tried in this order and the first non-empty
-#  series of a day wins, whole — a day is never mixed from two tracks. A field
-#  that is not listed reads the API track only. Changing the order is a change
-#  in this table and touches no data.
-_SERIES_TRACKS = {"heart_rate_series": ("api", "bulk")}
+#  Series fields that have more tracks next to the API (raw/): the series from the Personal
+#  API, stored in garmin_data/personal/raw/ (garmin_personal_writer, v1.7.9.4) — the heart
+#  rate and the SpO2 hourly averages — and, for the heart rate only, from the Garmin export,
+#  stored in garmin_data/bulk/ (garmin_bulk_writer; see _BULK_SERIES_KEY).
+#  The API track is always first. The Personal track is compared with it: the series with
+#  more measured values wins, a tie goes to the API (garmin_density.richer; decision 6 of
+#  the concept: the density rule holds between the Personal store and raw/ only). The bulk
+#  track follows only for a day neither of them has a series for. A series wins whole —
+#  a day is never mixed from two tracks. A field that is not listed reads the API track
+#  only. Changing the order is a change in this table and touches no data.
+#
+#  body_battery_series has NO Personal track, on purpose: its series is the 3-minute series of
+#  stress.bodyBatteryValuesArray; the Personal day only holds the day report "body_battery"
+#  (a list with one block, a handful of change points at uneven intervals), another measure.
+#  The dashboards average a series, so such points inside this field would look like the real
+#  one. Pinned in tests/test_broker.py (section 6c). stress, respiration and steps have no
+#  series in the Personal day at all.
+_SERIES_TRACKS = {
+    "heart_rate_series": ("api", "personal", "bulk"),
+    "spo2_series":       ("api", "personal"),
+}
 
 # Where a field's samples are in a bulk day: sections.intraday.<key>.values
 _BULK_SERIES_KEY = {"heart_rate_series": "heart_rate"}
@@ -780,14 +797,30 @@ _BULK_SERIES_KEY = {"heart_rate_series": "heart_rate"}
 # with a higher version is ignored — raise this together with the reader.
 _BULK_MAX_SCHEMA = 1
 
+# Highest schema_version of a Personal day this reader understands. Must equal
+# garmin_personal_writer.PERSONAL_SCHEMA_VERSION (tests/test_broker.py pins that); a day
+# with a higher version is ignored — raise this together with the reader.
+_PERSONAL_MAX_SCHEMA = 1
+
 _warned_bulk_days: set[str] = set()
+_warned_personal_days: set[str] = set()
+
+
+def _warn_once(seen: set, key: str, text: str) -> None:
+    """One warning per key and process — a damaged day is read once per field and call."""
+    if key not in seen:
+        seen.add(key)
+        log.warning(text)
 
 
 def _bulk_unusable(ds: str, why: str) -> None:
     """One warning per day and process — a damaged bulk day is read once per field and call."""
-    if ds not in _warned_bulk_days:
-        _warned_bulk_days.add(ds)
-        log.warning(f"garmin_health_map: bulk day {ds} not used: {why}")
+    _warn_once(_warned_bulk_days, ds, f"garmin_health_map: bulk day {ds} not used: {why}")
+
+
+def _personal_unusable(ds: str, why: str) -> None:
+    """One warning per day and process — a Personal day that cannot be used is read once per field and call."""
+    _warn_once(_warned_personal_days, ds, f"garmin_health_map: personal day {ds} not used: {why}")
 
 
 def _read_bulk_series(field: str, ds: str, extract: dict):
@@ -833,6 +866,81 @@ def _read_bulk_series(field: str, ds: str, extract: dict):
     return series, bool(doc.get("dst_transition"))
 
 
+def _schema_label(version) -> str:
+    """
+    How a schema_version is named in a log line: a whole number (no bool) as itself, cut to 12
+    characters, anything else only by its type — never the content of a file field, never unbounded.
+    """
+    if isinstance(version, int) and not isinstance(version, bool):
+        return str(version)[:12]
+    return f"of type {type(version).__name__}"
+
+
+def _load_personal_raw(ds: str):
+    """
+    The raw day (dict) inside the Personal day file of `ds` (personal/raw/, v1.7.9.4), or None when
+    there is nothing to use: no file, or a file that cannot be used — a warning then, one per day and
+    process, never an exception (cannot be read or is no UTF-8, not a JSON object, schema_version
+    unknown or newer, "raw" no object or of another day). What is inside the raw day is for the
+    caller to judge; this function is the one place that decides whether a Personal day file is
+    usable at all (series: _read_personal_series(); sleep percentages: _pct_dto()).
+    """
+    f = cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}{ds}.json"
+    if not f.exists():
+        return None
+    try:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as e:
+        _personal_unusable(ds, f"cannot be read ({type(e).__name__})")
+        return None
+    if not isinstance(doc, dict):
+        _personal_unusable(ds, "not a JSON object")
+        return None
+    version = doc.get("schema_version")
+    if isinstance(version, bool) or not isinstance(version, int) or not 1 <= version <= _PERSONAL_MAX_SCHEMA:
+        _personal_unusable(ds, f"schema_version {_schema_label(version)} is not supported")
+        return None
+    raw = doc.get("raw")
+    if not isinstance(raw, dict) or raw.get("date") != ds:
+        _personal_unusable(ds, "no raw day of this date")
+        return None
+    return raw
+
+
+def _read_personal_series(field: str, ds: str, section: str, array_key: str, extract: dict):
+    """
+    The series of one day from the Personal store (personal/raw/, v1.7.9.4), in the form of an API
+    series ([{"ts": str, "value": float}, ...]), shifted by the start-of-day offset of the section's
+    own GMT/Local pair — the same data the API day carries, so the same offset rule.
+
+    Returns (series, dst_transition), or None when there is nothing to use: the field has no
+    Personal track (no file is touched then), no Personal day, a day without the section or its
+    array, or without samples after the normalisation. A day that cannot be used (damaged, not an
+    object, schema_version unknown or newer, no raw day of this date, an array without a complete
+    GMT/Local pair) is a warning and None: never an exception, never a guessed offset (no fall
+    back to UTC, unlike _device_offset()).
+    """
+    if "personal" not in _SERIES_TRACKS.get(field, ()):
+        return None
+    raw = _load_personal_raw(ds)
+    if raw is None:
+        return None
+    section_data = raw.get(section)
+    if not isinstance(section_data, dict):
+        return None
+    arr = section_data.get(array_key)
+    if not isinstance(arr, list):
+        return None
+    offsets = _section_offset(section_data)
+    if offsets is None:
+        _personal_unusable(ds, "no complete GMT/Local timestamp pair")
+        return None
+    series = _extract_series(arr, section_data, extract, offsets[0])
+    if not series or density.real_value_count(series) == 0:       # nothing but NaN or infinity is no series
+        return None
+    return series, offsets[0] != offsets[1]
+
+
 def _read_api_series(ds: str, section: str, array_key: str, extract: dict):
     """The series of one day from raw/ (API): (series|None, dst_transition). See _read_intraday()."""
     f = cfg.RAW_DIR / f"{cfg.RAW_FILE_PREFIX}{ds}.json"
@@ -857,12 +965,12 @@ def _read_api_series(ds: str, section: str, array_key: str, extract: dict):
 def _read_intraday(field: str, date_from: str, date_to: str) -> dict:
     """
     Read intraday series from raw/ (API) and, for the fields in _SERIES_TRACKS,
-    from the bulk store.
+    from the Personal store and the bulk store.
     Normalizes each day's array to [{"ts": str, "value": float}, ...],
     timestamps shifted to the device's local time for that day
     (see _device_offset(), NOTES v1.6.5.6).
     Returns {"values": [{"date": str, "series": list|None, "dst_transition": bool,
-                         "series_source": "api"|"bulk"|None}, ...],
+                         "series_source": "api"|"personal"|"bulk"|None}, ...],
              "source_resolution": "intraday"}.
     series is None if the file is missing or the field is absent.
     series is [] if the file exists but the array is empty after normalization.
@@ -871,28 +979,31 @@ def _read_intraday(field: str, date_from: str, date_to: str) -> dict:
     the start-of-day offset (A6), the flag only signals the caller that
     this day is affected. Always False when series is None.
     series_source names the track that delivered a non-empty series; None when
-    there is none (series None or []). The API track is read first; the bulk
-    track only for a day the API has no series for (v1.7.6).
+    there is none (series None or []). The API track is read first. The Personal
+    track (v1.7.9.4) is read only when the day has a Personal file, and wins against
+    the API series only with strictly more measured values (a tie goes to the API,
+    garmin_density.richer); the bulk track only for a day neither has a series for
+    (v1.7.6).
     """
     section, array_key, extract = _FIELD_MAP[field]["intraday"]
-    tracks = _SERIES_TRACKS.get(field, ("api",))
+    tracks = _SERIES_TRACKS.get(field, ("api",))      # the API track is always first
 
     values = []
     for ds in date_range(date_from, date_to):
-        series, dst_transition, source = None, False, None
-        first = True
-        for track in tracks:
-            if track == "api":
-                found = _read_api_series(ds, section, array_key, extract)
-            else:
-                found = _read_bulk_series(field, ds, extract) or (None, False)
-            if found[0]:
-                series, dst_transition = found
-                source = track
-                break
-            if first:
-                series, dst_transition = found      # what the first track found stays if no track delivers
-            first = False
+        found_api = _read_api_series(ds, section, array_key, extract)
+        series, dst_transition = found_api            # what the API track found stays if no track delivers
+        source = "api" if found_api[0] else None
+        for track in tracks[1:]:
+            if track == "personal":
+                found = _read_personal_series(field, ds, section, array_key, extract)
+                if found and (source is None or density.richer(series, found[0])):
+                    series, dst_transition = found
+                    source = "personal"
+            elif source is None:                      # bulk: only for a day no track above has a series for
+                found = _read_bulk_series(field, ds, extract)
+                if found:
+                    series, dst_transition = found
+                    source = "bulk"
         values.append({"date": ds, "series": series, "dst_transition": dst_transition, "series_source": source})
 
     return {"values": values, "source_resolution": "intraday"}
@@ -965,34 +1076,41 @@ def _is_number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _usable_pct_dto(day, section: str, dto_key: str, total_key: str):
+    """The object `day[section][dto_key]` when it is a dict whose total (total_key) is a number above 0, else None."""
+    section_data = day.get(section) if isinstance(day, dict) else None
+    dto = section_data.get(dto_key) if isinstance(section_data, dict) else None
+    if isinstance(dto, dict) and _is_number(dto.get(total_key)) and dto[total_key] > 0:
+        return dto
+    return None
+
+
 def _pct_dto(ds: str, section: str, dto_key: str, total_key: str):
     """
     The object (e.g. dailySleepDTO) one day's percentage fields are calculated from, taken
-    whole from ONE source — the days of the two tracks are never mixed field by field.
+    whole from ONE source — the days of the tracks are never mixed field by field.
 
     The API track first: raw/ holds the object and its total (total_key) is a number above 0.
-    Otherwise, and only then, the same object of the day from bulk/aggregates under the same
+    Otherwise the Personal store (v1.7.9.4): its raw day under the same condition. Only when
+    that has none either, the same object of the day from bulk/aggregates under the same
     condition (a day the API has no sleep data for, e.g. a fresh install that imported the
-    export first). A raw file that cannot be read is a warning, the export is tried then.
-    None when neither track has a usable object — as before, the value of the day is None.
+    export first). There is no comparison of the amount of data: the first track with a usable
+    object wins, and a track that is not needed is not read. A raw file that cannot be read is
+    a warning, the next track is tried then.
+    None when no track has a usable object — as before, the value of the day is None.
     """
     f = cfg.RAW_DIR / f"{cfg.RAW_FILE_PREFIX}{ds}.json"
     if f.exists():
         try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-            section_data = data.get(section) if isinstance(data, dict) else None
-            dto = section_data.get(dto_key) if isinstance(section_data, dict) else None
-            if isinstance(dto, dict) and _is_number(dto.get(total_key)) and dto[total_key] > 0:
+            dto = _usable_pct_dto(json.loads(f.read_text(encoding="utf-8")), section, dto_key, total_key)
+            if dto is not None:
                 return dto
         except (json.JSONDecodeError, OSError) as e:
             log.warning(f"garmin_health_map: could not read {f}: {e}")
-    aggregates = _load_bulk_aggregates(ds)
-    if aggregates is not None:
-        section_data = aggregates.get(section)
-        dto = section_data.get(dto_key) if isinstance(section_data, dict) else None
-        if isinstance(dto, dict) and _is_number(dto.get(total_key)) and dto[total_key] > 0:
-            return dto
-    return None
+    dto = _usable_pct_dto(_load_personal_raw(ds), section, dto_key, total_key)
+    if dto is not None:
+        return dto
+    return _usable_pct_dto(_load_bulk_aggregates(ds), section, dto_key, total_key)
 
 
 def _read_bulk_daily(field: str, date_from: str, date_to: str) -> dict:
@@ -1287,7 +1405,9 @@ def get_raw(field: str, date_from: str, date_to: str) -> dict:
     API-fetched days the normalizer passes endpoint payloads through
     unchanged, so this is the endpoint response as Garmin delivered it.
     Unlike get(), there is no "value" extraction — the caller is
-    responsible for interpreting it. See REFERENCE_BROKER.md
+    responsible for interpreting it. raw/ only, on purpose: the Personal day (personal/raw/)
+    carries none of these endpoints (pinned in tests/test_broker.py), so a Personal track
+    would always answer None. See REFERENCE_BROKER.md
     "Raw-Passthrough-Felder" for the rationale.
 
     Args:
