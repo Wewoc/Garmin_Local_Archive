@@ -34,6 +34,18 @@ import garmin_quality as _quality
 from .dialogs import PasswordConfirmDialog
 
 
+def _source_status_text(src_stats: dict, default_window: int) -> str:
+    """The "Source: ..." line of the Archive Status block (K2.6, v1.7.9.1). The window comes
+    from the stats; `default_window` (the controller's constant) is only the fallback. The
+    given-up part is shown only when there is at least one given-up day."""
+    text = (f"Source: {src_stats.get('total', 0)} days · "
+            f"{src_stats.get('present', 0)}/{src_stats.get('window', default_window)}d")
+    given_up = src_stats.get("given_up", 0)
+    if given_up > 0:
+        text += f" · gave up {given_up}"
+    return text
+
+
 def _import_preview_text(dry: dict) -> str:
     """The question text before a mirror import: what the dry run found (v1.7.6.2: bulk files named)."""
     msg = (f"{dry.get('raw_to_copy', 0)} raw day(s) and "
@@ -168,9 +180,7 @@ class PanelArchive(QWidget):
             # Source status — INTENTIONAL DIRECT READ via controller
             import app.garmin_app_controller as _ctrl
             src_stats   = _ctrl.get_source_stats(s)
-            src_total   = src_stats.get("total", 0)
-            src_present = src_stats.get("present", 0)
-            source_text = f"Source: {src_total} days · {src_present}/180d"
+            source_text = _source_status_text(src_stats, _ctrl.INTRADAY_RETRY_WINDOW_DAYS)
 
             ph = self._app._panel_home
             integrity_warnings = stats.get("integrity_warnings", [])
@@ -746,10 +756,15 @@ class PanelArchive(QWidget):
                     end   = yesterday
             except (ValueError, KeyError):
                 return False
+            # A day the catch-up gave up (K2.3) is not counted: the collector no longer
+            # fetches it (step 7b), so the dialog must not ask about it at every sync.
+            # Same decision function as the timers (controller), no second rule text.
+            import app.garmin_app_controller as _ctrl
             count = sum(
                 1 for e in entries
                 if e.get("quality", e.get("category", "")) == "failed"
                 and start <= date.fromisoformat(e["date"]) <= end
+                and not _ctrl._gave_up(e)
             )
             if count == 0:
                 return False

@@ -72,7 +72,7 @@ def backup_raw(date_str: str, force: bool = False) -> bool:
     Scope is exactly this one date — never the whole month directory — so an
     unrelated batch of already-good, already-consolidated days sharing the
     same month is never touched or at risk, even if that month sits past the
-    180-day retry window. Used exclusively by the deliberate per-day
+    retry window. Used exclusively by the deliberate per-day
     Force-Refetch path.
 
     Returns True on success, False on any error.

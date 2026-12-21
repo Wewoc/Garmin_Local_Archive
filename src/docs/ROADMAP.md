@@ -6,30 +6,14 @@
 
 ---
 
-**Currently stable — v1.7.9.0**
+**Currently stable — v1.7.9.1**
 
 ---
 
 ## Planned — v1.7.9
 
-An optional second access path through Garmin's official Personal API, plus the
-corrections to the current retry logic that it builds on. Every step is its own
-release; the order below is the build order.
-
-### v1.7.9.1 — Retry window per access path
-
-- The background timers use the shared retry decision as well.
-- The Archive status shows the days the daily run has given up.
-- One retry window per access path from a single source (130 days for the
-  `garminconnect` path); the daily run, the background timers and the
-  "Source: N days · x/Nd" display follow it.
-- Test for the background timer loop.
-- Obsolete `recheck` flags are checked and, if needed, cleaned up by a
-  migration with dry run and backup.
-
-*Pre-condition: v1.7.9.0.*
-
----
+An optional second access path through Garmin's official Personal API. Every
+step is its own release; the order below is the build order.
 
 ### v1.7.9.2 — Personal API access
 
@@ -41,7 +25,7 @@ release; the order below is the build order.
   expiry date stored, warning one week before.
 - Call budget per run configurable.
 
-*Pre-condition: v1.7.9.1.*
+*Pre-condition: none.*
 
 ---
 
@@ -116,7 +100,9 @@ catch-up, capability scan and live fetch.
 
 **Candidates (not scheduled):** the day label for steps treats a skeleton array
 as data; the steps backfill has no age window. Both are pinned by tests first,
-changed only as their own step.
+changed only as their own step. Two more: a retry window for a second access
+path (the `garminconnect` path has 130 days), and one source for the window and
+the give-up limit instead of the controller's equal copies.
 
 ---
 

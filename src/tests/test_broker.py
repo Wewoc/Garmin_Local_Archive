@@ -428,10 +428,16 @@ cfg.DEVICE_TABLE_FILE.write_text(json.dumps(_DEVICE_TABLE_FIXTURE), encoding="ut
 check("get_device_table: happy path → real content",
       metadata_map.get_device_table() == {"data": _DEVICE_TABLE_FIXTURE, "error": None})
 
+# v1.7.9.1: get_stats counts a recheck flag only while the day is inside the retry window, so the two days are
+# relative to today (two consecutive recent days: 100 % coverage, the flagged one is an open recheck) — a fixed
+# date would make the "recheck" number depend on the day the test runs.
+from datetime import date as _ql_date, timedelta as _ql_td
+_QL_D1 = (_ql_date.today() - _ql_td(days=5)).isoformat()
+_QL_D2 = (_ql_date.today() - _ql_td(days=4)).isoformat()
 _QUALITY_LOG_FIXTURE = {
     "days": [
-        {"date": "2026-03-01", "quality": "high",     "source": "api",  "recheck": False},
-        {"date": "2026-03-02", "quality": "standard", "source": "bulk", "recheck": True},
+        {"date": _QL_D1, "quality": "high",     "source": "api",  "recheck": False},
+        {"date": _QL_D2, "quality": "standard", "source": "bulk", "recheck": True},
     ],
     "integrity_warnings": [],
 }
@@ -440,14 +446,14 @@ cfg.QUALITY_LOG_FILE.write_text(json.dumps(_QUALITY_LOG_FIXTURE), encoding="utf-
 # check is about the JSON round-trip (device_table-style happy path),
 # not about the default-range mechanism (Section 3f below).
 check("get_quality_log: happy path → real content",
-      metadata_map.get_quality_log(date_from="2026-01-01", date_to="2026-12-31") ==
+      metadata_map.get_quality_log(date_from="2000-01-01", date_to="2099-12-31") ==
       {"data": _QUALITY_LOG_FIXTURE, "error": None})
 
 check("get_stats: happy path → real content", metadata_map.get_stats() == {
     "data": {
         "total": 2, "high": 1, "standard": 1, "failed": 0, "recheck": 1,
-        "missing": 0, "date_min": "2026-03-01", "date_max": "2026-03-02",
-        "coverage_pct": 100, "last_api": "2026-03-01", "last_bulk": "2026-03-02",
+        "missing": 0, "date_min": _QL_D1, "date_max": _QL_D2,
+        "coverage_pct": 100, "last_api": _QL_D1, "last_bulk": _QL_D2,
         "integrity_warnings": [],
     },
     "error": None,

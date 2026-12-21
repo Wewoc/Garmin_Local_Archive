@@ -31,6 +31,37 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 
+# Retry window (days) of the garminconnect access, K2.2 (v1.7.9.1). Independently
+# duplicated (not imported) from garmin_config.py::INTRADAY_RETRY_WINDOW_DAYS: same
+# environment variable, same default, same int() parse — a static value, not logic;
+# the timer fast-paths below read quality_log.json directly (documented exception) and
+# this module imports garmin/ modules only lazily, never at module level. An equality
+# test (test_app_logic.py, with and without the variable set) holds both values together.
+INTRADAY_RETRY_WINDOW_DAYS = int(os.environ.get("GARMIN_INTRADAY_RETRY_WINDOW_DAYS", "130"))
+
+# Give-up limit of the catch-up (K2.3, v1.7.9.1): a day Garmin answered "nothing" this
+# many times (entry["empty_answers"], counted by the collector) is left out of the
+# timers' candidate lists. Independently duplicated (not imported) from
+# garmin_config.py::EMPTY_ANSWER_LIMIT — same reason as the window above; an
+# equality test (test_app_logic.py) holds both values together.
+EMPTY_ANSWER_LIMIT = 2
+
+
+def _gave_up(entry) -> bool:
+    """
+    True when the quality-log entry has reached the give-up limit of the catch-up.
+
+    Same rule as garmin_quality.empty_answer_count() / should_catch_up() (a table test
+    compares both): the counter counts only as a whole number, not a bool, above 0;
+    anything else (no key, None, text, float, negative, an entry that is no dict) reads
+    as 0. Given up means counter >= EMPTY_ANSWER_LIMIT. Never raises.
+    """
+    value = entry.get("empty_answers") if isinstance(entry, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value >= EMPTY_ANSWER_LIMIT
+    return False
+
+
 # ── ENV construction ───────────────────────────────────────────────────────────
 
 def build_env_dict(s: dict, refresh_failed: bool = False) -> dict:
@@ -141,9 +172,15 @@ def get_source_stats(s: dict) -> dict:
     Analog to timer_run_repair / timer_run_bulk_recheck — read-only analytical
     fast-path. No mutation, no QUALITY_LOCK required.
 
-    Two independent values:
+    Independent values:
       total   — all garmin_source_*.json files in source/ (no time limit)
-      present — source files whose date falls within the last 180 calendar days
+      present — source files whose date falls within the retry window
+                (INTRADAY_RETRY_WINDOW_DAYS calendar days back from today)
+      window  — the retry window itself (INTRADAY_RETRY_WINDOW_DAYS), K2.6
+      given_up — quality-log entries the catch-up gave up (counter at the
+                limit) whose quality is not "high", all days, not only the
+                window (K2.6). Read from quality_log.json on its own, so it
+                does not depend on source/ being there.
 
     Parameters
     ----------
@@ -152,9 +189,12 @@ def get_source_stats(s: dict) -> dict:
     Returns
     -------
     dict with keys:
-      total   : int — all source files in source/ (0 if source/ absent)
-      present : int — source files within last 180 calendar days
+      total    : int — all source files in source/ (0 if source/ absent)
+      present  : int — source files within the retry window
+      window   : int — the retry window in days
+      given_up : int — given-up days (0 when the log is missing or unreadable)
     """
+    given_up = _count_given_up(s)
     try:
         from datetime import date, timedelta
 
@@ -162,9 +202,10 @@ def get_source_stats(s: dict) -> dict:
         source_dir = base_dir / "garmin_data" / "source"
 
         if not source_dir.exists():
-            return {"total": 0, "present": 0}
+            return {"total": 0, "present": 0,
+                    "window": INTRADAY_RETRY_WINDOW_DAYS, "given_up": given_up}
 
-        cutoff  = date.today() - timedelta(days=180)
+        cutoff  = date.today() - timedelta(days=INTRADAY_RETRY_WINDOW_DAYS)
         total   = 0
         present = 0
 
@@ -178,10 +219,33 @@ def get_source_stats(s: dict) -> dict:
             except ValueError:
                 pass
 
-        return {"total": total, "present": present}
+        return {"total": total, "present": present,
+                "window": INTRADAY_RETRY_WINDOW_DAYS, "given_up": given_up}
 
     except Exception:
-        return {"total": 0, "present": 0}
+        return {"total": 0, "present": 0,
+                "window": INTRADAY_RETRY_WINDOW_DAYS, "given_up": 0}
+
+
+def _count_given_up(s: dict) -> int:
+    """
+    Number of quality-log entries the catch-up gave up (K2.6): counter at the limit
+    (_gave_up) and quality not "high" — a day that was filled in the meantime does not
+    count. All days of the log, no age window.
+
+    INTENTIONAL DIRECT READ of quality_log.json, same fast-path and same documented
+    exception as the timer functions (read-only, no QUALITY_LOCK). Never raises: a
+    missing, unreadable or malformed log reads as 0.
+    """
+    try:
+        log_file = Path(s.get("base_dir", "")).expanduser() / "garmin_data" / "log" / "quality_log.json"
+        if not log_file.exists():
+            return 0
+        data = json.loads(log_file.read_text(encoding="utf-8"))
+        return sum(1 for e in data.get("days", [])
+                   if _gave_up(e) and e.get("quality", e.get("category", "")) != "high")
+    except Exception:
+        return 0
 
 
 def rename_unknown_device(s: dict, new_name: str) -> dict:
@@ -390,7 +454,8 @@ def timer_run_repair(s: dict) -> list | None:
         days = []
         for e in entries:
             q = e.get("quality", e.get("category", ""))
-            if q == "failed" and e.get("recheck", True):
+            # a day given up by the catch-up (K2.3) is no repair candidate any more
+            if q == "failed" and e.get("recheck", True) and not _gave_up(e):
                 try:
                     days.append(date.fromisoformat(e["date"]))
                 except (ValueError, KeyError):
@@ -401,7 +466,7 @@ def timer_run_repair(s: dict) -> list | None:
 
 
 def timer_run_bulk_recheck(s: dict) -> list | None:
-    """Returns bulk-source days within last 180 days, oldest first. None if empty."""
+    """Returns bulk-source days within the retry window, oldest first. None if empty."""
     try:
         # INTENTIONAL DIRECT READ — read-only analytical fast-path.
         # No mutation, no ownership transfer, no QUALITY_LOCK required.
@@ -414,10 +479,11 @@ def timer_run_bulk_recheck(s: dict) -> list | None:
         if not log_file.exists():
             return None
         data   = json.loads(log_file.read_text(encoding="utf-8"))
-        cutoff = date.today() - timedelta(days=180)
+        cutoff = date.today() - timedelta(days=INTRADAY_RETRY_WINDOW_DAYS)
         days = []
         for e in data.get("days", []):
-            if e.get("source") == "bulk" and e.get("recheck", False):
+            # a day given up by the catch-up (K2.3) is no recheck candidate any more
+            if e.get("source") == "bulk" and e.get("recheck", False) and not _gave_up(e):
                 try:
                     d = date.fromisoformat(e["date"])
                     if d >= cutoff:
@@ -431,7 +497,7 @@ def timer_run_bulk_recheck(s: dict) -> list | None:
 
 
 def timer_run_quality(s: dict) -> list | None:
-    """Returns standard-quality days with recheck=True (non-bulk, ≤180 days). None if empty.
+    """Returns standard-quality days with recheck=True (non-bulk, within the retry window). None if empty.
 
     v1.5.7: 'low' label removed. standard + recheck=True is the equivalent:
     Garmin delivered no intraday on first fetch — retry window still open.
@@ -450,13 +516,14 @@ def timer_run_quality(s: dict) -> list | None:
             return None
         data    = json.loads(failed_file.read_text(encoding="utf-8"))
         entries = data.get("days", [])
-        cutoff  = date.today() - timedelta(days=180)
+        cutoff  = date.today() - timedelta(days=INTRADAY_RETRY_WINDOW_DAYS)
         days = []
         for e in entries:
             q = e.get("quality", e.get("category", ""))
             if (q == "standard"
                     and e.get("recheck", False)
-                    and e.get("source", "") != "bulk"):
+                    and e.get("source", "") != "bulk"
+                    and not _gave_up(e)):      # given up by the catch-up (K2.3)
                 try:
                     d = date.fromisoformat(e["date"])
                     if d >= cutoff:
@@ -470,7 +537,7 @@ def timer_run_quality(s: dict) -> list | None:
 
 
 def timer_run_source_backfill(s: dict) -> list | None:
-    """Returns API days within last 180 days that have no source/ file. None if empty.
+    """Returns API days within the retry window that have no source/ file. None if empty.
 
     Called by the Background Timer source_backfill mode. Returns up to 30
     candidates, oldest first — the timer picks min_days..max_days from this list
@@ -490,7 +557,7 @@ def timer_run_source_backfill(s: dict) -> list | None:
             return None
         source_dir = Path(s["base_dir"]) / "garmin_data" / "source"
         data   = json.loads(log_file.read_text(encoding="utf-8"))
-        cutoff = date.today() - timedelta(days=180)
+        cutoff = date.today() - timedelta(days=INTRADAY_RETRY_WINDOW_DAYS)
         days = []
         for e in data.get("days", []):
             if e.get("source") != "api":
@@ -602,7 +669,7 @@ def timer_run_bulk_field_backfill(s: dict) -> list | None:
     days[:n_days] (same as source_backfill/steps_backfill).
 
     Targets a different gap than timer_run_bulk_recheck(): that function
-    addresses the 180-day retry window for intraday upgrades
+    addresses the retry window for intraday upgrades
     (INTRADAY_RETRY_WINDOW_DAYS). This function
     addresses a structural gap in garmin_import.load_bulk() itself — it
     never extracts hrv, spo2, body_battery, respiration, training_status,

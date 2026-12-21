@@ -32,6 +32,8 @@ Responsibilities:
     a day is still caught up (record_empty_answer, reset_empty_answers,
     should_catch_up, empty_answer_count, v1.7.9.0 — only entry["empty_answers"],
     caller saves)
+  - Decide whether a recheck flag still counts (recheck_is_open, v1.7.9.1 — pure,
+    reads only the entry and the retry window, never saves)
   - Mark days whose heart-rate series are in the bulk store
     (record_bulk_intraday — sets entry["bulk"]["intraday"] and last_checked,
     caller saves); make good a missing mark (unmarked_bulk_days looks,
@@ -48,7 +50,7 @@ Implementation is split across garmin/quality/ sub-modules:
                set_unknown_device_name, touch_last_checked, record_bulk_intraday,
                unmarked_bulk_days, catch_up_bulk_intraday, record_bulk_aggregates,
                catch_up_bulk_aggregates, empty_answer_count, should_catch_up,
-               record_empty_answer, reset_empty_answers
+               record_empty_answer, reset_empty_answers, recheck_is_open
   _stats.py  — get_archive_stats
 
 This facade re-exports all public symbols — callers remain unchanged.
@@ -103,6 +105,7 @@ from quality._maint import (
     record_field_given_up,
     empty_answer_count,
     should_catch_up,
+    recheck_is_open,
     record_empty_answer,
     reset_empty_answers,
     set_device_name,

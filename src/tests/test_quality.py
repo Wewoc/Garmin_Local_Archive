@@ -1914,8 +1914,11 @@ def _stats4p(days, **extra):
 
 
 _s = _stats4p(_DAYS4P)
-check("4p stats: counts per quality (unknown labels counted nowhere, missing label = failed), total, recheck",
-      (_s["total"], _s["high"], _s["standard"], _s["failed"], _s["recheck"]) == (6, 2, 1, 2, 2))
+# v1.7.9.1 (K2.7a): "recheck" counts open flags only; the bulk day 2024-01-02 is far outside the retry window (its
+# flag is stale), the failed day 2024-01-03 keeps its flag at any age: 1 (before: 2, every flag)
+check("4p stats: counts per quality (unknown labels counted nowhere, missing label = failed), total, recheck "
+      "(only the failed day: the flagged bulk day of 2024 is outside the window)",
+      (_s["total"], _s["high"], _s["standard"], _s["failed"], _s["recheck"]) == (6, 2, 1, 2, 1))
 check("4p stats: date range, coverage and missing days without first_day (5 dated entries in 10 days)",
       (_s["date_min"], _s["date_max"], _s["coverage_pct"], _s["missing"]) == ("2024-01-01", "2024-01-10", 50, 5))
 check("4p stats: last api and last bulk date; unknown and empty sources count as neither",
@@ -2361,5 +2364,192 @@ _k1c = {"days": [_k1e("2025-03-01")]}
 _k1_sum = quality._compute_checksum(_k1c)
 quality.record_empty_answer(_k1c, "2025-03-01")
 check("K1 counting does not change the log checksum", quality._compute_checksum(_k1c) == _k1_sum)
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  K2. v1.7.9.1 — the retry window of _upsert_quality (default 130)
+# ══════════════════════════════════════════════════════════════════════════════
+section("K2. garmin_quality — retry window default and age edge of _upsert_quality (v1.7.9.1)")
+import datetime as _dt_k2
+
+check("K2 the window default of garmin_config is 130 (a plain int)",
+      cfg.INTRADAY_RETRY_WINDOW_DAYS == 130 and type(cfg.INTRADAY_RETRY_WINDOW_DAYS) is int)
+
+
+def _k2_up(age, existing=False):
+    """_upsert_quality for a 'standard' day of the given age, prev_high=True, window NOT patched; the recheck flag."""
+    day = _dt_k2.date.today() - _dt_k2.timedelta(days=age)
+    data = {"days": [{"date": day.isoformat(), "quality": "failed", "recheck": True, "attempts": 1}] if existing else []}
+    quality._upsert_quality(data, day, "standard", "r", prev_high=True)
+    return data["days"][0]["recheck"]
+
+
+# Ist-Stand, pinned and NOT aligned: _upsert_quality tests `day_age < window`, so a day of age 130 gets recheck=False,
+# while the timers of the controller take a day of age 130 (`d >= today - 130`, one day more). Both branches
+# (new entry, existing entry) are covered; a window of 180 would turn the ages 130 and 150 into True.
+check("K2 _upsert_quality, new entry: age 129 -> recheck True, age 130 -> False, age 150 -> False (day_age < 130)",
+      [_k2_up(a) for a in (129, 130, 150)] == [True, False, False])
+check("K2 _upsert_quality, existing entry: age 129 -> recheck True, age 130 -> False, age 150 -> False (day_age < 130)",
+      [_k2_up(a, existing=True) for a in (129, 130, 150)] == [True, False, False])
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  K2a. v1.7.9.1 — recheck_is_open: the one decision "does this recheck flag still count?"
+# ══════════════════════════════════════════════════════════════════════════════
+section("K2a. garmin_quality — recheck_is_open value table (v1.7.9.1)")
+import copy as _copy_k2a
+import sys as _sys_k2a
+
+_K2A_NOW = _dt_k2.date.today()
+
+
+def _ro_day(age, today=None):
+    return ((today or _K2A_NOW) - _dt_k2.timedelta(days=age)).isoformat()
+
+
+def _ro_e(age=0, quality_label="standard", recheck=True, key="quality", today=None, **extra):
+    e = {"date": _ro_day(age, today), "recheck": recheck, **extra}
+    if key:
+        e[key] = quality_label
+    return e
+
+
+_qm_k2a = _sys_k2a.modules["quality._maint"]
+check("K2a recheck_is_open: the facade exports the function of quality/_maint.py",
+      quality.recheck_is_open is _qm_k2a.recheck_is_open)
+
+# -- not an entry, no flag --------------------------------------------------------------------------------------------------
+check("K2a recheck_is_open: no dict (None, list, text, number, tuple, bool) -> False, never raises",
+      all(quality.recheck_is_open(x) is False for x in (None, [], ["recheck"], "x", 5, (), True, 1.5)))
+check("K2a recheck_is_open: an empty dict -> False",
+      quality.recheck_is_open({}) is False)
+check("K2a recheck_is_open: recheck missing, False, None, 0, '' or [] -> False (also for a failed day)",
+      all(quality.recheck_is_open(_ro_e(5, recheck=r, quality_label=q)) is False
+          for r in (False, None, 0, "", []) for q in ("standard", "failed"))
+      and quality.recheck_is_open({"date": _ro_day(5), "quality": "standard"}) is False
+      and quality.recheck_is_open({"date": _ro_day(5), "quality": "failed"}) is False)
+check("K2a recheck_is_open: truthiness decides like e.get('recheck') always did: True, 1, 'yes', 'false' (a text), [0] -> True, as a bool",
+      all(quality.recheck_is_open(_ro_e(5, recheck=r)) is True for r in (True, 1, "yes", "false", [0])))
+
+# -- the window, standard days (default 130 days, age at most the window counts) ------------------------------------------
+check("K2a recheck_is_open: default window is 130 (the test below relies on it)", cfg.INTRADAY_RETRY_WINDOW_DAYS == 130)
+check("K2a recheck_is_open: a standard day of age 0, 1, 129, 130 -> True; age 131, 180, 500 -> False (age <= 130)",
+      [quality.recheck_is_open(_ro_e(a)) for a in (0, 1, 129, 130, 131, 180, 500)]
+      == [True, True, True, True, False, False, False])
+check("K2a recheck_is_open: the window edge is INCLUSIVE (age 130 True), unlike _upsert_quality's `<` (age 130 False)",
+      quality.recheck_is_open(_ro_e(130)) is True and _k2_up(130) is False)
+check("K2a recheck_is_open: a day in the future (age -3) -> True",
+      quality.recheck_is_open(_ro_e(-3)) is True)
+check("K2a recheck_is_open: the label 'high' and a bulk/api source make no difference, only quality 'failed' does",
+      [quality.recheck_is_open(_ro_e(a, quality_label=q, source=s))
+       for q in ("high", "standard", "legacy", "") for s in ("bulk", "api") for a in (130, 131)]
+      == [True, False] * 8)
+
+# -- failed: no window ------------------------------------------------------------------------------------------------------
+check("K2a recheck_is_open: a failed day keeps its recheck at every age (0, 130, 131, 500, 5000)",
+      all(quality.recheck_is_open(_ro_e(a, quality_label="failed")) is True for a in (0, 130, 131, 500, 5000)))
+check("K2a recheck_is_open: a failed day counts even with a missing, empty or unreadable date",
+      all(quality.recheck_is_open({"quality": "failed", "recheck": True, **d}) is True
+          for d in ({}, {"date": None}, {"date": ""}, {"date": "kaputt"}, {"date": 20240101})))
+check("K2a recheck_is_open: _maint reads the same garmin_config module the tests patch", _qm_k2a.cfg is cfg)
+with patch.object(cfg, "INTRADAY_RETRY_WINDOW_DAYS", 7):
+    check("K2a recheck_is_open: with the window patched to 7 a failed day of age 500 stays True",
+          quality.recheck_is_open(_ro_e(500, quality_label="failed")) is True)
+
+# -- old key 'category' ---------------------------------------------------------------------------------------------------
+check("K2a recheck_is_open: the old key 'category' is read when 'quality' is absent: failed -> True at age 500",
+      quality.recheck_is_open(_ro_e(500, quality_label="failed", key="category")) is True)
+check("K2a recheck_is_open: the old key 'category' with another label follows the window (130 True, 131 False)",
+      [quality.recheck_is_open(_ro_e(a, quality_label="standard", key="category")) for a in (130, 131)] == [True, False])
+check("K2a recheck_is_open: 'quality' wins over 'category' (quality standard, category failed -> window; the reverse -> True)",
+      quality.recheck_is_open(_ro_e(500, quality_label="standard", category="failed")) is False
+      and quality.recheck_is_open(_ro_e(500, quality_label="failed", category="high")) is True)
+check("K2a recheck_is_open: neither 'quality' nor 'category' -> not failed, the window decides (131 False, 130 True)",
+      [quality.recheck_is_open(_ro_e(a, key=None)) for a in (130, 131)] == [True, False])
+
+# -- a date that cannot be read -------------------------------------------------------------------------------------------
+check("K2a recheck_is_open: standard day, date missing / None / '' / junk / number / list / bad calendar date -> False, never raises",
+      all(quality.recheck_is_open({"quality": "standard", "recheck": True, **d}) is False
+          for d in ({}, {"date": None}, {"date": ""}, {"date": "kaputt"}, {"date": 20240101},
+                    {"date": [2024, 1, 1]}, {"date": "2026-13-45"}, {"date": "2026-02-30"})))
+
+# -- today: given or None -------------------------------------------------------------------------------------------------
+_k2a_far = _K2A_NOW + _dt_k2.timedelta(days=50)
+check("K2a recheck_is_open: today as a date: a day of age 100 is in with today = real today, out with today 50 days later",
+      quality.recheck_is_open(_ro_e(100), today=_K2A_NOW) is True
+      and quality.recheck_is_open(_ro_e(100), today=_k2a_far) is False
+      and quality.recheck_is_open(_ro_e(100), today=_K2A_NOW + _dt_k2.timedelta(days=30)) is True)
+check("K2a recheck_is_open: today None means date.today() (same result as passing it)",
+      quality.recheck_is_open(_ro_e(130), today=None) is True and quality.recheck_is_open(_ro_e(131), today=None) is False
+      and quality.recheck_is_open(_ro_e(131)) == quality.recheck_is_open(_ro_e(131), today=_K2A_NOW))
+_k2a_fixed = _dt_k2.date(2030, 6, 15)
+check("K2a recheck_is_open: a fixed `today` is independent of the real date (age counted from it, edge 130 / 131)",
+      quality.recheck_is_open(_ro_e(130, today=_k2a_fixed), today=_k2a_fixed) is True
+      and quality.recheck_is_open(_ro_e(131, today=_k2a_fixed), today=_k2a_fixed) is False)
+
+# -- the window is read at call time ----------------------------------------------------------------------------------------
+with patch.object(cfg, "INTRADAY_RETRY_WINDOW_DAYS", 7):
+    check("K2a recheck_is_open: window 7 -> age 7 True, age 8 False (patched after import: read at call time)",
+          [quality.recheck_is_open(_ro_e(a)) for a in (0, 7, 8, 130)] == [True, True, False, False])
+with patch.object(cfg, "INTRADAY_RETRY_WINDOW_DAYS", 200):
+    check("K2a recheck_is_open: window 200 -> age 130, 131, 180, 200 True; age 201 False",
+          [quality.recheck_is_open(_ro_e(a)) for a in (130, 131, 180, 200, 201)] == [True, True, True, True, False])
+check("K2a recheck_is_open: after the patches the default is back (131 False)",
+      quality.recheck_is_open(_ro_e(131)) is False)
+
+# -- pure ---------------------------------------------------------------------------------------------------------------------
+_k2a_pe = _ro_e(131, extra_key=[1, 2])
+_k2a_pe_copy = _copy_k2a.deepcopy(_k2a_pe)
+quality.recheck_is_open(_k2a_pe)
+check("K2a recheck_is_open: does not change the entry", _k2a_pe == _k2a_pe_copy)
+check("K2a recheck_is_open: the result is a real bool in every branch",
+      all(type(quality.recheck_is_open(e)) is bool for e in (
+          None, {}, _ro_e(5, recheck=False), _ro_e(5, quality_label="failed"), _ro_e(5), _ro_e(500),
+          {"quality": "standard", "recheck": "yes"}, _ro_e(5, recheck="yes"))))
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  K2a. v1.7.9.1 — get_archive_stats counts only open rechecks (Ist-Stand first: every flag counted)
+# ══════════════════════════════════════════════════════════════════════════════
+section("K2a. garmin_quality — get_archive_stats 'recheck' (v1.7.9.1)")
+
+
+def _k2a_day(age):
+    return (_dt_k2.date.today() - _dt_k2.timedelta(days=age)).isoformat()
+
+
+def _k2a_stats(entries):
+    p = _TMPDIR / "k2a_stats.json"
+    p.write_text(json.dumps({"days": entries}), encoding="utf-8")
+    return quality.get_archive_stats(p)
+
+
+_K2A_ENTRIES = [
+    {"date": _k2a_day(100), "quality": "standard", "source": "bulk", "recheck": True},
+    {"date": _k2a_day(130), "quality": "standard", "source": "api", "recheck": True},
+    {"date": _k2a_day(131), "quality": "standard", "source": "bulk", "recheck": True},
+    {"date": _k2a_day(180), "quality": "standard", "source": "api", "recheck": True},
+    {"date": _k2a_day(500), "quality": "failed", "source": "api", "recheck": True},
+    {"date": _k2a_day(7), "quality": "high", "source": "api", "recheck": False},
+    {"date": _k2a_day(8), "quality": "standard", "source": "api"},
+]
+_s = _k2a_stats(_K2A_ENTRIES)
+# (Ist-Stand before K2.7a: "recheck" was 5, every flagged day)
+check("K2a 'recheck' counts the open flags only: bulk age 100, api age 130 and failed age 500 (3 of 5 flagged); "
+      "the stale ones (bulk 131, api 180) are not counted",
+      _s["recheck"] == 3)
+check("K2a the other numbers do not change: total 7, high 1, standard 5, failed 1",
+      (_s["total"], _s["high"], _s["standard"], _s["failed"]) == (7, 1, 5, 1))
+check("K2a 'recheck' equals the number of entries for which recheck_is_open is True (one rule, no second copy)",
+      _s["recheck"] == sum(1 for _e in _K2A_ENTRIES if quality.recheck_is_open(_e)))
+check("K2a the other keys are still there and unchanged (date range, last api / bulk)",
+      (_s["date_min"], _s["date_max"], _s["last_api"], _s["last_bulk"])
+      == (_k2a_day(500), _k2a_day(7), _k2a_day(7), _k2a_day(100)))
+with patch.object(cfg, "INTRADAY_RETRY_WINDOW_DAYS", 200):
+    check("K2a window 200: age 131 and 180 are open again (5 of 5 flagged days)", _k2a_stats(_K2A_ENTRIES)["recheck"] == 5)
+with patch.object(cfg, "INTRADAY_RETRY_WINDOW_DAYS", 7):
+    check("K2a window 7: only the failed day is open", _k2a_stats(_K2A_ENTRIES)["recheck"] == 1)
+check("K2a a log without any flag, and an empty log: 'recheck' is 0",
+      _k2a_stats([{"date": _k2a_day(3), "quality": "high"}])["recheck"] == 0 and _k2a_stats([])["recheck"] == 0)
+check("K2a a flagged day without a date counts only when it is failed (a date that cannot be read is no open flag)",
+      _k2a_stats([{"quality": "standard", "recheck": True}])["recheck"] == 0
+      and _k2a_stats([{"quality": "failed", "recheck": True}])["recheck"] == 1)
 
 summary()

@@ -36,7 +36,7 @@ def get_archive_stats(quality_log_path=None) -> dict:
       high         int   — days with quality 'high'
       standard     int   — days with quality 'standard'
       failed       int   — days with quality 'failed'
-      recheck      int   — days with recheck=True
+      recheck      int   — open rechecks: flagged and (failed or inside the retry window)
       missing      int   — days absent in range (possible - present) or None
       date_min     str   — earliest date tracked (YYYY-MM-DD) or None
       date_max     str   — latest date tracked (YYYY-MM-DD) or None
@@ -45,6 +45,7 @@ def get_archive_stats(quality_log_path=None) -> dict:
       last_bulk    str   — latest date with source='bulk' (YYYY-MM-DD) or None
     """
     from quality._io import _load_quality_log
+    from quality._maint import recheck_is_open
 
     try:
         if quality_log_path is not None:
@@ -73,7 +74,7 @@ def get_archive_stats(quality_log_path=None) -> dict:
         q = entry.get("quality", "failed")
         if q in counts:
             counts[q] += 1
-        if entry.get("recheck"):
+        if recheck_is_open(entry):      # a flag older than the retry window is stale (v1.7.9.1, K2.7a)
             recheck += 1
         d = entry.get("date")
         if d:

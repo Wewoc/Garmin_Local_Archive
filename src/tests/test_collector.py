@@ -4269,8 +4269,11 @@ with _isolated_log_env("main15lowq") as _b:
 with _isolated_log_env("main15count") as _b:
     cfg.SUMMARY_DIR = _b / "summary"
     _day_file15(_SYNC1)
-    _log15([{"date": "2024-04-01", **_API15, "recheck": True}, {"date": "2024-04-02", **_API15, "recheck": False},
-            {"date": "2024-04-03", **_API15}])
+    # v1.7.9.1: the day of the flagged entry is inside the retry window (a flag of a day older than the window no
+    # longer counts, see K2a), so the dates are relative to today
+    _log15([{"date": (_TODAY15 - timedelta(days=5)).isoformat(), **_API15, "recheck": True},
+            {"date": (_TODAY15 - timedelta(days=6)).isoformat(), **_API15, "recheck": False},
+            {"date": (_TODAY15 - timedelta(days=7)).isoformat(), **_API15}])
     with _cfg_values(SYNC_DATES=[_SYNC1], REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0):
         _, _rec = _m15()
     check("4u main: the start line counts the tracked days and only the days with recheck=True",
@@ -5345,14 +5348,19 @@ def _rng16(limit=0, refresh=False, fetch=None):
 
 
 # -- which days are fetched again: recheck days and bulk upgrade days -------------------------------------------------
+# v1.7.9.1 (K2.7a): a recheck flag counts only while the day is inside the retry window, and the dates here are fixed.
+# So the window is set to exactly one day less than the age of _R16[0] (the oldest day): _R16[0] is outside it and
+# stays "bulk, not flagged" (the bulk block does not flag it), the four later days are inside it. The days keep their
+# roles (index 1 = flagged bulk day, 3 = other source) except 0 and 4, which swap theirs.
+_W16 = (date.today() - date.fromisoformat(_R16[0])).days - 1
 _ENTRIES16 = [
-    {"date": _R16[0], "quality": "high", "source": "api", "write": True, "recheck": True},
+    {"date": _R16[0], "quality": "standard", "source": "bulk", "write": True, "recheck": False},
     {"date": _R16[1], "quality": "standard", "source": "bulk", "write": True, "recheck": True},
     {"date": _R16[2], "quality": "high", "source": "api", "write": True, "recheck": False},
     {"date": _R16[3], "quality": "high", "source": "aaa", "write": True, "recheck": True},
-    {"date": _R16[4], "quality": "standard", "source": "bulk", "write": True, "recheck": False},
+    {"date": _R16[4], "quality": "high", "source": "api", "write": True, "recheck": True},
 ]
-with _isolated_log_env("main16ex") as _b:
+with _isolated_log_env("main16ex") as _b, _cfg_values(INTRADAY_RETRY_WINDOW_DAYS=_W16):
     cfg.SUMMARY_DIR = _b / "summary"
     for _d in _R16:
         _day_file15(_d)
@@ -5364,7 +5372,7 @@ with _isolated_log_env("main16ex") as _b:
     _log15(_ENTRIES16)
     _exc, _fd, _rec = _rng16(refresh=True)
     check("4v main: with REFRESH_FAILED every recheck day is fetched again; bulk days are added to, not taken out of, that set",
-          _exc is None and _fd == [_R16[0], _R16[1], _R16[3]])
+          _exc is None and _fd == [_R16[1], _R16[3], _R16[4]])
 with _isolated_log_env("main16ex0") as _b:
     cfg.SUMMARY_DIR = _b / "summary"
     for _d in _R16:
@@ -6142,14 +6150,16 @@ with _isolated_log_env("k1_f_bad") as _b:
 with _isolated_log_env("k1_g_refresh") as _b:
     cfg.SUMMARY_DIR = _b / "summary"
     cfg.RAW_DIR.mkdir(parents=True, exist_ok=True)
-    for _d in ("2024-05-01", "2024-05-02"):
+    # v1.7.9.1: two days inside the retry window (a flag older than the window no longer counts), so relative dates
+    _k1_g1, _k1_g2 = [(date.today() - timedelta(days=n)).isoformat() for n in (4, 3)]
+    for _d in (_k1_g1, _k1_g2):
         (cfg.RAW_DIR / f"garmin_raw_{_d}.json").write_text(json.dumps(_day_raw(_d, "standard")), encoding="utf-8")
-    _k1_log(_k1_entry("2024-05-01", "standard", attempts=1, empty_answers=2),
-            _k1_entry("2024-05-02", "standard", attempts=1, empty_answers=1))
-    with _cfg_values(**{**_K1_R2, "REFRESH_FAILED": True}):
+    _k1_log(_k1_entry(_k1_g1, "standard", attempts=1, empty_answers=2),
+            _k1_entry(_k1_g2, "standard", attempts=1, empty_answers=1))
+    with _cfg_values(**{**_K1_R2, "SYNC_FROM": _k1_g1, "SYNC_TO": _k1_g2, "REFRESH_FAILED": True}):
         _c, _x, _f, _r = _k1_main()
     check("K1b (g) REFRESH_FAILED does not fetch a day at the limit (2), but one below it (1)",
-          _fetched_dates(_f) == ["2024-05-02"] and _k1_has(_r, "1 day(s) given up, skipped"))
+          _fetched_dates(_f) == [_k1_g2] and _k1_has(_r, "1 day(s) given up, skipped"))
 
 with _isolated_log_env("k1_g_bulk") as _b:
     cfg.SUMMARY_DIR = _b / "summary"
@@ -6254,5 +6264,104 @@ with _isolated_log_env("k1_j") as _b:
     _res, _ = _k1_fa(failed=["x"], info=_inf, validate=lambda raw: {"status": "critical", "issues": []})
     check("K1b (j) the info is filled on the validator-critical early return too",
           _res[0] == "failed" and _inf == {"failed_endpoints": ["x"], "stopped": False})
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  K2a. v1.7.9.1 — a recheck flag older than the retry window no longer counts (main(): the set of days to fetch,
+#       the two "pending recheck" lines). Ist-Stand first (written and run before the code changed).
+# ══════════════════════════════════════════════════════════════════════════════
+section("K2a. main() — stale recheck flags (age > INTRADAY_RETRY_WINDOW_DAYS) (v1.7.9.1)")
+_K2A_TODAY = date.today()
+
+
+def _k2a_day(age):
+    return (_K2A_TODAY - timedelta(days=age)).isoformat()
+
+
+def _k2a_fetch(client, date_str, extra_endpoints=None):
+    return _day_raw(date_str, "high"), []
+
+
+def _k2a_case(age, source, quality_label, refresh, recheck=True, tag="x"):
+    """main() over the one day `age` days back, whose raw file is already there and whose log entry is given.
+    Returns the list of fetched days."""
+    day = _k2a_day(age)
+    with _isolated_log_env(f"k2a_{tag}_{age}_{source}_{quality_label}_{int(refresh)}") as _b:
+        cfg.SUMMARY_DIR = _b / "summary"
+        cfg.RAW_DIR.mkdir(parents=True, exist_ok=True)
+        (cfg.RAW_DIR / f"garmin_raw_{day}.json").write_text(
+            json.dumps({"date": day} if quality_label == "failed" else _day_raw(day, "high")), encoding="utf-8")
+        cfg.QUALITY_LOG_FILE.write_text(json.dumps({"first_day": day, "devices": [], "days": [
+            {"date": day, "quality": quality_label, "source": source, "write": quality_label != "failed",
+             "recheck": recheck, "attempts": 0}]}), encoding="utf-8")
+        with _cfg_values(SYNC_DATES=None, SYNC_MODE="range", SYNC_FROM=day, SYNC_TO=day,
+                         REFRESH_FAILED=refresh, MAX_DAYS_PER_SESSION=0):
+            _c, _x, _f, _ = _run_main(fetch=_k2a_fetch)
+        return _fetched_dates(_f) if _x is None else ["EXC", repr(_x)]
+
+
+_K2A_W = cfg.INTRADAY_RETRY_WINDOW_DAYS                                  # 130 (the default)
+# -- bulk days with recheck=True: a candidate only while the flag is open (age <= window) -----------------------------------
+# (the Ist-Stand before K2.7a: every one of these days, whatever its age, was fetched again)
+check("K2a a bulk day with recheck=True at age 130 is fetched again (candidate, the window edge is inclusive)",
+      _k2a_case(_K2A_W, "bulk", "standard", False) == [_k2a_day(_K2A_W)])
+check("K2a a bulk day with recheck=True at age 131 is NOT a candidate any more: its stale flag is ignored, the day counts as present",
+      _k2a_case(_K2A_W + 1, "bulk", "standard", False) == [])
+check("K2a a bulk day with recheck=True at age 180 is NOT a candidate any more (present)",
+      _k2a_case(180, "bulk", "standard", False) == [])
+check("K2a a bulk day with recheck=True at age 100 is a candidate",
+      _k2a_case(100, "bulk", "standard", False) == [_k2a_day(100)])
+check("K2a a FAILED bulk-source day with recheck=True keeps its flag at age 500: still a candidate (no window for failed)",
+      _k2a_case(500, "bulk", "failed", False) == [_k2a_day(500)])
+# -- without REFRESH_FAILED only the bulk rule acts ------------------------------------------------------------------------
+check("K2a an api standard day with recheck=True at age 131 is not fetched without REFRESH_FAILED (present)",
+      _k2a_case(_K2A_W + 1, "api", "standard", False) == [])
+check("K2a a failed day with recheck=True at age 500 is not fetched without REFRESH_FAILED (present, only bulk_upgrade_dates acts)",
+      _k2a_case(500, "api", "failed", False) == [])
+# Cosmic Ray (K2): `source == "bulk"` read as `>= "bulk"` survived: a source that sorts after "bulk" must not be a bulk candidate
+check("K2a a day of another source (one that sorts after 'bulk') with recheck=True is no bulk upgrade candidate (present)",
+      _k2a_case(100, "personal", "standard", False) == [])
+# -- with REFRESH_FAILED every OPEN flag is a candidate -------------------------------------------------------------------
+check("K2a REFRESH_FAILED, an api standard day with recheck=True: age 130 is fetched, age 131 and 180 are not (stale)",
+      _k2a_case(_K2A_W, "api", "standard", True) == [_k2a_day(_K2A_W)]
+      and _k2a_case(_K2A_W + 1, "api", "standard", True) == []
+      and _k2a_case(180, "api", "standard", True) == [])
+check("K2a REFRESH_FAILED, a failed day with recheck=True at age 500 is still fetched (no window for failed)",
+      _k2a_case(500, "api", "failed", True) == [_k2a_day(500)])
+check("K2a REFRESH_FAILED, a failed day WITHOUT recheck at age 500 is not fetched (present)",
+      _k2a_case(500, "api", "failed", True, recheck=False) == [])
+# -- the window is the one of cfg, read at run time ---------------------------------------------------------------------
+with _cfg_values(INTRADAY_RETRY_WINDOW_DAYS=200):
+    check("K2a window 200: a bulk day at age 180 with recheck=True is a candidate again, one at age 201 is not",
+          _k2a_case(180, "bulk", "standard", False, tag="w200") == [_k2a_day(180)]
+          and _k2a_case(201, "bulk", "standard", False, tag="w200") == [])
+with _cfg_values(INTRADAY_RETRY_WINDOW_DAYS=7):
+    check("K2a window 7: a bulk day at age 7 with recheck=True is a candidate, one at age 8 is not",
+          _k2a_case(7, "bulk", "standard", False, tag="w7") == [_k2a_day(7)]
+          and _k2a_case(8, "bulk", "standard", False, tag="w7") == [])
+
+# -- the two "pending recheck" lines count the same rule as the statistic ---------------------------------------------------
+with _isolated_log_env("k2a_lines") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k2a_e = [
+        {"date": _k2a_day(100), "quality": "standard", "source": "bulk", "write": True, "recheck": True, "attempts": 0},
+        {"date": _k2a_day(131), "quality": "standard", "source": "bulk", "write": True, "recheck": True, "attempts": 0},
+        {"date": _k2a_day(180), "quality": "standard", "source": "api", "write": True, "recheck": True, "attempts": 0},
+        {"date": _k2a_day(500), "quality": "failed", "source": "api", "write": False, "recheck": True, "attempts": 0},
+        {"date": _k2a_day(60), "quality": "high", "source": "api", "write": True, "recheck": False, "attempts": 0},
+    ]
+    cfg.QUALITY_LOG_FILE.write_text(json.dumps({"first_day": _k2a_day(500), "devices": [], "days": _k2a_e}),
+                                    encoding="utf-8")
+    cfg.RAW_DIR.mkdir(parents=True, exist_ok=True)
+    for _e in _k2a_e:                                                    # every day present except the one to fetch
+        (cfg.RAW_DIR / f"garmin_raw_{_e['date']}.json").write_text(json.dumps(_day_raw(_e["date"], "high")), encoding="utf-8")
+    with _cfg_values(SYNC_DATES=None, SYNC_MODE="range", SYNC_FROM=_k2a_day(1), SYNC_TO=_k2a_day(1),
+                     REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0):
+        _c, _x, _f, _r = _k1_main(_k2a_fetch)
+    _k2a_info = _k1_text(_r)
+    check("K2a the start line counts the open flags only (2 of 5 days: bulk age 100 and failed age 500); the closing line too (6 days, 2)",
+          _x is None and "  Quality log: 5 days tracked, 2 pending recheck" in _k2a_info
+          and "Quality log: 6 days tracked, 2 pending recheck" in _k2a_info)
+    check("K2a the log lines agree with get_archive_stats('recheck') on the same log",
+          quality.get_archive_stats()["recheck"] == 2)
 
 summary()

@@ -261,7 +261,7 @@ the API values win and the export only fills what is missing; a day
 that exists only in the export gets its summary from the export.
 Days that exist only in the export are marked `source: bulk` in the
 quality log; the Background Timer asks the API for them within its
-180-day window (Section 5).
+130-day window (Section 5).
 
 Daily values (JSON) (v1.7.6.1):
   The daily values are stored in garmin_data/bulk/aggregates (one file
@@ -422,13 +422,22 @@ A safety copy of each day's pre-fetch data is kept automatically, so a
 rejected day is never lost. "0 fields changed" in the review means
 Garmin has nothing new for that day -- expected, not an error.
 
-DAYS GARMIN HAS NO DATA FOR (v1.7.9.0)
+DAYS GARMIN HAS NO DATA FOR (v1.7.9.0, v1.7.9.1)
 If Garmin has clearly answered a day with "nothing" twice, Daily
 Sync stops fetching that day, so it no longer holds up the days
 behind it; the log says how many days were given up. Force Refetch
 still fetches such a day, and a confirmed Force Refetch starts the
-count again. A network error or a stopped sync does not count. The
-background timers do not use this limit yet.
+count again. A network error or a stopped sync does not count. Since
+v1.7.9.1 the background timers Repair, Quality and Bulk Recheck
+leave such a day out too, and the question "Incomplete records
+found" does not count it. The Source line of the Archive status
+shows how many days were given up ("... · gave up 3"); it stays out
+while there are none.
+
+"Recheck" in the Archive status counts the days that are still
+waiting for a new fetch: failed days, and flagged days that are not
+older than the 130-day retry window. The flag of an older day is
+ignored (v1.7.9.1), so the number can be lower than before.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 4. DASHBOARDS & ANALYSIS
@@ -572,10 +581,11 @@ the app is open — no manual intervention needed.
 
 One time window matters here:
 
-  180 days    The timer's retry window. The timer keeps retrying
-              `standard`-quality or bulk-imported days within this
-              180-day window, so that a day still has a real chance of
-              being upgraded to full intraday quality.
+  130 days    The timer's retry window (180 days up to v1.7.9.0).
+              The timer keeps retrying `standard`-quality or
+              bulk-imported days within this 130-day window, so that a
+              day still has a real chance of being upgraded to full
+              intraday quality.
 
 Steps Backfill and Bulk Field Backfill (items 6 and 7 below) are
 deliberate exceptions to this window — neither has an age limit. Bulk
@@ -590,19 +600,20 @@ The timer works through a priority queue each run:
 
 1. Bulk Recheck (priority) — if you have imported a Garmin GDPR
    export, the timer first upgrades those days via the live API,
-   oldest first, within the 180-day retry window described above.
-   Runs exclusively until all candidates are resolved.
+   oldest first, within the 130-day retry window described above.
+   Runs exclusively until all candidates are resolved; it has
+   priority over every other step and does not change their order.
 2. Repair — re-fetches days where the API call itself failed (no file
    created)
 3. Quality — re-checks `standard` days where the previous day had
-   intraday data and the retry window (180 days) is still open —
+   intraday data and the retry window (130 days) is still open —
    worth trying again for a quality upgrade
 4. Fill — fetches completely missing days between your earliest known
    date and yesterday
 5. Source Backfill (v1.6.0.3) — if you were running GLA before
    v1.6.0.2, some historical days may be missing from the source
    archive. The timer fills this gap automatically, oldest first,
-   within the 180-day retry window. Becomes a no-op once complete —
+   within the 130-day retry window. Becomes a no-op once complete —
    runs invisibly in the background.
 6. Steps Backfill (v1.6.3, no age limit since v1.7.3) — if you were
    running GLA before step count intraday support was added,
@@ -626,10 +637,14 @@ The timer works through a priority queue each run:
    day or get retried forever. Becomes a no-op once every bulk day is
    either complete or has exhausted its attempts.
 
+Repair, Quality and Bulk Recheck leave out a day Garmin has
+already answered with "nothing" twice (Section 3, "Days Garmin has
+no data for"); the other steps do not use this limit.
+
 What the timer does while running, in short:
   - Checks for missing days and downloads them
   - Upgrades days that have no intraday data yet (as long as they are
-    still within the 180-day retry window)
+    still within the 130-day retry window)
   - Retroactively adds newly supported data fields (like step count)
     to days already archived at full quality
   - Fills in the handful of fields the official Garmin export never
@@ -884,7 +899,7 @@ Background timer shows days as `standard` instead of `high`
      curve, etc.). This happens for older dates where the API returned
      no intraday detail, or for device eras that never produced
      intraday data. The timer retries `standard` days
-     only if the previous day had intraday data and the 180-day retry
+     only if the previous day had intraday data and the 130-day retry
      window is still open — after that the label is accepted as final
      and those days are never touched again.
 

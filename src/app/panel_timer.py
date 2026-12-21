@@ -294,8 +294,11 @@ class PanelTimer(QWidget):
                 skipped = days is None
 
             if not skipped:
-                idx = _mode_cycle.index(mode)
-                self._app._timer_next_mode = _mode_cycle[(idx + 1) % len(_mode_cycle)]
+                # Bulk Recheck is not part of the cycle: it runs first, whenever it has
+                # days, and leaves the cycle position alone (K2.4, v1.7.9.1).
+                if mode != "bulk":
+                    idx = _mode_cycle.index(mode)
+                    self._app._timer_next_mode = _mode_cycle[(idx + 1) % len(_mode_cycle)]
             else:
                 remaining_modes = [m for m in _mode_cycle if m != mode]
                 days = None

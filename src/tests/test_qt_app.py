@@ -399,6 +399,23 @@ class TestPanelArchive:
         assert full == ("⚠ Mirror import complete: 2 raw day(s) imported, 1 skipped, 0 context file(s) imported, "
                         "4 export day file(s), 2 original export file(s), 1 export-only day(s), 3 error(s)")
 
+    def test_source_status_text_window_and_given_up(self):
+        """K2.6 (v1.7.9.1): 'Source: N days · x/Wd', and ' · gave up G' only when G > 0;
+        the window comes from the stats, the controller constant is only the fallback."""
+        from app.panel_archive import _source_status_text
+        import garmin_app_controller as _c
+        assert _source_status_text({"total": 290, "present": 118, "window": 130, "given_up": 0}, 130) == \
+            "Source: 290 days · 118/130d"
+        assert _source_status_text({"total": 290, "present": 118, "window": 130, "given_up": 4}, 130) == \
+            "Source: 290 days · 118/130d · gave up 4"
+        assert _source_status_text({"total": 5, "present": 2, "window": 77, "given_up": 1}, 130) == \
+            "Source: 5 days · 2/77d · gave up 1"                       # the stats' window wins over the fallback
+        assert _source_status_text({"total": 5, "present": 2}, 99) == "Source: 5 days · 2/99d"   # fallback, no given_up
+        assert _source_status_text({}, 130) == "Source: 0 days · 0/130d"
+        # the fallback the panel passes is the controller's constant (no literal in panel_archive.py)
+        assert _source_status_text({"total": 1, "present": 1}, _c.INTRADAY_RETRY_WINDOW_DAYS) == \
+            f"Source: 1 days · 1/{_c.INTRADAY_RETRY_WINDOW_DAYS}d"
+
     def test_import_texts_name_the_diary_only_when_the_container_has_one(self):
         """v1.7.8: the diary section of the container is named in the question and in the closing line."""
         from app.panel_archive import _import_preview_text, _import_result_text
@@ -680,6 +697,62 @@ class TestPanelArchive:
         qtbot.addWidget(panel)
         result = panel._check_failed_days_popup("", "recent", "90", "", "")
         assert result is False
+
+    # K2 (v1.7.9.1): the "Incomplete records found" dialog does not count days the
+    # catch-up gave up. Behaviour only: a log in a temp folder, QMessageBox.question faked.
+
+    def _failed_popup(self, qtbot, app_mock, monkeypatch, tmp_path, entries):
+        """Runs _check_failed_days_popup on a log with `entries`; returns (result, asked texts)."""
+        import json
+        import datetime as _dt
+        from app.panel_archive import PanelArchive, QMessageBox
+        from app.garmin_app_controller import EMPTY_ANSWER_LIMIT
+        log_dir = tmp_path / "garmin_data" / "log"
+        log_dir.mkdir(parents=True)
+        today = _dt.date.today()
+        days = []
+        for age, counter in entries:
+            e = {"date": (today - _dt.timedelta(days=age)).isoformat(), "quality": "failed",
+                 "source": "api", "recheck": True, "attempts": 1}
+            if counter is not None:
+                e["empty_answers"] = {"limit": EMPTY_ANSWER_LIMIT, "below": EMPTY_ANSWER_LIMIT - 1}[counter]
+            days.append(e)
+        (log_dir / "quality_log.json").write_text(json.dumps({"days": days}), encoding="utf-8")
+        asked = []
+
+        def _fake_question(parent, title, text, buttons):
+            asked.append((title, text))
+            return QMessageBox.StandardButton.Yes
+
+        monkeypatch.setattr(QMessageBox, "question", _fake_question)
+        panel = PanelArchive(app_mock)
+        qtbot.addWidget(panel)
+        return panel._check_failed_days_popup(str(tmp_path), "recent", "90", "", ""), asked
+
+    def test_failed_days_popup_asks_for_a_failed_day_without_counter(
+            self, qtbot, app_mock, monkeypatch, tmp_path):
+        result, asked = self._failed_popup(qtbot, app_mock, monkeypatch, tmp_path, [(5, None)])
+        assert result is True and len(asked) == 1
+        assert asked[0][0] == "Incomplete records found" and "  1 days in the selected range" in asked[0][1]
+
+    def test_failed_days_popup_stays_silent_for_a_given_up_day_only(
+            self, qtbot, app_mock, monkeypatch, tmp_path):
+        result, asked = self._failed_popup(qtbot, app_mock, monkeypatch, tmp_path, [(5, "limit")])
+        assert result is False and asked == []
+
+    def test_failed_days_popup_counts_only_the_day_that_is_not_given_up(
+            self, qtbot, app_mock, monkeypatch, tmp_path):
+        result, asked = self._failed_popup(
+            qtbot, app_mock, monkeypatch, tmp_path, [(5, "limit"), (6, None), (7, "below")])
+        assert result is True and len(asked) == 1
+        assert "  2 days in the selected range" in asked[0][1]      # no counter + counter below the limit
+
+    def test_failed_days_popup_one_given_up_one_normal_asks_with_one(
+            self, qtbot, app_mock, monkeypatch, tmp_path):
+        result, asked = self._failed_popup(
+            qtbot, app_mock, monkeypatch, tmp_path, [(5, "limit"), (6, None)])
+        assert result is True and len(asked) == 1
+        assert "  1 days in the selected range" in asked[0][1]
 
     # ── _get_quality_by_date() (v1.7.1.7, Force-Refetch calendar lookup) ──────
     # Pure data function — no dialog, no widget access, no side effect (see its
@@ -1094,6 +1167,233 @@ class TestPanelTimer:
         for key in ("timer_min_interval", "timer_max_interval",
                     "timer_min_days", "timer_max_days"):
             assert key in result
+
+    # ── K2.5 — the timer loop driven directly (v1.7.9.1) ───────────────────────
+    # PanelTimer._timer_loop(generation) runs in the test thread: no real thread, no
+    # login (app._connection_verified = True). The faked app._run calls on_done and ends
+    # the loop by raising app._timer_generation, so the loop returns before its real
+    # waiting time; random.randint returns 0 for the waiting time, so even a
+    # run that does not end the loop never waits. The runners _timer_run_* are replaced
+    # on the panel instance (_mode_runners resolves self._timer_run_* at call time).
+
+    _K2_OFFSETS = {"repair": 0, "quality": 20, "fill": 40, "source_backfill": 60,
+                   "steps_backfill": 80, "bulk_field_backfill": 100, "bulk": 120}
+    _K2_CYCLE = ["repair", "quality", "fill", "source_backfill", "steps_backfill",
+                 "bulk_field_backfill"]
+
+    @classmethod
+    def _k2_days(cls, offset):
+        import datetime as _dt
+        return [_dt.date(2025, 1, 1) + _dt.timedelta(days=offset + i) for i in range(6)]
+
+    @classmethod
+    def _k2_mode(cls, call):
+        """Which mode produced this run: every mode has its own block of 20 days."""
+        import datetime as _dt
+        first = _dt.date.fromisoformat(call["env"]["GARMIN_SYNC_DATES"].split(",")[0])
+        off = (first - _dt.date(2025, 1, 1)).days
+        return next(m for m, o in cls._K2_OFFSETS.items() if o <= off < o + 20)
+
+    def _k2_drive(self, app_mock, panel, monkeypatch, *, runs, candidates=None, bulk_seq=None,
+                  n_days=2, start_mode="repair"):
+        """Runs panel._timer_loop(...) in this thread until `runs` collector runs happened
+        (or the loop returns by itself). Returns (calls, sample_calls). `bulk_seq`: what
+        timer_run_bulk_recheck answers on pass 1, 2, ... (a list of days or None); afterwards None."""
+        import random
+        offs = self._K2_OFFSETS
+        have = {m: True for m in offs if m != "bulk"}
+        have.update(candidates or {})
+        app_mock._connection_verified = True
+        app_mock._is_running.return_value = False
+        app_mock._dispatch.side_effect = lambda fn, *a: fn(*a)
+        app_mock._timer_next_mode = start_mode
+        app_mock._panel_settings._collect_settings.return_value.update(
+            timer_min_interval="1", timer_max_interval="1",
+            timer_min_days=str(n_days), timer_max_days=str(n_days))
+        # (60, 60) is the waiting time -> 0, nothing to wait for; (n_days, n_days) is the day count
+        monkeypatch.setattr(random, "randint", lambda a, b: 0 if a >= 60 else a)
+        sample_calls = []
+
+        def _fake_sample(pop, k):
+            pop = list(pop)
+            sample_calls.append((pop, k))
+            return pop[-k:][::-1]          # the LAST k days, reversed: not oldest-first, the loop sorts them
+
+        monkeypatch.setattr(random, "sample", _fake_sample)
+        for m in offs:
+            if m != "bulk":
+                setattr(panel, f"_timer_run_{m}",
+                        (lambda s, m=m: self._k2_days(offs[m]) if have[m] else None))
+        bulk_left = list(bulk_seq or [])     # answer of timer_run_bulk_recheck per pass; then None
+        panel._timer_run_bulk_recheck = (lambda s: bulk_left.pop(0) if bulk_left else None)
+
+        calls = []
+
+        def _fake_run(script, **kw):
+            calls.append({"script": script, "env": dict(kw["env_overrides"]),
+                          "refresh": kw["refresh_failed"], "next_mode": app_mock._timer_next_mode,
+                          "days_left": kw["days_left"], "enable_stop": kw["enable_stop"],
+                          "log_prefix": kw["log_prefix"]})
+            if len(calls) > 40:
+                raise AssertionError("the timer loop did not stop")     # guard against a hang
+            if len(calls) >= runs:
+                app_mock._timer_generation += 1                          # ends the loop after this run
+            kw["on_done"]()
+
+        app_mock._run.side_effect = _fake_run
+        panel._timer_loop(app_mock._timer_generation)
+        return calls, sample_calls
+
+    @staticmethod
+    def _k2_logs(app_mock):
+        return [c.args[0] for c in app_mock._log.call_args_list if c.args]
+
+    def test_k2_loop_cycles_through_modes_and_sets_env(self, qtbot, app_mock, monkeypatch):
+        """The cycle repair -> quality -> fill -> source_backfill -> steps_backfill ->
+        bulk_field_backfill -> repair; the env of each collector run matches its mode."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        calls, _ = self._k2_drive(app_mock, panel, monkeypatch, runs=7)
+        modes = [self._k2_mode(c) for c in calls]
+        assert modes == self._K2_CYCLE + ["repair"]
+        for i, (c, m) in enumerate(zip(calls, modes)):
+            env = c["env"]
+            refresh = m in ("repair", "quality", "bulk")
+            assert c["script"] == "garmin_collector.py"
+            assert env["GARMIN_REFRESH_FAILED"] == ("1" if refresh else "0")
+            assert c["refresh"] is refresh
+            assert env["GARMIN_SOURCE_BACKFILL"] == ("1" if m == "source_backfill" else "0")
+            assert env["GARMIN_STEPS_BACKFILL"] == ("1" if m == "steps_backfill" else "0")
+            assert env["GARMIN_BULK_FIELD_BACKFILL"] == ("1" if m == "bulk_field_backfill" else "0")
+            assert env["GARMIN_SESSION_LOG_PREFIX"] == "garmin_background"
+            assert c["log_prefix"] == "garmin_background" and c["enable_stop"] is False
+            assert len(env["GARMIN_SYNC_DATES"].split(",")) == 2 and c["days_left"] == 2
+            assert c["next_mode"] == self._K2_CYCLE[(self._K2_CYCLE.index(m) + 1) % 6]
+        assert app_mock._timer_next_mode == "quality"
+        logs = self._k2_logs(app_mock)
+        assert "⏱  [Repair] Syncing 2 days (6 in queue)" in logs
+        assert "⏱  [Bulk Field Backfill] Syncing 2 days (6 in queue)" in logs
+
+    def test_k2_loop_day_selection_per_mode(self, qtbot, app_mock, monkeypatch):
+        """source/steps/bulk_field backfill take the OLDEST n days (days[:n]); repair, quality
+        and fill take a random sample (random.sample, then sorted)."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        calls, sample_calls = self._k2_drive(app_mock, panel, monkeypatch, runs=6, n_days=2)
+        by_mode = {self._k2_mode(c): c["env"]["GARMIN_SYNC_DATES"] for c in calls}
+        for m in ("source_backfill", "steps_backfill", "bulk_field_backfill"):
+            want = ",".join(d.isoformat() for d in self._k2_days(self._K2_OFFSETS[m])[:2])
+            assert by_mode[m] == want, m
+        for m in ("repair", "quality", "fill"):
+            tail = self._k2_days(self._K2_OFFSETS[m])[-2:]
+            assert by_mode[m] == ",".join(d.isoformat() for d in tail), m   # sorted again by the loop
+        # random.sample ran exactly for the three sampled modes, on the whole list, with k = n_days
+        assert [k for _, k in sample_calls] == [2, 2, 2]
+        assert [pop for pop, _ in sample_calls] == [self._k2_days(self._K2_OFFSETS[m])
+                                                    for m in ("repair", "quality", "fill")]
+
+    def test_k2_loop_day_count_larger_than_queue(self, qtbot, app_mock, monkeypatch):
+        """More days wanted than the queue holds: the whole queue is taken (sample k = len)."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        calls, sample_calls = self._k2_drive(app_mock, panel, monkeypatch, runs=4, n_days=10)
+        assert [len(c["env"]["GARMIN_SYNC_DATES"].split(",")) for c in calls] == [6, 6, 6, 6]
+        assert [k for _, k in sample_calls] == [6, 6, 6]
+
+    def test_k2_loop_archive_complete_when_no_runner_has_days(self, qtbot, app_mock, monkeypatch):
+        """Every runner answers None (and no bulk days): no collector run, the timer says so and switches off."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        app_mock._timer_active = True
+        calls, _ = self._k2_drive(app_mock, panel, monkeypatch, runs=5,
+                                  candidates={m: False for m in self._K2_CYCLE})
+        assert calls == []
+        app_mock._run.assert_not_called()
+        assert "⏱  Archive complete — background timer stopped." in self._k2_logs(app_mock)
+        assert app_mock._timer_active is False
+
+    def test_k2_loop_skipped_mode_goes_to_next_mode_with_candidates(self, qtbot, app_mock, monkeypatch):
+        """The mode due has no days: the loop looks through the OTHER modes in the list order
+        (repair, quality, fill, ...) and the cycle goes on after the one it found."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        calls, _ = self._k2_drive(
+            app_mock, panel, monkeypatch, runs=1, start_mode="quality",
+            candidates={"quality": False, "repair": False, "fill": False})
+        assert [self._k2_mode(c) for c in calls] == ["source_backfill"]
+        assert app_mock._timer_next_mode == "steps_backfill"
+
+    def test_k2_loop_skipped_mode_takes_the_first_other_mode_of_the_list(self, qtbot, app_mock, monkeypatch):
+        """Pins the as-built order: with quality due and empty, repair (first in the list) wins,
+        not the mode after quality in the cycle."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        calls, _ = self._k2_drive(app_mock, panel, monkeypatch, runs=1, start_mode="quality",
+                                  candidates={"quality": False})
+        assert [self._k2_mode(c) for c in calls] == ["repair"]
+        assert app_mock._timer_next_mode == "quality"
+
+    def test_k2_loop_stale_generation_returns_without_a_run(self, qtbot, app_mock, monkeypatch):
+        """A loop of an older generation leaves at once: no runner, no collector run."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        app_mock._timer_generation = 3
+        app_mock._connection_verified = True
+        app_mock._run.side_effect = AssertionError("must not run")
+        panel._timer_loop(2)
+        app_mock._run.assert_not_called()
+
+    # ── K2.4 — Bulk Recheck runs outside the cycle (v1.7.9.1) ──────────────────
+    # "bulk" is not in the mode cycle. The loop used to look it up there after a Bulk
+    # Recheck run (ValueError); now the cycle position is left alone by a bulk run.
+
+    def test_k2_loop_bulk_run_sets_env_with_the_bulk_days(self, qtbot, app_mock, monkeypatch):
+        """timer_run_bulk_recheck has days: the run is a Bulk Recheck, oldest days first,
+        refresh_failed on, no backfill flag."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        calls, _ = self._k2_drive(app_mock, panel, monkeypatch, runs=1, start_mode="quality",
+                                  bulk_seq=[self._k2_days(self._K2_OFFSETS["bulk"])])
+        assert [self._k2_mode(c) for c in calls] == ["bulk"]
+        env = calls[0]["env"]
+        want = ",".join(d.isoformat() for d in self._k2_days(self._K2_OFFSETS["bulk"])[:2])
+        assert env["GARMIN_SYNC_DATES"] == want
+        assert env["GARMIN_REFRESH_FAILED"] == "1" and calls[0]["refresh"] is True
+        assert env["GARMIN_SOURCE_BACKFILL"] == env["GARMIN_STEPS_BACKFILL"] == env["GARMIN_BULK_FIELD_BACKFILL"] == "0"
+        assert "⏱  [Bulk Recheck] Syncing 2 days (6 in queue)" in self._k2_logs(app_mock)
+
+    def test_k2_loop_after_bulk_the_cycle_mode_stays(self, qtbot, app_mock, monkeypatch):
+        """A Bulk Recheck run does not move _timer_next_mode; the next pass (no bulk days
+        any more) takes the unchanged mode."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        calls, _ = self._k2_drive(app_mock, panel, monkeypatch, runs=2, start_mode="quality",
+                                  bulk_seq=[self._k2_days(self._K2_OFFSETS["bulk"]), None])
+        assert [self._k2_mode(c) for c in calls] == ["bulk", "quality"]
+        assert calls[0]["next_mode"] == "quality"            # not advanced by the bulk run
+        assert calls[1]["next_mode"] == "fill"               # advanced by the quality run
+        assert app_mock._timer_next_mode == "fill"
+
+    def test_k2_loop_bulk_has_strict_priority_while_it_has_days(self, qtbot, app_mock, monkeypatch):
+        """As long as timer_run_bulk_recheck delivers days, every pass is a Bulk Recheck and
+        the cycle stands still; then the cycle goes on where it was."""
+        from app.panel_timer import PanelTimer
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        b = self._k2_days(self._K2_OFFSETS["bulk"])
+        calls, _ = self._k2_drive(app_mock, panel, monkeypatch, runs=4, start_mode="repair",
+                                  bulk_seq=[b, b, b, None])
+        assert [self._k2_mode(c) for c in calls] == ["bulk", "bulk", "bulk", "repair"]
+        assert [c["next_mode"] for c in calls] == ["repair", "repair", "repair", "quality"]
 
 
 # ══════════════════════════════════════════════════════════════════════════════

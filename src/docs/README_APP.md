@@ -1,4 +1,4 @@
-# Garmin Local Archive — Desktop App v1.7.9.0
+# Garmin Local Archive — Desktop App v1.7.9.1
 
 Drei Dokumente:
   QUICKSTART.txt   → first-time setup in a few minutes
@@ -189,11 +189,11 @@ The top section shows two things at once:
 - **Days** — total days tracked in the quality log
 - **high / std / fail** — breakdown by quality level (colour-coded). `high` = intraday data present, `std` = full daily data without intraday (typical for older devices or older days), `fail` = nothing usable
 - **Device table** — one row per device showing date range, days high, days standard, total. Double-click the `unknown` row to assign a name to legacy entries (vívoactive era and similar); double-click the row of a device that is shown with its number to name that device (since v1.7.6.9 the days of a Garmin export can be assigned to the watch that recorded them: Sync Garmin asks first, see the USER_GUIDE)
-- **Recheck** — days flagged for re-download by the background timer
+- **Recheck** — days flagged for re-download by the background timer: failed days, and flagged days that are not older than the 130-day retry window (the flag of an older day is ignored)
 - **Range** — earliest and latest date in your archive
 - **Coverage** — percentage of days present vs. possible days in the date range
 - **Last API / Last Bulk** — most recent date imported via live sync or bulk import
-- **Source** — total source files archived · files present within the last 180-day window (e.g. `175 days · 180/180d`). The 180-day window is the Background Timer's own retry window — see USER_GUIDE.txt, Section 5.
+- **Source** — total source files archived · files present within the last 130-day window (e.g. `175 days · 118/130d`). The 130-day window is the Background Timer's own retry window — see USER_GUIDE.txt, Section 5. ` · gave up 3` is added when Garmin has answered some days with "nothing" twice and the daily sync and the timers no longer fetch them (it stays out while there are none) — see USER_GUIDE.txt, Section 3.
 
 The panel refreshes automatically after every Sync and Bulk Import.
 

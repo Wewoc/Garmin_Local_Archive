@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-03 13:46 UTC · Version: 1.7.9.0
+Generated: 2026-12-03 17:37 UTC · Version: 1.7.9.1
 
 ## Test Counts
 
@@ -18,14 +18,14 @@ Generated: 2026-12-03 13:46 UTC · Version: 1.7.9.0
 | test_normalizer.py | 256 | 256 | 0 |
 | test_validator.py | 82 | 82 | 0 |
 | test_writer.py | 147 | 147 | 0 |
-| test_quality.py | 552 | 552 | 0 |
+| test_quality.py | 590 | 590 | 0 |
 | test_backup.py | 272 | 272 | 0 |
 | test_backup_common.py | 328 | 328 | 0 |
 | test_backup_bulk.py | 100 | 100 | 0 |
 | test_source_writer.py | 107 | 107 | 0 |
 | test_container_mirror.py | 187 | 187 | 0 |
 | test_import_mirror.py | 262 | 262 | 0 |
-| test_collector.py | 717 | 717 | 0 |
+| test_collector.py | 732 | 732 | 0 |
 | test_garmin_import.py | 182 | 182 | 0 |
 | test_bulk_fit_reader.py | 95 | 95 | 0 |
 | test_bulk_export_scanner.py | 42 | 42 | 0 |
@@ -63,9 +63,9 @@ Generated: 2026-12-03 13:46 UTC · Version: 1.7.9.0
 | test_broker.py | 249 | 249 | 0 |
 | test_mcp.py | 467 | 467 | 0 |
 | test_export.py | 45 | 45 | 0 |
-| test_app_logic.py | 190 | 190 | 0 |
+| test_app_logic.py | 226 | 226 | 0 |
 | test_updater.py | 93 | 93 | 0 |
-| test_qt_app.py | 522 | 522 | 0 |
+| test_qt_app.py | 537 | 537 | 0 |
 | test_diary_panel.py | 481 | 481 | 0 |
 | test_cloud_llm.py | 53 | 53 | 0 |
 | test_mcp_tool_chat.py | 12 | 12 | 0 |
@@ -74,7 +74,7 @@ Generated: 2026-12-03 13:46 UTC · Version: 1.7.9.0
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
 | test_static.py | 42 | 42 | 0 |
-| **Total** | **10070** | **10070** | **0** |
+| **Total** | **10174** | **10174** | **0** |
 
 ## Modules
 
@@ -82,5 +82,5 @@ Total: 198 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 
 ## Dead Code (Vulture)
 
-Scanned: 2026-12-03 13:41 UTC · Findings: 0 · Whitelisted: 87
+Scanned: 2026-12-03 17:32 UTC · Findings: 0 · Whitelisted: 87
 

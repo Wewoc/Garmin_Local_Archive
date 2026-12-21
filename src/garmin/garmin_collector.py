@@ -925,7 +925,7 @@ def _run_source_backfill(client, quality_data: dict) -> None:
     Each day is re-fetched via _fetch_and_assess() and written via the normal
     pipeline (_write_assessed + record_attempt). No new fields introduced.
     Non-fatal: any per-day failure is logged as a warning; the loop continues.
-    Becomes a no-op once source/ is complete for the 180-day window.
+    Becomes a no-op once source/ is complete for the retry window.
     """
     if not cfg.SYNC_DATES:
         log.info("  Source backfill: no GARMIN_SYNC_DATES — nothing to do.")
@@ -1175,7 +1175,7 @@ def _run_bulk_field_backfill(client, quality_data: dict) -> None:
     persist/backup once per field instead of once per day).
     This function never touches bulk_recheck's own day-level
     attempts/recheck bookkeeping (a separate, independent give-up
-    mechanism for the 180-day retry window) — the two
+    mechanism for the retry window) — the two
     concerns are orthogonal.
 
     Non-fatal: any per-day failure is logged as a warning; the loop
@@ -2096,11 +2096,11 @@ def main(stop_event=None):
                                    written=True)
 
         quality._save_quality_log(quality_data)
-        recheck_count = sum(1 for e in quality_data.get("days", []) if e.get("recheck", False))
+        recheck_count = sum(1 for e in quality_data.get("days", []) if quality.recheck_is_open(e))
         log.info(f"  Quality log: {len(quality_data['days'])} days tracked, {recheck_count} pending recheck")
 
         # ── bulk upgrade candidates ───────────────────────────────────────────
-        # All bulk-sourced days within the retry window (~180 days)
+        # All bulk-sourced days within the retry window (INTRADAY_RETRY_WINDOW_DAYS)
         # are flagged for API re-fetch — quality is irrelevant, source is the trigger.
         # v1.7.9.0 (K1): except a day Garmin has answered empty up to the limit — it is not flagged again.
         cutoff = date.today() - timedelta(days=cfg.INTRADAY_RETRY_WINDOW_DAYS)
@@ -2304,15 +2304,17 @@ def main(stop_event=None):
     for _e, _d in _valid_dated_entries(quality_data.get("days", [])):
         entry_of_day.setdefault(_d, _e)
 
+    # v1.7.9.1 (K2.7a): only an open flag counts (quality.recheck_is_open: failed, or inside the retry window);
+    # a flag left over from an earlier, wider window no longer pulls the day into the queue.
     recheck_dates = {
         d for e, d in _valid_dated_entries(quality_data.get("days", []))
-        if e.get("recheck", False)
+        if quality.recheck_is_open(e)
     }
 
     # bulk upgrade candidates — always excluded from local, regardless of REFRESH_FAILED
     bulk_upgrade_dates = {
         d for e, d in _valid_dated_entries(quality_data.get("days", []))
-        if e.get("recheck", False) and e.get("source") == "bulk"
+        if quality.recheck_is_open(e) and e.get("source") == "bulk"
     }
     # The log line counts only the days that are really queued: a given-up day is excluded from local
     # like any other (so it shows up in the give-up count below), but it is not fetched.
@@ -2526,7 +2528,7 @@ def main(stop_event=None):
     if _endpoint_days:
         log.info(f"  {_endpoint_days} day(s) with a failed endpoint did not count towards giving up "
                  f"(they are fetched again in the next run)")
-    recheck_count = sum(1 for e in quality_data.get("days", []) if e.get("recheck", False))
+    recheck_count = sum(1 for e in quality_data.get("days", []) if quality.recheck_is_open(e))
     log.info(f"Quality log: {len(quality_data['days'])} days tracked, {recheck_count} pending recheck")
     log.info(f"Raw data:    {cfg.RAW_DIR}")
     log.info(f"Summaries:   {cfg.SUMMARY_DIR}  ← point Open WebUI Knowledge Base here")

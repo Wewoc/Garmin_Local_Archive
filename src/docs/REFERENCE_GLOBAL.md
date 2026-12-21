@@ -21,12 +21,12 @@ All configuration is passed between the GUI and scripts via `os.environ`. The GU
 | `GARMIN_SYNC_FALLBACK` | str/None | `None` | Manual start date fallback for `"auto"` mode |
 | `GARMIN_REQUEST_DELAY_MIN` | float | `5.0` | Minimum seconds between Garmin API calls |
 | `GARMIN_REQUEST_DELAY_MAX` | float | `20.0` | Maximum seconds between Garmin API calls |
-| `GARMIN_REFRESH_FAILED` | str | `"0"` | `"1"` = re-fetch days with `recheck=true`; days that reached the give-up limit (`empty_answers` ≥ `EMPTY_ANSWER_LIMIT`, v1.7.9.0) are not fetched |
+| `GARMIN_REFRESH_FAILED` | str | `"0"` | `"1"` = re-fetch days with an open `recheck` flag (the day is `failed`, or inside the retry window; v1.7.9.1); days that reached the give-up limit (`empty_answers` ≥ `EMPTY_ANSWER_LIMIT`, v1.7.9.0) are not fetched |
 | `GARMIN_SESSION_LOG_PREFIX` | str | `"garmin"` | Prefix for session log filenames |
 | `GARMIN_SYNC_DATES` | str | `""` | Comma-separated specific dates to fetch — overrides `GARMIN_SYNC_MODE`; skips the give-up filter of the daily run (v1.7.9.0), the days still count and reset |
 | `GARMIN_LOG_LEVEL` | str | `"INFO"` | GUI log display level: `"INFO"` or `"DEBUG"` |
 | `GARMIN_MAX_DAYS_PER_SESSION` | int | `30` | Max days fetched per sync run. `0` = unlimited |
-| `GARMIN_INTRADAY_RETRY_WINDOW_DAYS` | int | `180` | Days within which a `standard` day with `prev_high=True` is eligible for recheck |
+| `GARMIN_INTRADAY_RETRY_WINDOW_DAYS` | int | `130` | Retry window in days (default 180 up to v1.7.9.0): a `standard` day with `prev_high=True` is eligible for recheck while it is younger than the window; a bulk day and a `recheck` flag count while the day is not older than the window (`recheck_is_open()`). `app/garmin_app_controller.py` reads the same variable (v1.7.9.1) |
 | `GARMIN_DATE_FROM` | str | 30 days back | Start date for dashboard build (`YYYY-MM-DD`) — fallback if GUI field empty |
 | `GARMIN_DATE_TO` | str | today | End date for dashboard build (`YYYY-MM-DD`) — fallback if GUI field empty |
 | `GARMIN_PROFILE_AGE` | str | `"35"` | User age for reference range calculation |

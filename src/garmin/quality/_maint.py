@@ -12,7 +12,7 @@ Internal — import only via garmin_quality (facade).
 """
 
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import garmin_config as cfg
 
@@ -405,6 +405,41 @@ def reset_empty_answers(data: dict, day) -> bool:
         if isinstance(entry, dict) and entry.get("date") == key:
             return entry.pop("empty_answers", None) is not None
     return False
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Open rechecks — the decision "does this recheck flag still count?" (v1.7.9.1, K2.7a)
+# ══════════════════════════════════════════════════════════════════════════════
+# A recheck flag stays in the log file when the retry window shrinks (180 -> 130) or when a day gets older than the
+# window; nothing rewrites it. Whoever reads the flags to count or to pick days asks recheck_is_open() and so
+# ignores a stale one, without a migration. Pure, never saves (the caller holds QUALITY_LOCK and saves, same
+# contract as should_catch_up). It does not raise for an entry of any kind; only a `today` that is not a date, or an
+# absurd window (a value of the environment variable beyond what a date can hold) raises, as the collector does anyway.
+
+def recheck_is_open(entry, today=None) -> bool:
+    """
+    Does the recheck flag of this quality-log entry still count?
+
+    False: `entry` is no dict, or `recheck` is not set (truthiness, like `entry.get("recheck")` always read it).
+    True without a window: a day of quality "failed" keeps its recheck however old it is (the label is read from
+    "quality", for an old entry from "category").
+    Otherwise the flag counts exactly while the day is not older than cfg.INTRADAY_RETRY_WINDOW_DAYS: age at most
+    the window, i.e. `date >= today - window` (the rule of the timers and of the bulk block of the collector, NOT
+    the `<` of _upsert_quality). A missing, wrong-typed or unreadable date: False.
+
+    `today` is a date or None (None: date.today()). The window is read at call time, not at import.
+    """
+    if not isinstance(entry, dict) or not entry.get("recheck"):
+        return False
+    if entry.get("quality", entry.get("category", "")) == "failed":
+        return True
+    try:
+        entry_date = date.fromisoformat(entry["date"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if today is None:
+        today = date.today()
+    return entry_date >= today - timedelta(days=cfg.INTRADAY_RETRY_WINDOW_DAYS)
 
 
 def touch_last_checked(data: dict, days) -> int:

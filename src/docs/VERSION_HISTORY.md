@@ -2,6 +2,12 @@
 
 Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v1.7.9.1 — The same rule for the background timers, a shorter retry window
+
+- The background timers leave out a day Garmin has answered "nothing" twice, like the daily run, and the Archive status shows how many days were given up (v1.7.9.1).
+- The retry window for upgrading days is now 130 days instead of 180, and the "Recheck" count shows only flags that still count (v1.7.9.1).
+- A bug that could stop the background timer silently after a Bulk Recheck run is fixed.
+
 ## v1.7.9.0 — Smarter retry of empty days
 
 - A day Garmin has clearly answered with "nothing" twice is no longer fetched again by the daily run, so such days no longer hold up the days behind them; the log says how many were given up (v1.7.9.0).

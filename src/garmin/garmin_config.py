@@ -195,11 +195,15 @@ REQUEST_DELAY_MAX = float(os.environ.get("GARMIN_REQUEST_DELAY_MAX", "20.0"))
 REFRESH_FAILED = os.environ.get("GARMIN_REFRESH_FAILED", "0") == "1"
 
 
-# Retry window (days) for upgrading days to intraday quality.
+# Retry window (days) for upgrading days to intraday quality (garminconnect access).
+# Default 130: measured 2026-12-02, Garmin still delivers intraday up to an age of
+# about 123 days; 7 days of margin on top. A day older than that gets no retry.
 # Used by:
 #   - _upsert_quality(): recheck logic for 'standard' days (Schritt 5)
 #   - garmin_collector: bulk recheck cutoff (Schritt 8)
-INTRADAY_RETRY_WINDOW_DAYS = int(os.environ.get("GARMIN_INTRADAY_RETRY_WINDOW_DAYS", "180"))
+# app/garmin_app_controller.py keeps an independent duplicate (it does not import garmin/);
+# an equality test (test_app_logic.py) holds both values together.
+INTRADAY_RETRY_WINDOW_DAYS = int(os.environ.get("GARMIN_INTRADAY_RETRY_WINDOW_DAYS", "130"))
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Session & logging
