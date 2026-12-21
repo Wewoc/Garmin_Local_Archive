@@ -66,6 +66,7 @@ Every one of these cost a surviving mutant at least once:
 | v1.7.7.1 | Cosmic Ray, stage 1, then the survivor lines again (2026-11-17), and hand lists for the model and the window | the new lines of `garmin_export_scan` (`read_rows`, `_family_rows`, `_cell`, the two constants); the model and the window by hand lists | 159 mutants, 147 caught in stage 1; every survivor judged, 5 new checks, the rest equivalent (EQ-56, EQ-57), see below |
 | v1.7.8 | Cosmic Ray, stage 1, then the survivor lines again (2026-11-18) | the five modules of the package `diary/` (catalogue, model, reader, writer, backup); the tab, the dialogs and the entry editor by hand tests only (decision of the maintainer) | 1697 mutants, 1491 caught in stage 1; every survivor judged, 77 new checks, the rest equivalent (EQ-58 to EQ-61), see below |
 | v1.7.8.1 | Cosmic Ray, stage 1, then the survivor lines again (2026-11-20) | the new modules of the diary connection: `maps/diary_map`, `clients/mcp_diary`, `layouts/dash_diary`, `layouts/dash_intraday`, and the search rules of `diary/diary_model` (lines 491-515); the HTML and JavaScript of the day view, the opt-in, the cache and the export wiring by their tests only | 550 mutants, 469 caught in stage 1; every survivor judged, 31 new checks, the rest equivalent (EQ-62 to EQ-66), see below |
+| v1.7.9.0 | Cosmic Ray, stage 1, then the survivor lines again and stage 2 for the constant (2026-12-03) | the changed lines of K1: `quality/_maint` (the four counter functions), `garmin_collector` (give-up filter, counting, reset), `garmin_config` (`EMPTY_ANSWER_LIMIT`); the facade `garmin_quality` has no operator to change | 178 mutants, 165 caught in stage 1; every survivor judged, 4 new checks, 6 equivalent (EQ-74 to EQ-78), the 2 on the constant caught by `test_quality.py`, see below |
 
 ### v1.7.6.12
 
@@ -216,6 +217,23 @@ Stage 1 (every mutant against the test file of its module; stage 2 was not run, 
 All 18 survivors were judged one by one: 3 gaps in the tests and 15 equivalent changes (EQ-67 to EQ-73). The three gaps (none in the code): a failing source backup inside `patch_source_field` is only a warning and the patch still counts (`test_source_writer.py` 106 to 107); the raw file of `context_writer` was checked with ASCII text only, so `ensure_ascii` could change unseen (the example holds non-ASCII text now); a chat session without the key `datasource` must save with `source_hash` `None` (`test_chat_session_store.py` 39 to 40). The three lines were run again: caught (the one left on the line of the third is the equivalent `is`, EQ-73).
 `diary_backup._write_atomic` has no mutable operator in its changed lines, so that run had no mutant. The tests of the converted modules also pin what the old code did (written before the change and green on the old module), count `fsync` and the pauses of the retry, and the tests of the helper pin which `fsync` errors the soft mode raises.
 
+### v1.7.9.0
+
+Scope: the changed lines of K1 (the retry decision and the counter `empty_answers`): one run per module with `--only <module> --lines <ranges>` (`quality/_maint` 346-409, `garmin_collector` 17 ranges, `garmin_config` 233-238), started in a row by a small batch file; then the survivor lines again; stage 2 for the one module whose own test file does not cover its constant. Home and archive of the tests in a scratch folder. The facade `garmin_quality.py` only re-exports names and holds no operator.
+
+Stage 1 (every mutant against the test file of its module):
+
+| Module | Test file | Mutants | Caught | Survived |
+|---|---|---:|---:|---:|
+| `quality/_maint` (counter functions) | `test_quality.py` | 80 | 77 | 3 |
+| `garmin_collector` (K1 lines) | `test_collector.py` | 96 | 88 | 8 |
+| `garmin_config` (`EMPTY_ANSWER_LIMIT`) | `test_basics.py` | 2 | 0 | 2 |
+| **Total** | | **178** | **165** | **13** |
+
+All 13 survivors were judged one by one: 5 gaps in the tests (none in the code), 6 equivalent changes (EQ-74 to EQ-78; EQ-74 covers two mutants) and the 2 mutants on the constant, which `test_basics.py` does not read: stage 2 showed `test_quality.py` catches both (it pins `EMPTY_ANSWER_LIMIT == 2`), so they are covered, not gaps (the runner maps `garmin_config` to `test_basics`).
+
+The five gaps: `reset_empty_answers` took the first entry whose date is *later* than the key (`==` → `>=`; a later date listed first is now in `test_quality.py`); `_clear_empty_answer` accepted `stopped` equal to a 0 (`is not False` → `!= False`); `_count_empty_answer` returned the "did not count" signal for a day that counted (`return False` → `True`) and, in two mutants of the stop test, treated a 0 or a missing `stopped` like "no stop" (`is False` → `==` / `<=`; the second raises on a missing key). The four checks are in `test_collector.py` (section K1b (i)). The survivor lines were run again: the five are caught, only the equivalents are left.
+
 ## Equivalent mutants
 
 An entry is only made when a protocol names it. Where an older protocol only says "one
@@ -297,6 +315,11 @@ must not be assumed.
 | EQ-71 | v1.7.8.2 | `garmin_writer.py` (`restore_day_files`), `garmin_container.py` (the write of the mirror) | `mkdir=False` → `True` in the call of the helper | The folder is made earlier in the same call (or exists for the mirror), so a second `mkdir` changes nothing; it would show only if the folder vanished between the two steps. For `write_day` the same change is caught (a test removes the folder in between). |
 | EQ-72 | v1.7.8.2 | `quality/_io.py` (`_save_quality_log`) | the `except Exception` around the sort of the days → another exception type | Days that cannot be sorted raise again in `_compute_checksum`, which comes right after and is outside that `try`: the swallowed error cannot be told apart. |
 | EQ-73 | v1.7.8.2 | `chat_session_store.py` (`save_session`) | `data.get("datasource") == "json"` → `is` | The test and the callers pass the same constant string `"json"`; the other direction (`<=`, a missing key) is caught by the new check. |
+| EQ-74 | v1.7.9.0 | `quality/_maint.py` (`empty_answer_count`) | `value > 0` → `>= 0` / `> -1` | A stored 0 returns 0 either way (the `else` returns 0 too); the two mutants differ only for a value that is already 0. |
+| EQ-75 | v1.7.9.0 | `garmin_collector.py` (`_clear_empty_answer`) | `status == "critical"` → `<=` | The validator returns only `ok`, `warning` and `critical`; `ok` and `warning` sort after `critical`, so `<=` and `==` agree for every status the validator can return. |
+| EQ-76 | v1.7.9.0 | `garmin_collector.py` (`_clear_empty_answer`) | `status == "critical"` → `is` | Both sides are the same interned string literal (the validator returns the literal `"critical"`), so `is` and `==` agree. |
+| EQ-77 | v1.7.9.0 | `garmin_collector.py` (`_count_empty_answer`) | `count == cfg.EMPTY_ANSWER_LIMIT` → `is` | Small whole numbers are the same object in CPython (the count is 1 or 2); a test cannot make them differ. |
+| EQ-78 | v1.7.9.0 | `garmin_collector.py` (`main`, "bulk upgrade candidates") | `e.get("recheck", False)` → default `True` | `_load_quality_log` gives every entry a `recheck` key on load, so the default is never read (like EQ-03). |
 
 EQ-40, EQ-60 and EQ-61 name the functions `_cleanup`, `_replace`, `_write_atomic` and the constant `REPLACE_ATTEMPTS` of the bulk writer, the diary writer and the diary backup, which moved into `atomic_io.py` in v1.7.8.2: those mutants no longer exist in these modules, the cases that carried over are EQ-67 to EQ-70.
 

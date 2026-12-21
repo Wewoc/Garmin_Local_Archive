@@ -422,6 +422,14 @@ A safety copy of each day's pre-fetch data is kept automatically, so a
 rejected day is never lost. "0 fields changed" in the review means
 Garmin has nothing new for that day -- expected, not an error.
 
+DAYS GARMIN HAS NO DATA FOR (v1.7.9.0)
+If Garmin has clearly answered a day with "nothing" twice, Daily
+Sync stops fetching that day, so it no longer holds up the days
+behind it; the log says how many days were given up. Force Refetch
+still fetches such a day, and a confirmed Force Refetch starts the
+count again. A network error or a stopped sync does not count. The
+background timers do not use this limit yet.
+
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 4. DASHBOARDS & ANALYSIS
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

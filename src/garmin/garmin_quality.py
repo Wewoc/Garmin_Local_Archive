@@ -28,6 +28,10 @@ Responsibilities:
     caller saves)
   - Mark days as asked for one field and answered empty (record_field_given_up,
     v1.7.6.11.2 — only entry["field_backfill_attempts"][field], caller saves)
+  - Count the times Garmin answered a day clearly with "nothing" and decide whether
+    a day is still caught up (record_empty_answer, reset_empty_answers,
+    should_catch_up, empty_answer_count, v1.7.9.0 — only entry["empty_answers"],
+    caller saves)
   - Mark days whose heart-rate series are in the bulk store
     (record_bulk_intraday — sets entry["bulk"]["intraday"] and last_checked,
     caller saves); make good a missing mark (unmarked_bulk_days looks,
@@ -43,7 +47,8 @@ Implementation is split across garmin/quality/ sub-modules:
   _maint.py  — QUALITY_RANK, _upsert_quality, _set_first_day,
                set_unknown_device_name, touch_last_checked, record_bulk_intraday,
                unmarked_bulk_days, catch_up_bulk_intraday, record_bulk_aggregates,
-               catch_up_bulk_aggregates
+               catch_up_bulk_aggregates, empty_answer_count, should_catch_up,
+               record_empty_answer, reset_empty_answers
   _stats.py  — get_archive_stats
 
 This facade re-exports all public symbols — callers remain unchanged.
@@ -96,6 +101,10 @@ from quality._maint import (
     record_device_from_files,
     record_field_labels,
     record_field_given_up,
+    empty_answer_count,
+    should_catch_up,
+    record_empty_answer,
+    reset_empty_answers,
     set_device_name,
     set_unknown_device_name,
     touch_last_checked,

@@ -2,7 +2,12 @@
 
 Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 
-## v1.7.8 – v1.7.8.5 — Diary
+## v1.7.9.0 — Smarter retry of empty days
+
+- A day Garmin has clearly answered with "nothing" twice is no longer fetched again by the daily run, so such days no longer hold up the days behind them; the log says how many were given up (v1.7.9.0).
+- Days you ask for by date, and a Force-Refetch, are still fetched, and a Force-Refetch starts the count again (v1.7.9.0).
+
+## v1.7.8 – v1.7.8.2 — Diary
 
 - New "Diary" tab: a note per day and your own values (blood pressure, hydration, weight, medication, cycle, anything you define), typed in by hand; they sit next to the Garmin values and never replace them.
 - Your own fields with numbers, yes/no or text, an optional time, alternatives such as steps or distance, and start templates for common cases; earlier days can be changed, and the state before is kept in a history you can put back.
@@ -10,7 +15,6 @@ Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 - A backup copy of the diary is kept and can be restored when a file is damaged; the mirror container carries the diary too (an older app version ignores that part).
 - The diary shows in the Sleep and Explorer dashboards (v1.7.8.1); the MCP server (three new tools) and the JSON data export can use it only if you switch it on, both switches are off by default.
 - Saving is safer: every file is now written through one shared routine that waits briefly for a locked file and reports a full or failing disk instead of calling the save a success (v1.7.8.2).
-- A Garmin login that the library renews on its own is now saved, so the saved login should no longer be refused after a few days; the log says after each login that this is being watched (v1.7.8.3, v1.7.8.4).
 
 ## v1.7.7 – v1.7.7.1 — Export Scan
 

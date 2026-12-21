@@ -230,6 +230,12 @@ LOG_LEVEL = os.environ.get("GARMIN_LOG_LEVEL", "INFO")
 # Maximum days fetched per session
 MAX_DAYS_PER_SESSION = int(os.environ.get("GARMIN_MAX_DAYS_PER_SESSION", "30"))
 
+# Give-up limit of the catch-up (v1.7.9.0, K1): a day Garmin has answered with "nothing" this many times
+# (a clear empty answer, counted in the day's quality-log entry as "empty_answers") is no longer fetched
+# by the daily run. A constant, not an environment variable; the counting rules live in garmin_collector.py,
+# the decision "catch this day up?" in quality/_maint.py (should_catch_up).
+EMPTY_ANSWER_LIMIT = 2
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  MCP (v1.7)
 # ══════════════════════════════════════════════════════════════════════════════

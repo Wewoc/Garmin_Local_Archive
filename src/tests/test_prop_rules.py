@@ -574,10 +574,7 @@ def _(field):
     plan = _rp_plan(field)
     for target, prediction in plan["set"].items():
         assert target in field and prediction["calendarDate"] == target
-        # v1.7.8.5: a carrier that is itself replaced (listed in "replaced") is gone once the plan is applied, so the copies
-        # that agree are those of the carriers that stay — a conflict that only that carrier caused is settled in the same plan
-        carriers = [v for d, v in field.items() if _rp_usable(v) and v.get("calendarDate") == target and d != target
-                    and d not in plan["replaced"]]
+        carriers = [v for d, v in field.items() if _rp_usable(v) and v.get("calendarDate") == target and d != target]
         assert carriers and all(c == prediction for c in carriers), "the placed prediction is not what every carrier holds"
     for d in plan["remove"]:
         value = _rp_usable(field[d])
@@ -605,44 +602,6 @@ def _(field):
         assert after[p["calendarDate"]] == p or p["calendarDate"] in own_before
     again = _rp_plan({d: v for d, v in after.items()})
     assert again["set"] == {} and again["remove"] == [], again
-
-
-# Fixed example of the CI run of 2026-12-15 (hypothesis 6.174.1 found it, 6.170 did not): 05-04 carries a copy dated 05-01 and is
-# itself the target of the copy on 05-03, so it is replaced; the copy on 05-06 dated 05-01 differs. The conflict about 05-01 only
-# existed because of the replaced carrier — before v1.7.8.5 the first plan left it and the plan of a second run placed the copy.
-_RP_A, _RP_B = {"time5K": 1200, "time10K": 2500}, {"time5K": 1210, "time10K": 2510}
-_RP_CI = {"2024-05-01": None, "2024-05-02": None,
-          "2024-05-03": {"calendarDate": "2024-05-04", **_RP_A},
-          "2024-05-04": {"calendarDate": "2024-05-01", **_RP_A},
-          "2024-05-05": None,
-          "2024-05-06": {"calendarDate": "2024-05-01", **_RP_B}}
-_rp_ci_plan = _rp_plan(_RP_CI)
-_rp_ci_again = _rp_plan(_rp_apply(_RP_CI, _rp_ci_plan))
-check("repair plan: the example of the CI run of 2026-12-15 is settled in one plan (conflict dissolved by the replaced carrier)",
-      _rp_ci_plan["set"] == {"2024-05-01": {"calendarDate": "2024-05-01", **_RP_B}, "2024-05-04": {"calendarDate": "2024-05-04", **_RP_A}}
-      and _rp_ci_plan["remove"] == ["2024-05-03", "2024-05-06"] and _rp_ci_plan["replaced"] == ["2024-05-04"]
-      and _rp_ci_plan["conflict"] == [])
-check("repair plan: ... and a second run on the result finds nothing",
-      _rp_ci_again["set"] == {} and _rp_ci_again["remove"] == [] and _rp_ci_again["replaced"] == [] and _rp_ci_again["kept"] == 2)
-
-# A day that loses its copy in the first pass and is the target of a conflict that dissolves in the second: it ends in "set" only,
-# never in both lists. 05-02 carries a copy dated 05-01 (settled, goes); 05-04 and 05-05 carry differing copies dated 05-02, and
-# 05-04 is itself the target of the copy on 05-03, so it is replaced and the copy of 05-05 is placed on 05-02.
-_RP_TWICE = {"2024-05-01": None,
-             "2024-05-02": {"calendarDate": "2024-05-01", **_RP_A},
-             "2024-05-03": {"calendarDate": "2024-05-04", **_RP_A},
-             "2024-05-04": {"calendarDate": "2024-05-02", **_RP_A},
-             "2024-05-05": {"calendarDate": "2024-05-02", **_RP_B},
-             "2024-05-06": None}
-_rp_tw_plan = _rp_plan(_RP_TWICE)
-_rp_tw_again = _rp_plan(_rp_apply(_RP_TWICE, _rp_tw_plan))
-check("repair plan: a day that loses its copy and then becomes the target of a dissolved conflict is only set, never also removed",
-      _rp_tw_plan["set"] == {"2024-05-01": {"calendarDate": "2024-05-01", **_RP_A},
-                             "2024-05-02": {"calendarDate": "2024-05-02", **_RP_B},
-                             "2024-05-04": {"calendarDate": "2024-05-04", **_RP_A}}
-      and _rp_tw_plan["remove"] == ["2024-05-03", "2024-05-05"] and _rp_tw_plan["replaced"] == ["2024-05-04"]
-      and _rp_tw_plan["conflict"] == [] and not (set(_rp_tw_plan["set"]) & set(_rp_tw_plan["remove"]))
-      and _rp_tw_again["set"] == {} and _rp_tw_again["remove"] == [])
 
 
 # ══════════════════════════════════════════════════════════════════════════════

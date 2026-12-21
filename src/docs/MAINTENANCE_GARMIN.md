@@ -50,7 +50,7 @@ only covers the scan's own separate entry.
 
 ### Atomic writes (v1.7.8.2)
 
-Every file the program writes "atomically" (temporary file, then swap) goes through `garmin/atomic_io.py`; the rules are in `REFERENCE_INVARIANTS.md` ("Atomic writes") and `REFERENCE_GARMIN.md` (`atomic_io.py`). To write a new file the same way: `import atomic_io as aio` (flat, in `garmin/`), then `aio.write_atomic(dst, payload, fsync=..., attempts=..., tmp=...)` inside the caller's own `try` (the helper raises, the caller logs and returns its usual failure value). Choose the mode by the kind of file: archive data `aio.FSYNC_SOFT` and `aio.REPLACE_ATTEMPTS` (also `garmin_token.enc`, written by `garmin_security._write_encrypted()` since v1.7.8.3 — `garmin_security.py` imports `atomic_io` at module level, which is findable from `garmin/`; note that the `python -I` import probe of `tests/test_atomic_io.py` works from a fixed module list that does not contain `garmin_security`, so that import path is covered by reading, not by that probe); a file that can be made again `fsync` off and one attempt; keep the old temporary name with `tmp=` when a test or a reader depends on it.
+Every file the program writes "atomically" (temporary file, then swap) goes through `garmin/atomic_io.py`; the rules are in `REFERENCE_INVARIANTS.md` ("Atomic writes") and `REFERENCE_GARMIN.md` (`atomic_io.py`). To write a new file the same way: `import atomic_io as aio` (flat, in `garmin/`), then `aio.write_atomic(dst, payload, fsync=..., attempts=..., tmp=...)` inside the caller's own `try` (the helper raises, the caller logs and returns its usual failure value). Choose the mode by the kind of file: archive data `aio.FSYNC_SOFT` and `aio.REPLACE_ATTEMPTS`; a file that can be made again `fsync` off and one attempt; keep the old temporary name with `tmp=` when a test or a reader depends on it.
 Two files swapped one after the other (`garmin_writer.write_day`): `aio.write_tmp` for both, then `aio.replace_with_retry` for both, and the caller's own cleanup of the temporary files in its `except` block.
 Do not copy the pattern into another module: `tests/test_static.py` section 7 fails on a new `os.replace`, `os.rename`, `os.fsync`, one-argument `.replace` / `.rename` or `except PermissionError` outside `atomic_io.py` (its exception list names the three ZIP writers, `crash_handler.py` and `diary_writer._remove`, each with an exact count and a reason). A module of `garmin/` may import at module level only what is found from `garmin/` alone (the collector subprocess); a new leaf node that imports `atomic_io` needs an entry in `_LEAF_NODE_FILE_EXCEPTIONS` there.
 When a test has to make a write fail or a file look locked, patch `os.replace` or `os.fsync` (the helper uses the `os` module, so a patch on the module name works) and `time.sleep` (the retry pauses); a patch of `Path.write_text` or `json.dump` of the old code no longer reaches the write.
@@ -79,7 +79,7 @@ of scope.
 |---|---|
 | `garmin_writer.py` | `raw/` and `summary/` (since v1.7.6.1 `summary/` is resolved from the API data and the day's aggregates) |
 | `garmin_quality.py` (facade → `quality/`) | `quality_log.json` and `device_table.json` |
-| `garmin_security.py` | `garmin_token.enc` (the content only through `_write_encrypted()`, via `atomic_io`) and `garmin_token_log.json` (`log_token_event()`) |
+| `garmin_security.py` | `garmin_token.enc` |
 | `garmin_backup.py` | `garmin_data/backup/raw/` + `backup/log/` (v1.6.0.4: split with garmin_backup_source); the raw-file part is a thin shell over `garmin_backup_common` since v1.7.6.2.1 |
 | `garmin_backup_source.py` | `garmin_data/backup/source/` (v1.6.0.4) — a thin shell over `garmin_backup_common` since v1.7.6.2.1 |
 | `garmin_backup_bulk.py` | `garmin_data/backup/bulk/` (v1.7.6.2) — reads the bulk store, never writes it; nothing raises |
@@ -289,16 +289,7 @@ Desktop GUI built with PyQt6. Target 2 is distributed as a PyInstaller `.exe` �
 
 **Password security** — stored in Windows Credential Manager via `keyring`. Never written to disk. Passed to subprocesses via `GARMIN_PASSWORD` env var only.
 
-**Token persistence** — after first SSO login, `garmin_security.save_token()` encrypts the OAuth token with AES-256-GCM. Library writes `garmin_tokens.json` to `GARMIN_TOKEN_DIR` — `save_token()` reads, encrypts, writes `.enc` (through `_write_encrypted()`, atomic), removes dir. On subsequent runs `garmin_api.login()` takes the decrypted token from `garmin_security.read_token_json()` — a string in memory — and hands it to the library as a JSON string: nothing is written to disk and the library keeps no token store path (v1.7.8.3; before, `load_token()` wrote the plaintext file back for the library and removed it after the login). The encryption key is stored in WCM under `GarminLocalArchive / token_enc_key`.
-
-**Token renewal (v1.7.8.3, issue #25)** — `garminconnect` renews the token pair (access + refresh token) by itself, at login and before a request when less than 15 minutes are left and after a 401; Garmin invalidates the old refresh token at that moment. Everything that makes sure the new pair reaches `garmin_token.enc` is in two places: `garmin_api.persist_token_if_changed(client)` (compares the client's pair, `client.client.dumps()`, with the one it started with; state in the attribute `_gla_token_state` on the client object, no module state) and `garmin_security.save_token_json()` (encrypts and writes, never raises). `persist_token_if_changed()` runs after `client.login()`, after the probe call, before the `blocked` event on 429/403, and in the `finally` of `api_call()` — so on every way out. Things to keep in mind when changing this:
-- **Never let a save stop the sync.** Both functions catch everything; a failed save is reported at the first failed try of a pair (warning + event `refreshed` / `token_refresh_save_failed`), retried at the next checks up to `_TOKEN_SAVE_ATTEMPTS` (3), then given up for that pair. A login-only caller (the connection tests) checks a pair twice at most, which is why the first failure is the reported one.
-- **Do not log or store a token value.** Log lines and events carry fixed texts, the exception type and text, and at most 100 characters of detail; `tests/test_api.py` section 4m and `tests/test_security.py` section 7d check that no token text appears.
-- **Pass the token to the library as a JSON string, not as a path.** With a folder path the library keeps `_tokenstore_path` and writes the plaintext back after a renewal (this was the second bug of issue #25). Path 3 (SSO) still logs in with the folder, so there a renewal re-creates `garmin_tokens.json` until the next `login()` removes the folder — a known limit.
-- **A new call site that uses the client directly** (outside `api_call()`) does not check the pair; a renewal there is saved at the next `api_call()` or `login()`. If such a call can run long on its own, call `persist_token_if_changed(client)` after it.
-- **`garminconnect` is not pinned** (`requirements.txt`) and `client.client.dumps()` is a library detail. `tests/test_api.py` section 4m has a canary that runs against the installed library (no network): it checks that `Garmin.login` still takes the `tokenstore` argument, that the inner client has `dumps()` and `loads()`, that `dumps()` returns the pair `loads()` was given, and that a client loaded from a JSON string has no token store path — and fails (not skips) when one of these no longer holds. A red canary after a library update means: read what changed in `garminconnect/api/base.py` and `client/tokens.py` before changing anything here.
-- **Reading the result of a real run:** `refreshed` / `token_refresh_saved` entries in `garmin_token_log.json`, `valid` / `token_reused` on the next day without an `invalidated` in between. A `refreshed` entry with `token_refresh_save_failed` means the pair was lost for the next run (the next login needs SSO and MFA).
-- **The watch line (v1.7.8.4).** After a successful login `garmin_api._log_token_watch()` writes one INFO line, `Token watch active — pair unchanged since login` or `... pair renewed and saved at login`, so the fix shows in the first run. It only reads the state of the client (`start`, `saved`, `pending`, `given_up`, `error_logged`) and must stay silent whenever a warning already says that the pair is not saved or could not be checked — "unchanged" would be untrue there. It runs inside the `try` block of `login()`, where an exception would count as a rejected token and invalidate the saved token, so it must not raise (it reads with `.get()`). The event log is not extended on purpose.
+**Token persistence** — after first SSO login, `garmin_security.save_token()` encrypts the OAuth token with AES-256-GCM. Library writes `garmin_tokens.json` to `GARMIN_TOKEN_DIR` — `save_token()` reads, encrypts, writes `.enc`, removes dir. On subsequent runs, `load_token()` decrypts and writes the file back for the library — removed immediately after login. The encryption key is stored in WCM under `GarminLocalArchive / token_enc_key`.
 
 **Pitfall — lazy cfg in garmin_security:** `garmin_config` is imported lazily inside each function, not at module level. Reason: the GUI sets `GARMIN_OUTPUT_DIR` and calls `importlib.reload(cfg)` after the module is first imported — a module-level import would freeze the wrong path. Any future function added to `garmin_security.py` that needs `cfg` must follow this pattern: `import garmin_config as cfg` as the first line of the function body, never at module level.
 
@@ -318,7 +309,7 @@ No subprocesses — runs collector in a thread via `_run_module()`. Uses `import
 
 ## `test_local.py`
 
-> **Since v1.7.4.0.2 the sections below live in one file per module** (see `MAINTENANCE_GLOBAL.md`, "Test suite"); the numbers and letters (1–16, A–L, 4b–4m) are the historical section labels, still used in test comments and the changelog. Mapping: 1, 2, 8 → `test_basics.py`; 3 → `test_normalizer.py`; 4, 4b–4e, A → `test_quality.py`; 4f, B, F → `test_backup.py`; D → `test_source_writer.py`; 4g, C, C2, C3 → `test_container_mirror.py`; 4h, C4 → `test_import_mirror.py`; 4i, 4j, 6, 15, E, E2–E5, 16 → `test_collector.py`; 4k and Fix 3 → `test_garmin_import.py`; 4l, 4l2, 4m, J → `test_api.py`; K → `test_api_capability.py`; H → `test_live_fetch.py`; 5, 5b, 10 → `test_writer.py`; 7, 7b–7d → `test_security.py`; R → `test_redact.py`; 9, 9b, 14 → `test_validator.py`; G → `test_silo_check.py`; I, I2 → `test_silo_repair.py`; L → `test_force_refetch.py`; 11, 12, 13 → `test_local.py` (cross-module).
+> **Since v1.7.4.0.2 the sections below live in one file per module** (see `MAINTENANCE_GLOBAL.md`, "Test suite"); the numbers and letters (1–16, A–L, 4b–4l) are the historical section labels, still used in test comments and the changelog. Mapping: 1, 2, 8 → `test_basics.py`; 3 → `test_normalizer.py`; 4, 4b–4e, A → `test_quality.py`; 4f, B, F → `test_backup.py`; D → `test_source_writer.py`; 4g, C, C2, C3 → `test_container_mirror.py`; 4h, C4 → `test_import_mirror.py`; 4i, 4j, 6, 15, E, E2–E5, 16 → `test_collector.py`; 4k and Fix 3 → `test_garmin_import.py`; 4l, J → `test_api.py`; K → `test_api_capability.py`; H → `test_live_fetch.py`; 5, 5b, 10 → `test_writer.py`; 7 → `test_security.py`; R → `test_redact.py`; 9, 9b, 14 → `test_validator.py`; G → `test_silo_check.py`; I, I2 → `test_silo_repair.py`; L → `test_force_refetch.py`; 11, 12, 13 → `test_local.py` (cross-module).
 
 `compare_source` truth table (8 checks — +2 für unreadable→skip_warn, v1.6.0.4.9)
 `unlock_meta` / `fulfill_order` / `detect_source` error-path tests (18 checks — v1.6.0.4.9.3)
@@ -339,8 +330,7 @@ python tests/test_local.py
 7. `garmin_validator` — schema load, all issue types, status escalation
 8. `garmin_writer` — `read_raw()` edge cases, `_should_write()`, `_is_stopped()`
 9. `garmin_validator` — schema load, all issue types, status escalation, Fail-Closed when schema absent (v1.5.6.3)
-10. `garmin_security` — AES key derivation, `save_token()` / `read_token_json()` round-trip, wrong key, clear (sections 7, 7b); the token event log, the MFA block (7c); `save_token_json()` and `read_token_json()` (7d, v1.7.8.3): the stored file layout, the atomic swap through `write_atomic` (soft `fsync`, five attempts; a failing swap leaves the stored token untouched and no `.tmp`), no token text in any event or log line, a failed save reported with `report_failure=True` and only as a debug line with `False`, the warning saying that a retry follows (v1.7.8.4); section 7 also checks that `load_token()` no longer exists
-10b. `garmin_api` token renewal (`test_api.py` section 4m, v1.7.8.3) — a pair renewed inside `login()`, inside the probe call or during the sync (`api_call()`, also after a 429, a stop request and an interruption that is no `Exception`) is saved once and in order; an unchanged pair saves nothing; one changed token of the two counts as a new pair; a failing save never stops the login or the sync and is reported at the first try (`[True, False, False]` per pair, a login-only caller `[True, False]`); clients without state (a `MagicMock`, a plain object) are left alone; the log hygiene check; and the canary against the real installed `garminconnect`; since v1.7.8.4 also the INFO line after a login (`_log_token_watch()`: once, "unchanged" or "renewed and saved", after the line `Login via saved token`; the same line after an SSO login; silent when a renewed pair is not saved, when nothing can be watched, when a check failed, when the probe or the login fails; the function on its own with every state)
+10. `garmin_security` — AES key derivation, save/load round-trip, wrong key, clear
 11. `garmin_utils` — `parse_device_date()`, `parse_sync_dates()`, `extract_date_from_filename()`
 11. `INVARIANTS` — `fetch_raw` return type, `_process_day` tuple length, write-only ownership
 12. `ROBUSTNESS` — empty raw, corrupt JSON, stop event, non-dict input
@@ -872,8 +862,7 @@ export is imported again.
   answer, the day without it and rated `failed`, an own-date answer kept and `medium`), the label rule in `assess_quality_fields`
   (also `None == None` on a raw without a date), `record_field_labels`, `find_candidates` (placed on the own day, removed copies, own
   prediction not replaced, differing copies, a date without a raw day, no date, a carrier that is itself a target and is listed as
-  replaced, identical copies, broken file and bad file name, explicit folder; since v1.7.8.5 also a conflict that a replaced carrier had
-  caused, settled in the same plan, with the copy that is left placed and its donor removed), `repair_predictions` (dry run writes nothing, the real
+  replaced, identical copies, broken file and bad file name, explicit folder), `repair_predictions` (dry run writes nothing, the real
   run field by field, only that field changed, untouched days byte-identical, summaries only for changed days, one `QUALITY_LOCK` hold,
   labels and `last_checked`, one safety copy with the days as they were, second run changes nothing, a waiting day placed once its raw
   day exists, way back, shared quality log, refused copy, stop before and during the loop, a day that cannot be written, a log that
@@ -918,24 +907,28 @@ T. **Export Scan (v1.7.7, removable).** The window that shows what the user's ex
 ### What is NOT tested
 
 - GUI (tkinter) — verified manually before release
-- `garmin_api` against the real Garmin Connect — no test talks to Garmin. The
-  login paths, `api_call()`, `fetch_raw()` and `get_devices()` run against a fake
-  `garminconnect` (`test_api.py` sections 4l, 4l2, 4m, no network, no Credential
-  Manager); the pure helpers `_is_mfa_no_callback_error()` and `_cause_fields()`
-  (v1.6.5.9) have their own coverage in section J. What stays open (v1.7.8.3):
-  the login with a token JSON string and a real renewal of the token pair at
-  Garmin — only the canary of section 4m (the installed library, no network) and
-  a real run show it (`refreshed` events in `garmin_token_log.json` over the days)
+- `garmin_api` — requires live Garmin Connect credentials for the login
+  cascade itself (`login()`, `api_call()`, `fetch_raw()`, `get_devices()`).
+  Exception: `_is_mfa_no_callback_error()` and `_cause_fields()` (v1.6.5.9)
+  are pure helpers, no credentials needed — dedicated coverage in Section J
+  (`test_local.py`)
 - `garmin_import` — requires actual Garmin GDPR export ZIP
 - Export scripts in `export/`
 - Full end-to-end with real API data
-- `garmin_security.log_token_event()` — covered by `test_security.py` section 7c
-  (the entries, the compact `valid` line against the `indent=2` others, the
-  `caller` field, the extra fields; the read side `has_unresolved_mfa_block()`
-  too) and, for the `refreshed` events of v1.7.8.3, section 7d. (An earlier
-  version of this list named it as an open gap; that was true when it was
-  written, v1.6.5.2 to v1.6.5.9.) What no test can show is the real Windows
-  Credential Manager: the tests patch the key query
+- `garmin_security.log_token_event()` (v1.6.5.2) — no dedicated test coverage yet;
+  existing Section 7 checks (`save_token`/`load_token`/`clear_token`) confirmed
+  passing alongside it (1399/1399), but the function itself — event/trigger
+  values, `garmin_token_log.json` append behaviour, best-effort exception
+  handling — is unverified by the test suite. Same gap now also covers the
+  `valid`/`token_reused` event pair, `_format_event()`'s mixed
+  compact/`indent=2` serialization, and the new `caller` field (all added in
+  v1.6.5.7.1) — existing Section 7 checks confirmed passing alongside it
+  (536/536), but none of these three additions have dedicated coverage.
+  Same gap now also covers the `mfa`/`challenge_presented` event and the
+  `cause_type`/`cause_detail`/`solved` extra fields (v1.6.5.9) — logged but
+  not asserted. `has_unresolved_mfa_block()` (v1.6.5.9), the read-side
+  counterpart, DOES have dedicated coverage (Section 7, 4 checks) — the
+  write side (`log_token_event()` itself) remains the open gap
 
 ### When to run
 
@@ -1087,6 +1080,18 @@ the docstring of the module):
 What stays when it is removed: `garmin_quality.record_field_given_up()` (generic, its tests in `tests/test_quality.py`) and the marks already written
 (`field_backfill_attempts["race_predictions"]`, read only by the field-backfill filters).
 
+### The catch-up decision and the give-up counter (v1.7.9.0, K1)
+
+Why: a day Garmin answers clearly with "nothing" (a skeleton day, a bulk day the API delivers worse) was fetched again in every run, and the oldest days without data sat in front of `MAX_DAYS_PER_SESSION` and held up the days behind them. The reference part is in `REFERENCE_GARMIN.md`, "Give-up counter"; here are the decisions and the limits.
+
+- **An own counter, not `attempts`:** `attempts` is raised by every failed run and by the bulk downgrade and decides `recheck`; it also counts network errors. The new key `empty_answers` counts only clear answers and has two writers (`record_empty_answer`, `reset_empty_answers` in `quality/_maint.py`), so old entries with `attempts` ≥ 2 stay untouched and are not read.
+- **Counting needs an unambiguous answer:** `_fetch_and_assess` fills an `info` dict (`failed_endpoints`, `stopped`); a day counts only if no endpoint failed, no stop was requested and the validator was not `critical` because of a missing schema or a non-dict input. Otherwise a defective schema entry would give up every missing day after two runs. The stop state is read from `api._is_stopped()`; do not call `collector._is_stopped()` an extra time — the tests feed it a fixed sequence.
+- **Reset only where a day is written:** after a successful write in `main()` and for a confirmed date in `commit_force_refetch()`. Not in `_upsert_quality()`: the bulk downgrade branch calls it with the old label and would delete its own counter, and the mirror import, the repairs and the scan would reset as a side effect.
+- **Step 7b before `MAX_DAYS_PER_SESSION`:** the filter takes the days at the limit out of `missing` first. The summary line stands before the early return "All days already present". `GARMIN_SYNC_DATES` skips only the filter; those days still count and reset, so the timers (v1.7.9.1) will keep their counter.
+- **Two give-up rules for bulk days remain:** `attempts` ≥ 2 only switches `recheck` off (as before), `empty_answers` keeps the day out of the lists. Both stay until the timers use the shared decision (v1.7.9.1).
+- **Known limits:** a day for which an endpoint fails every time never counts and is fetched in every run (the log names their number at the end of a run). A day without a quality-log entry cannot be counted (a warning). Two runs on the same calendar day count as two answers (decided, no age limit in the counter). The background timers (`timer_run_repair`, the bulk recheck and others) read the quality log directly and do not use the counter yet. An aborted save of the log leaves the counter in memory until the next successful save. The mirror import neither reads nor writes `attempts`, `field_backfill_attempts` or `empty_answers`; whether a restored day keeps its counter was only read in the code, not tested.
+- **Tests:** `test_collector.py` sections K1a (state before the change, stays true) and K1b (the two errors, each cause that must not count, reset, `SYNC_DATES`, bad counter values, the bulk branches, `info` and the five-tuple, no call of `collector._is_stopped()`), `test_quality.py` section K1 (the four functions, the facade, the constant, `_upsert_quality` and `record_attempt` leave the counter alone, the checksum). Cosmic Ray over the changed lines: see `MAINTENANCE_MUTATION.md`, round v1.7.9.0.
+
 ### The Export Scan and its removal (v1.7.7, removable)
 
 The Export Scan reads a Garmin export and shows what it holds; it never writes to the archive. Everything that belongs to it carries the marker `EXPORT-SCAN v1.7.7` (grep for it; the same list is in the docstring of `garmin/garmin_export_scan.py`). The rows view of v1.7.7.1 is in the same files and carries the same marker; it adds no file.
@@ -1114,7 +1119,7 @@ A response for an older day can contain daily aggregates only — valid JSON, fa
 |---|---|---|
 | `high` | Intraday data present (`heartRateValues` or `stressValuesArray` has entries) | Never re-downloaded |
 | `standard` | Daily aggregates present, no intraday — as good as it gets for this day | Never re-downloaded unless `source=bulk` within 180-day window |
-| `failed` | API error — no usable data | Re-tried until successful |
+| `failed` | API error — no usable data | Re-tried until successful, or until given up: after `EMPTY_ANSWER_LIMIT` (2) clear empty answers the daily run no longer fetches the day (v1.7.9.0) |
 
 **Downgrade protection:** `high` stays `high`. No legitimate path exists for a `high` day to become lower quality.
 

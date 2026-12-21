@@ -401,19 +401,13 @@ with _isolated_log_env("rp_find3") as _b:
     _f = rp.find_candidates()
     check("P5 an unsettled carrier (waiting / undated / differing copies) that is itself the target of another prediction gets "
           "that prediction, and is listed as replaced — what it carried is not silently lost",
-          all(_f["set"].get(d) == p for d, p in (("2025-09-02", _pred("2025-09-02", 1500)), ("2025-09-05", _pred("2025-09-05", 1700)),
-                                                 ("2025-09-06", _pred("2025-09-06", 2000))))
+          _f["set"] == {"2025-09-02": _pred("2025-09-02", 1500), "2025-09-05": _pred("2025-09-05", 1700),
+                        "2025-09-06": _pred("2025-09-06", 2000)}
           and _f["replaced"] == ["2025-09-02", "2025-09-05", "2025-09-06"])
-    check("P5 and those days are no longer listed as waiting / undated; the donors of the settled predictions go",
-          _f["waiting"] == [] and _f["undated"] == []
-          and all(d in _f["remove"] for d in ("2025-09-01", "2025-09-03", "2025-09-04")))
-    check("P5 a conflict that only existed because one of its carriers is replaced is settled in the same plan (v1.7.8.5): "
-          "09-06 held a copy of 09-08 that differed from the one of 09-07 and is replaced, so the copy of 09-07 is placed on "
-          "09-08, 09-07 goes, no conflict is listed (before: it stayed a conflict and the plan of a second run placed it)",
-          _f["set"].get("2025-09-08") == _pred("2025-09-08", 1950) and "2025-09-07" in _f["remove"] and _f["conflict"] == []
-          and _f["set"] == {"2025-09-02": _pred("2025-09-02", 1500), "2025-09-05": _pred("2025-09-05", 1700),
-                            "2025-09-06": _pred("2025-09-06", 2000), "2025-09-08": _pred("2025-09-08", 1950)}
-          and _f["remove"] == ["2025-09-01", "2025-09-03", "2025-09-04", "2025-09-07"])
+    check("P5 and those days are no longer listed as waiting / undated; the copies that nobody can place stay (09-07 keeps its "
+          "copy, the date 09-08 is still a conflict); the donors of the settled predictions go",
+          _f["waiting"] == [] and _f["undated"] == [] and _f["conflict"] == ["2025-09-08"]
+          and "2025-09-07" not in _f["remove"] and _f["remove"] == ["2025-09-01", "2025-09-03", "2025-09-04"])
     with _cfg_values(MIGRATION_BACKUP_DIR=_snap_dir(_b)):
         _put_log(_log(*[f"2025-09-{n:02d}" for n in range(1, 9)]))
         _rec = _Rec()

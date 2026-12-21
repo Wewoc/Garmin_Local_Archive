@@ -87,6 +87,7 @@ def _fetch_and_assess(
     date_str: str,
     enabled_candidates: list | None = None,
     force: bool = False,
+    info: dict | None = None,
 ) -> tuple:
     """
     Fetches and assesses a single day — no file writes.
@@ -109,6 +110,17 @@ def _fetch_and_assess(
         Used exclusively by the deliberate per-day Force-Refetch path,
         never by the normal sync path. Cannot be applied "afterwards"
         separately — write_source() is called internally, below.
+    info : dict | None
+        Optional out-parameter (v1.7.9.0, K1), None by default — the 5-tuple
+        below stays as it is for every caller. When given, it is filled right
+        after the fetch with what the caller needs to judge whether Garmin
+        answered a day clearly with "nothing" (_clear_empty_answer()):
+          "failed_endpoints" — list of the endpoint labels that failed
+          "stopped"          — True if a stop was requested (also a 429, which
+                               sets the stop event) by the end of the fetch;
+                               read from garmin_api, never from
+                               _is_stopped() of this module
+        An exception before the fetch ends leaves it empty.
 
     Returns
     -------
@@ -124,6 +136,9 @@ def _fetch_and_assess(
         if enabled_candidates else None
     )
     raw_data, failed_endpoints = api.fetch_raw(client, date_str, extra_endpoints=extra_endpoints)
+    if info is not None:
+        info["failed_endpoints"] = list(failed_endpoints)
+        info["stopped"] = bool(api._is_stopped())
     if failed_endpoints:
         log.warning(f"    ⚠ {len(failed_endpoints)} endpoint(s) failed: {', '.join(failed_endpoints)}")
 
@@ -242,6 +257,54 @@ def _write_assessed(normalized, summary, date_str: str, label: str) -> bool:
     """
     if _should_write(label):
         return writer.write_day(normalized, summary, date_str)
+    return False
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Clear empty answers (v1.7.9.0, K1) — what counts towards giving a day up
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _clear_empty_answer(info, val_result) -> bool:
+    """
+    True if Garmin gave a clear answer for a day that fetch + assessment judged empty (label "failed", or
+    an API result worse than a stored bulk day). The caller checks the label; this decides whether the
+    answer itself counts. It does not when
+      - `info` (filled by _fetch_and_assess) is missing, lacks a key, or holds an endpoint that failed
+        (a failing endpoint is no answer, it may be the network);
+      - a stop was requested by the end of the fetch (a stop, also a 429, leaves half an answer);
+      - the validator was "critical" because it could not work: no schema loaded or the input was no dict
+        (issue field "schema" or "root"), which says nothing about the day.
+    Exceptions never get here: they end the day in main()'s except branch, which does not count.
+    """
+    if not isinstance(info, dict):
+        return False
+    failed_endpoints = info.get("failed_endpoints")
+    if not isinstance(failed_endpoints, list) or failed_endpoints or info.get("stopped") is not False:
+        return False
+    if not isinstance(val_result, dict):
+        return False
+    if val_result.get("status") == "critical" and any(
+            isinstance(i, dict) and i.get("field") in ("schema", "root") for i in val_result.get("issues") or []):
+        return False
+    return True
+
+
+def _count_empty_answer(quality_data: dict, day: date, info, val_result) -> bool:
+    """
+    Counts one clear empty answer for `day` in the run's quality_data (the entry must exist; the caller saves).
+    Logs one line in the run in which the limit is reached, none before or after.
+
+    Returns True if the day was NOT counted because an endpoint failed during the fetch while no stop was
+    requested (the known limit: such a day is fetched again every run; main() reports their number).
+    """
+    if not _clear_empty_answer(info, val_result):
+        return (isinstance(info, dict) and bool(info.get("failed_endpoints"))
+                and info.get("stopped") is False)
+    count = quality.record_empty_answer(quality_data, day)
+    if count is None:
+        log.warning(f"    ⚠ {day}: no quality-log entry to count the empty answer on")
+    elif count == cfg.EMPTY_ANSWER_LIMIT:
+        log.info(f"    ℹ {day}: Garmin answered empty {count} times — given up, not fetched again")
     return False
 
 
@@ -686,6 +749,10 @@ def commit_force_refetch(preview_results: list[dict], confirmed_dates: set[str],
             if wrote:
                 _write_assessed(entry["_normalized"], entry["_summary"], date_str, label)
 
+            # v1.7.9.0 (K1): a confirmed Force-Refetch starts the empty-answer counter over, also for the
+            # result "failed". Before record_attempt(), whose save then writes both; a rejected day (above)
+            # never gets here and keeps its counter.
+            quality.reset_empty_answers(quality_data, date.fromisoformat(date_str))
             quality.record_attempt(
                 quality_data, date.fromisoformat(date_str), label,
                 f"Force-Refetch (confirmed): {label}",
@@ -2035,10 +2102,12 @@ def main(stop_event=None):
         # ── bulk upgrade candidates ───────────────────────────────────────────
         # All bulk-sourced days within the retry window (~180 days)
         # are flagged for API re-fetch — quality is irrelevant, source is the trigger.
+        # v1.7.9.0 (K1): except a day Garmin has answered empty up to the limit — it is not flagged again.
         cutoff = date.today() - timedelta(days=cfg.INTRADAY_RETRY_WINDOW_DAYS)
         bulk_upgraded = 0
         for e in quality_data.get("days", []):
-            if e.get("source") == "bulk" and not e.get("recheck", False):
+            if (e.get("source") == "bulk" and not e.get("recheck", False)
+                    and quality.should_catch_up(e, cfg.EMPTY_ANSWER_LIMIT)):
                 try:
                     entry_date = date.fromisoformat(e["date"])
                 except (ValueError, KeyError):
@@ -2229,6 +2298,12 @@ def main(stop_event=None):
         quality._save_quality_log(quality_data)
 
     # ── 7. Resolve date list ──────────────────────────────────────────────────
+    # v1.7.9.0 (K1): date -> entry, built once (the first entry of a date, like _upsert_quality finds it);
+    # the give-up filter below and the bulk count ask should_catch_up() with it.
+    entry_of_day = {}
+    for _e, _d in _valid_dated_entries(quality_data.get("days", [])):
+        entry_of_day.setdefault(_d, _e)
+
     recheck_dates = {
         d for e, d in _valid_dated_entries(quality_data.get("days", []))
         if e.get("recheck", False)
@@ -2239,8 +2314,12 @@ def main(stop_event=None):
         d for e, d in _valid_dated_entries(quality_data.get("days", []))
         if e.get("recheck", False) and e.get("source") == "bulk"
     }
-    if bulk_upgrade_dates:
-        log.info(f"  Bulk upgrade: {len(bulk_upgrade_dates)} day(s) queued for API re-fetch")
+    # The log line counts only the days that are really queued: a given-up day is excluded from local
+    # like any other (so it shows up in the give-up count below), but it is not fetched.
+    _bulk_queued = sum(1 for d in bulk_upgrade_dates
+                       if quality.should_catch_up(entry_of_day.get(d), cfg.EMPTY_ANSWER_LIMIT))
+    if _bulk_queued:
+        log.info(f"  Bulk upgrade: {_bulk_queued} day(s) queued for API re-fetch")
 
     if cfg.SYNC_DATES:
         local   = sync.get_local_dates(cfg.RAW_DIR)
@@ -2251,6 +2330,24 @@ def main(stop_event=None):
         local   = sync.get_local_dates(cfg.RAW_DIR, exclude if exclude else None)
         start, end = sync.resolve_date_range(quality_data.get("first_day"))
         missing    = sorted(set(sync.date_range(start, end)) - local)
+
+    # ── 7b. Give-up filter (v1.7.9.0, K1) ─────────────────────────────────────
+    # Days Garmin has answered clearly empty up to the limit (entry["empty_answers"]) are taken out of the
+    # list BEFORE MAX_DAYS_PER_SESSION cuts it, so they no longer block the queue of the days behind them.
+    # The summary line stands here, before the "All days already present" return below, and appears in every
+    # run with at least one such day. SYNC_DATES skips the filter (an explicit request, the timers also fill it)
+    # and says so; those days are counted and reset like all others.
+    _given_up = [d for d in missing
+                 if not quality.should_catch_up(entry_of_day.get(d), cfg.EMPTY_ANSWER_LIMIT)]
+    if _given_up:
+        if cfg.SYNC_DATES:
+            log.info(f"  {len(_given_up)} given-up day(s) requested via SYNC_DATES — fetched anyway "
+                     f"(the filter is skipped, the days still count)")
+        else:
+            _given_up_set = set(_given_up)
+            missing = [d for d in missing if d not in _given_up_set]
+            log.info(f"  {len(_given_up)} day(s) given up, skipped (Garmin answered empty "
+                     f"{cfg.EMPTY_ANSWER_LIMIT} times; fetch them again with SYNC_DATES or Force-Refetch)")
 
     if not missing:
         log.info("All days already present — nothing to do.")
@@ -2272,6 +2369,7 @@ def main(stop_event=None):
                  f"(MAX_DAYS_PER_SESSION={cfg.MAX_DAYS_PER_SESSION})")
 
     ok, failed = 0, 0
+    _endpoint_days = 0   # K1: empty-looking days that did not count because an endpoint failed
 
     with quality.QUALITY_LOCK:
         # ── API-Capability-Scan candidates (v1.6.8) ─────────────────────────────
@@ -2292,8 +2390,9 @@ def main(stop_event=None):
             date_str = day.isoformat()
             _day_counted = False  # becomes True once `ok` is incremented for this day
             try:
+                _fetch_info = {}   # K1: filled by _fetch_and_assess, judged by _count_empty_answer
                 label, normalized, summary, fields, val_result = _fetch_and_assess(
-                    client, date_str, enabled_candidates=enabled_candidates)
+                    client, date_str, enabled_candidates=enabled_candidates, info=_fetch_info)
 
                 # ── downgrade protection ──────────────────────────────────────
                 existing_entry = next(
@@ -2329,6 +2428,11 @@ def main(stop_event=None):
                             patched["recheck"]  = bulk_recheck
                             if not bulk_recheck:
                                 log.info(f"    ℹ {date_str}: bulk recheck exhausted after {bulk_attempts} attempts — accepted")
+                        # v1.7.9.0 (K1): the rejected bulk day is the day-level answer "less than the export":
+                        # a clear one counts towards giving the day up (after _upsert_quality, which does not
+                        # touch the counter). Other sources do not count here; `attempts` above is unchanged.
+                        if _count_empty_answer(quality_data, day, _fetch_info, val_result):
+                            _endpoint_days += 1
                     quality._save_quality_log(quality_data)
                     ok += 1
                     continue
@@ -2365,6 +2469,11 @@ def main(stop_event=None):
                                 device_name = dev.get("name", "")
                                 break
 
+                if written:
+                    # v1.7.9.0 (K1): the day was written — the empty-answer counter starts over. Only here
+                    # (and in commit_force_refetch), not in _upsert_quality, whose other callers must not reset.
+                    # Before record_attempt(), whose save then writes both.
+                    quality.reset_empty_answers(quality_data, day)
                 quality.record_attempt(quality_data, day, label, reason,
                                        written=written, source="api", fields=fields,
                                        validator_result=val_result,
@@ -2373,6 +2482,10 @@ def main(stop_event=None):
                 if label == "failed":
                     _session_had_incomplete = True
                     log.warning(f"    ⚠ Fetch failed ({label}) — flagged for recheck")
+                    # v1.7.9.0 (K1): after record_attempt() (the entry exists now); the per-day save below
+                    # writes the counter
+                    if _count_empty_answer(quality_data, day, _fetch_info, val_result):
+                        _endpoint_days += 1
                 else:
                     log.info(f"    ✓ Quality: {label}"
                              + (f" [device={device_name or device_id}]" if device_id else ""))
@@ -2410,6 +2523,9 @@ def main(stop_event=None):
         quality.save_device_table(quality_data)
 
     log.info(f"Done. {ok} saved, {failed} errors.")
+    if _endpoint_days:
+        log.info(f"  {_endpoint_days} day(s) with a failed endpoint did not count towards giving up "
+                 f"(they are fetched again in the next run)")
     recheck_count = sum(1 for e in quality_data.get("days", []) if e.get("recheck", False))
     log.info(f"Quality log: {len(quality_data['days'])} days tracked, {recheck_count} pending recheck")
     log.info(f"Raw data:    {cfg.RAW_DIR}")

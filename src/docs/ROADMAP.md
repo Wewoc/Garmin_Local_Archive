@@ -6,7 +6,7 @@
 
 ---
 
-**Currently stable — v1.7.8.5**
+**Currently stable — v1.7.9.0**
 
 ---
 
@@ -16,26 +16,18 @@ An optional second access path through Garmin's official Personal API, plus the
 corrections to the current retry logic that it builds on. Every step is its own
 release; the order below is the build order.
 
-### v1.7.9.0 — Retry decision and counter
-
-- One shared decision "fetch this day again?", used by the daily run.
-- Retry counter in its own field: counts only definitive empty or skeleton
-  answers (not network errors, rate-limit stops or write errors); reset on
-  success and by Force Refetch; abandoned days are visible (log line, count at
-  the end of a run, Archive status).
-- Explicitly requested sync dates bypass the counter.
-
----
-
 ### v1.7.9.1 — Retry window per access path
 
 - The background timers use the shared retry decision as well.
+- The Archive status shows the days the daily run has given up.
 - One retry window per access path from a single source (130 days for the
   `garminconnect` path); the daily run, the background timers and the
   "Source: N days · x/Nd" display follow it.
 - Test for the background timer loop.
 - Obsolete `recheck` flags are checked and, if needed, cleaned up by a
   migration with dry run and backup.
+
+*Pre-condition: v1.7.9.0.*
 
 ---
 
@@ -49,6 +41,8 @@ release; the order below is the build order.
   expiry date stored, warning one week before.
 - Call budget per run configurable.
 
+*Pre-condition: v1.7.9.1.*
+
 ---
 
 ### v1.7.9.3 — Personal silo
@@ -59,6 +53,8 @@ release; the order below is the build order.
 - A day held by the other access path gets only the mark and `last_checked`;
   a day held only here carries `source: "personal"`.
 
+*Pre-condition: v1.7.9.2.*
+
 ---
 
 ### v1.7.9.4 — Broker and day summary resolution
@@ -68,6 +64,8 @@ release; the order below is the build order.
   summaries stay unchanged.
 - Reading paths (`get_raw()`, series tracks) learn the Personal silo.
 
+*Pre-condition: v1.7.9.3.*
+
 ---
 
 ### v1.7.9.5 — Backup, mirror and silo check for the Personal silo
@@ -76,6 +74,8 @@ release; the order below is the build order.
   repair; schema-version equality test.
 - Real-archive runs of the Personal path only on a copy until this step is done.
 
+*Pre-condition: v1.7.9.3.*
+
 ---
 
 ### v1.7.9.6 — Force Refetch for the Personal silo
@@ -83,37 +83,30 @@ release; the order below is the build order.
 - Per-silo snapshot, field list for the comparison, display of the winner
   after the commit.
 
+*Pre-condition: v1.7.9.4 and v1.7.9.5.*
+
 ---
 
 ### v1.7.9.7 — Build B, source only
 
 - Second requirements profile, variant constant written by a selection script,
   key entry in the Connection panel, daily run through the Personal path.
-- Dialog and entry point for the Personal Force-Refetch (the library of
-  v1.7.9.6: preview, commit with a way back, display of the winner).
 - Missing metrics (sleep movement, stress and respiration curves, 15-minute
   steps, training status, readiness, race predictions) documented openly in
   the README, the app and the dashboard.
 - Steps backfill, race-prediction catch-up, capability scan and live fetch are
   off in this build.
 
----
-
-### v1.7.9.8 — Risk assessment (analysis only)
-
-Repeat of the security risk assessment (STRIDE per trust boundary, mapped to
-the topics of the EU Cyber Resilience Act, Annex I) against the current code,
-including the Personal API path: key storage, token handling, the connection
-to Garmin's official API and the container import. The result is a document;
-measures derived from it are separate steps.
+*Pre-condition: v1.7.9.6.*
 
 ---
 
-### v1.7.9.9 — Tests and mutation round for the new modules
+### v1.7.9.8 — Tests and mutation round for the new modules
 
 Property tests and a Cosmic Ray round over the modules built in v1.7.9.x; last
 step of the line.
 
+*Pre-condition: v1.7.9.7.*
 
 ---
 
@@ -123,66 +116,7 @@ catch-up, capability scan and live fetch.
 
 **Candidates (not scheduled):** the day label for steps treats a skeleton array
 as data; the steps backfill has no age window. Both are pinned by tests first,
-changed only as their own step. A repair for damaged Personal day files (the
-check reports them since v1.7.9.5; built only when a real run shows one). Two more: a retry window for a second access
-path (the `garminconnect` path has 130 days), and one source for the window and
-the give-up limit instead of the controller's equal copies.
-
----
-
-## Planned — v1.7.10
-
-### v1.7.10 — Hardening and clean-up before FIT
-
-A maintenance pass over code, tests and documents, built as small separate
-steps. No new features.
-
-- Guards for the sole-write-authority rule where today only the documentation
-  holds it (first: `context_writer` for `context_data/`).
-- Remove tests that only mirror names or lists (manifest signature
-  inventories, function-name existence checks, the doubled tool count in the
-  MCP test); the behaviour tests stay. Each step states which edits no longer
-  have to happen together.
-- One source for the ownership table instead of copies in several documents.
-- Repeat the dependency / silent-failure audit on the current code with a
-  fresh dependency map; the reliability audit follows as a before/after
-  comparison.
-- Close gaps in the existing test suites that have grown since v1.3.
-
----
-
-### v1.7.11 — Health Summary PDF
-
-A second, independent PDF report aimed at handing health data to a third party. Separate from the v1.8.4 PDF Report: own button in the Outputs section, own dialog, own output folder. Health data only, fully deterministic — **no LLM step, no MCP dependency**.
-
-**Report levels (one A4 page per level):**
-
-| Level | Window |
-|---|---|
-| Entire archive | Summary over full history |
-| Last year | Summary |
-| Last X quarters | Quarterly values |
-| Last X months | Monthly values |
-| Last X weeks | Weekly values |
-| Day | Daily values |
-| Custom | Free date range (e.g. since onset of symptoms) |
-
-- User selects which levels to include; suggested default: year, quarters, months, weeks. Entire archive and day are opt-in.
-- X per level configurable.
-- Sections (HRV, Sleep, ...) selected once, apply to all levels; fixed page template, blocks follow the selection.
-- Per metric: mean, min/max, trend, deviation from personal baseline. Tables and key figures instead of prose; must remain readable in black-and-white print.
-- Data quality line per page: days with data vs. days in window (e.g. "52 of 56 days").
-- Data-source note: values originate from a consumer wearable, not clinically validated (esp. HRV, SpO2).
-- Optional: diary entries, off by default, selectable in the dialog.
-- Optional: empty notes area for handwritten remarks / medication.
-
-**Output folder:** `/dashboards/doctor-report/yyyy-mm-dd/` → `report_yyyy-mm-dd.pdf`
-
-**Page layout:** Cover page with mandatory disclaimer (no medical product, no diagnosis, no therapy recommendation), followed by one A4 page per selected level.
-
-**Shared with v1.8.4:** PDF render layer only (generation, disclaimer page, folder convention). No shared workflow.
-
-*Open: aggregation cost for the entire-archive level on large archives (cache / precomputed aggregates).*
+changed only as their own step.
 
 ---
 
@@ -238,6 +172,8 @@ module and maintained in every session that touches FIT modules. No new
 dependency; new modules go into
 `compiler/build_manifest.py`'s `SHARED_SCRIPTS` as they are created.
 
+*Pre-condition: none.*
+
 ---
 
 ### v1.8.1 — FIT GUI Integration
@@ -260,6 +196,8 @@ Those follow once the pipeline is proven.
 - `garmin_security.py` — existing token reused, no second auth path
 - `scheduler/daily_update.py` — FIT Sync path must be fully headless;
   no GUI dependency allowed
+
+*Pre-condition: v1.8.0 FIT Pipeline stable.*
 
 ---
 
@@ -380,6 +318,8 @@ Adds `garmin_data/fit/` to backup, mirror and silo check.
 - Decided before building: whether a plugin is a source (Garmin) or a
   source × domain (Garmin Health, Garmin FIT).
 
+*Pre-condition: v1.8.0 stable.*
+
 ---
 
 ## Planned — v1.9
@@ -397,6 +337,9 @@ Four suites parallel to the pipeline structure:
 `test_fixture/` — synthetic mini-archive with known quality levels,
 intentionally corrupted JSONs, prepared backup ZIPs. Validates that
 the pipeline actually runs inside the bundle — not just that files are present.
+
+In the same pass: harden existing test suites — close gaps that have grown
+since v1.3.
 
 **Scope boundary vs. v1.6.5.7:** Netz 2 (fixture-based headless functional
 tests) covers the same ground. The cut is decided in v1.6.5.7 Session 1,

@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-15 19:24 UTC · Version: 1.7.8.5
+Generated: 2026-12-03 13:46 UTC · Version: 1.7.9.0
 
 ## Test Counts
 
@@ -12,20 +12,20 @@ Generated: 2026-12-15 19:24 UTC · Version: 1.7.8.5
 | test_local.py | 22 | 22 | 0 |
 | test_basics.py | 129 | 129 | 0 |
 | test_atomic_io.py | 125 | 125 | 0 |
-| test_security.py | 86 | 86 | 0 |
+| test_security.py | 60 | 60 | 0 |
 | test_redact.py | 22 | 22 | 0 |
 | test_api_capability.py | 57 | 57 | 0 |
 | test_normalizer.py | 256 | 256 | 0 |
 | test_validator.py | 82 | 82 | 0 |
 | test_writer.py | 147 | 147 | 0 |
-| test_quality.py | 528 | 528 | 0 |
+| test_quality.py | 552 | 552 | 0 |
 | test_backup.py | 272 | 272 | 0 |
 | test_backup_common.py | 328 | 328 | 0 |
 | test_backup_bulk.py | 100 | 100 | 0 |
 | test_source_writer.py | 107 | 107 | 0 |
 | test_container_mirror.py | 187 | 187 | 0 |
 | test_import_mirror.py | 262 | 262 | 0 |
-| test_collector.py | 671 | 671 | 0 |
+| test_collector.py | 717 | 717 | 0 |
 | test_garmin_import.py | 182 | 182 | 0 |
 | test_bulk_fit_reader.py | 95 | 95 | 0 |
 | test_bulk_export_scanner.py | 42 | 42 | 0 |
@@ -36,16 +36,16 @@ Generated: 2026-12-15 19:24 UTC · Version: 1.7.8.5
 | test_bulk_rebuild.py | 58 | 58 | 0 |
 | test_prop_bulk_store.py | 18 | 18 | 0 |
 | test_prop_bulk_normalizer.py | 19 | 19 | 0 |
-| test_prop_rules.py | 49 | 49 | 0 |
+| test_prop_rules.py | 46 | 46 | 0 |
 | test_prop_backup.py | 7 | 7 | 0 |
 | test_fuzz_parsers.py | 17 | 17 | 0 |
-| test_api.py | 135 | 135 | 0 |
+| test_api.py | 86 | 86 | 0 |
 | test_live_fetch.py | 44 | 44 | 0 |
 | test_silo_check.py | 105 | 105 | 0 |
 | test_silo_repair.py | 134 | 134 | 0 |
 | test_repair_resting_hr.py | 60 | 60 | 0 |
 | test_repair_devices.py | 81 | 81 | 0 |
-| test_repair_predictions.py | 108 | 108 | 0 |
+| test_repair_predictions.py | 107 | 107 | 0 |
 | test_catchup_predictions.py | 84 | 84 | 0 |
 | test_export_scan.py | 244 | 244 | 0 |
 | test_export_scan_fit.py | 54 | 54 | 0 |
@@ -74,7 +74,7 @@ Generated: 2026-12-15 19:24 UTC · Version: 1.7.8.5
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
 | test_static.py | 42 | 42 | 0 |
-| **Total** | **10079** | **10079** | **0** |
+| **Total** | **10070** | **10070** | **0** |
 
 ## Modules
 
@@ -82,5 +82,5 @@ Total: 198 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 
 ## Dead Code (Vulture)
 
-Scanned: 2026-12-15 19:18 UTC · Findings: 0 · Whitelisted: 86
+Scanned: 2026-12-03 13:41 UTC · Findings: 0 · Whitelisted: 87
 

@@ -5760,4 +5760,499 @@ with patch.dict(_sys9.modules, {"garmin_backup": None}), patch.object(_col5, "lo
 check("4z _run_backup_refresh: an import that fails is a warning, the sync goes on",
       any("Backup refresh skipped" in str(c.args[0]) for c in _lg.warning.call_args_list))
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  K1. v1.7.9.0 — the catch-up decision: a counter for clear empty answers
+#      Ist-Stand first (written and run before the code changed): what K1 must NOT change.
+# ══════════════════════════════════════════════════════════════════════════════
+section("K1a. Ist-Stand — attempts and the day entries before the counter (stays true after K1)")
+
+_K1_R2 = dict(SYNC_DATES=None, SYNC_MODE="range", SYNC_FROM="2024-05-01", SYNC_TO="2024-05-02",
+              REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0)
+
+
+def _k1_fetch_empty(client, date_str, extra_endpoints=None):
+    """Garmin answers, but with nothing: only the date."""
+    return {"date": date_str}, []
+
+
+with _isolated_log_env("k1_ist_attempts") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    with _cfg_values(**_K1_R2):
+        _run_main(fetch=_k1_fetch_empty)
+        _k1_q1 = dict(_qdays()["2024-05-01"])
+        _run_main(fetch=_k1_fetch_empty)
+        _k1_q2 = dict(_qdays()["2024-05-01"])
+    check("K1a Ist-Stand: an empty day is 'failed', not written, flagged for recheck, attempts 1 after the first run",
+          _k1_q1["quality"] == "failed" and _k1_q1["write"] is False and _k1_q1["recheck"] is True
+          and _k1_q1["attempts"] == 1 and _k1_q1["source"] == "api")
+    check("K1a Ist-Stand: the same empty day raises attempts by one per run (2 after the second run)",
+          _k1_q2["attempts"] == 2 and _k1_q2["recheck"] is True)
+
+with _isolated_log_env("k1_ist_exc") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    with _cfg_values(**_K1_R2):
+        _run_main(fetch=_fetch_boom_on_02)
+        _k1_qe = _qdays()
+    check("K1a Ist-Stand: an exception on a day is 'failed' with attempts 1 and flagged for recheck; the other day is written",
+          _k1_qe["2024-05-02"]["quality"] == "failed" and _k1_qe["2024-05-02"]["attempts"] == 1
+          and _k1_qe["2024-05-02"]["recheck"] is True and _k1_qe["2024-05-01"]["quality"] == "high")
+
+# an old entry with attempts >= 2 is fetched as before (attempts is not a give-up marker)
+with _isolated_log_env("k1_ist_oldattempts") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _put_log({"first_day": "2024-05-01", "devices": [], "days": [
+        {"date": "2024-05-01", "quality": "failed", "source": "api", "write": False,
+         "recheck": True, "attempts": 5}]})
+    with _cfg_values(**{**_K1_R2, "SYNC_TO": "2024-05-01"}):
+        _code, _exc, _fetch, _ = _run_main()
+        _k1_qo = _qdays()["2024-05-01"]
+    check("K1a Ist-Stand: an old failed entry with attempts 5 is still fetched and succeeds (attempts is no give-up marker)",
+          _fetched_dates(_fetch) == ["2024-05-01"] and _k1_qo["quality"] == "high")
+
+# a day that succeeds has no counter key and keeps the keys it always had
+with _isolated_log_env("k1_ist_ok") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    with _cfg_values(**{**_K1_R2, "SYNC_TO": "2024-05-01"}):
+        _run_main()
+        _k1_ok = _qdays()["2024-05-01"]
+    check("K1a Ist-Stand: a successful day has attempts 0, no recheck and no 'empty_answers' key",
+          _k1_ok["attempts"] == 0 and _k1_ok["recheck"] is False and "empty_answers" not in _k1_ok)
+
+# the bulk downgrade guard: attempts +1 per rejected try, recheck off from the second one (the new counter must not change this)
+with _isolated_log_env("k1_ist_bulkdown") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    cfg.QUALITY_LOG_FILE.write_text(json.dumps({"first_day": "2024-05-01", "devices": [], "days": [
+        {"date": "2024-05-01", "quality": "high", "source": "bulk", "write": True,
+         "recheck": True, "attempts": 0}]}), encoding="utf-8")
+    with _cfg_values(SYNC_DATES=[date(2024, 5, 1)], REFRESH_FAILED=True, MAX_DAYS_PER_SESSION=0):
+        _run_main(fetch=_fetch_downgrade)
+        _k1_d1 = dict(_qdays()["2024-05-01"])
+        _run_main(fetch=_fetch_downgrade)
+        _k1_d2 = dict(_qdays()["2024-05-01"])
+    check("K1a Ist-Stand: a rejected bulk downgrade raises attempts by one and keeps the recheck (first try)",
+          _k1_d1["attempts"] == 1 and _k1_d1["recheck"] is True and _k1_d1["quality"] == "high")
+    check("K1a Ist-Stand: the second rejected try switches the bulk recheck off, attempts 2",
+          _k1_d2["attempts"] == 2 and _k1_d2["recheck"] is False)
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  K1b. the counter "empty_answers" and the give-up filter
+# ══════════════════════════════════════════════════════════════════════════════
+section("K1b. empty_answers — counting, give-up filter, reset, SYNC_DATES (v1.7.9.0)")
+
+
+def _k1_fetch_ok(client, date_str, extra_endpoints=None):
+    return _day_raw(date_str, "high"), []
+
+
+def _k1_main(fetch=_k1_fetch_ok, **kw):
+    """main() once with the collector's log recorded. Returns (exit code, exception, fetch mock, log recorder)."""
+    rec = _Rec11()
+    with patch.object(_col5, "log", rec):
+        code, exc, fm, _ = _run_main(fetch=fetch, **kw)
+    return code, exc, fm, rec
+
+
+def _k1_text(rec):
+    return [m for lv, m in rec.calls if lv in ("info", "warning")]
+
+
+def _k1_has(rec, *needles):
+    return any(all(n in m for n in needles) for m in _k1_text(rec))
+
+
+def _k1_entry(date_str, quality_label="failed", source="api", recheck=True, attempts=1, **extra):
+    return {"date": date_str, "quality": quality_label, "source": source, "write": quality_label != "failed",
+            "recheck": recheck, "attempts": attempts, **extra}
+
+
+def _k1_log(*days):
+    cfg.QUALITY_LOG_FILE.write_text(json.dumps({"first_day": "2024-05-01", "devices": [], "days": list(days)}),
+                                    encoding="utf-8")
+
+
+_K1_R6 = dict(SYNC_DATES=None, SYNC_MODE="range", SYNC_FROM="2024-05-01", SYNC_TO="2024-05-06",
+              REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=2)
+
+
+def _k1_fetch_oldest_empty(client, date_str, extra_endpoints=None):
+    if date_str in ("2024-05-01", "2024-05-02", "2024-05-03"):
+        return {"date": date_str}, []
+    return _day_raw(date_str, "high"), []
+
+
+def _k1_fetch_less(client, date_str, extra_endpoints=None):
+    return _day_raw(date_str, "standard"), []          # worse than a stored 'high'
+
+
+# -- (a) error 2: empty oldest days no longer block the queue --------------------------------------------------------
+with _isolated_log_env("k1_f2") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_runs, _k1_recs = [], []
+    with _cfg_values(**_K1_R6):
+        for _ in range(6):
+            _c, _x, _f, _r = _k1_main(_k1_fetch_oldest_empty)
+            _k1_runs.append(_fetched_dates(_f))
+            _k1_recs.append(_r)
+        _k1_q = _qdays()
+    check("K1b (a) error 2: with limit 2 and three empty oldest days the third run fetches the newer days "
+          "(03, 04), then 03 + 05, then 06, then nothing",
+          _k1_runs == [["2024-05-01", "2024-05-02"], ["2024-05-01", "2024-05-02"], ["2024-05-03", "2024-05-04"],
+                       ["2024-05-03", "2024-05-05"], ["2024-05-06"], []])
+    check("K1b (a): the three empty days stand at empty_answers 2, attempts (own counter, unchanged rule) at 2, "
+          "still failed; the written days carry no counter",
+          all(_k1_q[d]["empty_answers"] == 2 and _k1_q[d]["attempts"] == 2 and _k1_q[d]["quality"] == "failed"
+              for d in ("2024-05-01", "2024-05-02", "2024-05-03"))
+          and all("empty_answers" not in _k1_q[d] and _k1_q[d]["quality"] == "high"
+                  for d in ("2024-05-04", "2024-05-05", "2024-05-06")))
+    check("K1b (a): the first two runs say nothing about giving up; the limit is reported once per day, in the run that reaches it",
+          not any(_k1_has(_k1_recs[i], "given up") for i in (0,))
+          and _k1_has(_k1_recs[1], "2024-05-01", "answered empty 2 times — given up")
+          and _k1_has(_k1_recs[1], "2024-05-02", "answered empty 2 times — given up")
+          and _k1_has(_k1_recs[3], "2024-05-03", "answered empty 2 times — given up")
+          and not any(_k1_has(_k1_recs[i], "answered empty 2 times — given up") for i in (0, 2, 4, 5)))
+    check("K1b (a): a summary line 'N day(s) given up, skipped' in every run with such days (2, 2, 3 days)",
+          _k1_has(_k1_recs[2], "2 day(s) given up, skipped") and _k1_has(_k1_recs[3], "2 day(s) given up, skipped")
+          and _k1_has(_k1_recs[4], "3 day(s) given up, skipped") and not _k1_has(_k1_recs[1], "day(s) given up, skipped"))
+    _k1_t5 = _k1_text(_k1_recs[5])
+    check("K1b (a): when every missing day is given up the summary line comes BEFORE 'All days already present'",
+          any("3 day(s) given up, skipped" in m for m in _k1_t5)
+          and any("All days already present" in m for m in _k1_t5)
+          and [i for i, m in enumerate(_k1_t5) if "given up, skipped" in m][0]
+          < [i for i, m in enumerate(_k1_t5) if "All days already present" in m][0])
+
+# -- (b) error 1: a bulk day the API delivers less for is not fetched again -------------------------------------------
+_K1_D = (date.today() - timedelta(days=5)).isoformat()
+with _isolated_log_env("k1_f1") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    cfg.RAW_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.RAW_DIR / f"garmin_raw_{_K1_D}.json").write_text(json.dumps(_day_raw(_K1_D, "high")), encoding="utf-8")
+    _k1_log({"date": _K1_D, "quality": "high", "source": "bulk", "write": True, "recheck": False, "attempts": 0})
+    _k1_runs, _k1_recs = [], []
+    with _cfg_values(SYNC_DATES=None, SYNC_MODE="range", SYNC_FROM=_K1_D, SYNC_TO=_K1_D,
+                     REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0):
+        for _ in range(4):
+            _c, _x, _f, _r = _k1_main(_k1_fetch_less)
+            _k1_runs.append(_fetched_dates(_f))
+            _k1_recs.append(_r)
+        _k1_e = _qdays()[_K1_D]
+    check("K1b (b) error 1: a bulk day the API permanently delivers less for is fetched twice, not from the third run on",
+          _k1_runs == [[_K1_D], [_K1_D], [], []])
+    check("K1b (b): the day stays the bulk 'high' day; empty_answers 2, attempts 2 (no longer rising), recheck off",
+          _k1_e["quality"] == "high" and _k1_e["source"] == "bulk" and _k1_e["empty_answers"] == 2
+          and _k1_e["attempts"] == 2 and _k1_e["recheck"] is False)
+    check("K1b (b): the flagging block flags the day in the first run only, never again after the limit",
+          _k1_has(_k1_recs[0], "Bulk recheck: 1 day(s) flagged")
+          and not any(_k1_has(_k1_recs[i], "Bulk recheck") for i in (2, 3)))
+    check("K1b (b): the run that reaches the limit says so",
+          _k1_has(_k1_recs[1], _K1_D, "answered empty 2 times — given up"))
+
+# -- (c) what does not count --------------------------------------------------------------------------------------------
+def _k1_fetch_endpoints_failed(client, date_str, extra_endpoints=None):
+    return {"date": date_str}, ["get_sleep_data", "get_hrv_data"]
+
+
+with _isolated_log_env("k1_c_net") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    with _cfg_values(**_K1_R2):
+        _k1_main(_k1_fetch_endpoints_failed)
+        _c, _x, _f, _r = _k1_main(_k1_fetch_endpoints_failed)
+        _k1_q = _qdays()
+        _k1_txt = _k1_text(_r)
+    check("K1b (c) failing endpoints (network error): the days stay failed with attempts 2 and recheck, but no 'empty_answers'",
+          all("empty_answers" not in _k1_q[d] and _k1_q[d]["attempts"] == 2 and _k1_q[d]["recheck"] is True
+              and _k1_q[d]["quality"] == "failed" for d in ("2024-05-01", "2024-05-02")))
+    check("K1b (c) failing endpoints: both days are fetched again in the next run, and the run names how many did not count",
+          _fetched_dates(_f) == ["2024-05-01", "2024-05-02"]
+          and any("2 day(s) with a failed endpoint did not count towards giving up" in m for m in _k1_txt))
+
+with _isolated_log_env("k1_c_429") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_ev = threading.Event()
+
+    def _k1_fetch_429(client, date_str, extra_endpoints=None):
+        _k1_ev.set()                                        # api_call() sets the stop event on a 429 ...
+        return {"date": date_str}, ["get_sleep_data"]       # ... and reports the endpoint as failed
+
+    with _cfg_values(**_K1_R2):
+        _c, _x, _f, _r = _k1_main(_k1_fetch_429, stop_event=_k1_ev)
+        _k1_q = _qdays()
+    check("K1b (c) 429 (stop event set by the API, endpoint failed): the day is recorded as failed but not counted, "
+          "and it is not reported as 'did not count' either (a stop, not a failing endpoint)",
+          _fetched_dates(_f) == ["2024-05-01"] and "empty_answers" not in _k1_q["2024-05-01"]
+          and _k1_q["2024-05-01"]["attempts"] == 1
+          and not any("did not count" in m for m in _k1_text(_r)))
+
+with _isolated_log_env("k1_c_stop") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_ev = threading.Event()
+
+    def _k1_fetch_stop(client, date_str, extra_endpoints=None):
+        _k1_ev.set()                                        # a stop request during the fetch: half an answer, no failed endpoint
+        return {"date": date_str}, []
+
+    with _cfg_values(**_K1_R2):
+        _c, _x, _f, _r = _k1_main(_k1_fetch_stop, stop_event=_k1_ev)
+        _k1_q = _qdays()
+    check("K1b (c) stop during the fetch: the half-fetched day is not counted (no failed endpoint, but the stop is read "
+          "from the API module); the run stops after it",
+          _fetched_dates(_f) == ["2024-05-01"] and "empty_answers" not in _k1_q["2024-05-01"]
+          and _k1_q["2024-05-01"]["quality"] == "failed")
+
+for _k1_field, _k1_name in (("schema", "no schema loaded"), ("root", "input is no dict")):
+    with _isolated_log_env(f"k1_c_val_{_k1_field}") as _b:
+        cfg.SUMMARY_DIR = _b / "summary"
+
+        def _k1_val(raw, _fld=_k1_field):
+            return {"status": "critical", "schema_version": None, "timestamp": "2024-05-01T00:00:00",
+                    "issues": [{"field": _fld, "type": "missing_required", "expected": "x", "actual": "y",
+                                "severity": "critical"}]}
+
+        with _cfg_values(**_K1_R2), patch.object(_col5.validator, "validate", side_effect=_k1_val):
+            _k1_main(_k1_fetch_empty)
+            _k1_main(_k1_fetch_empty)
+            _k1_q = _qdays()
+        check(f"K1b (c) validator 'critical' because of '{_k1_field}' ({_k1_name}): two runs, no 'empty_answers'",
+              all("empty_answers" not in _k1_q[d] and _k1_q[d]["attempts"] == 2 for d in ("2024-05-01", "2024-05-02")))
+
+with _isolated_log_env("k1_c_write") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_k1_entry("2024-05-01", attempts=1, empty_answers=1))
+    with _cfg_values(**{**_K1_R2, "SYNC_TO": "2024-05-01"}), patch.object(_col5.writer, "write_day", return_value=False):
+        _c, _x, _f, _r = _k1_main()
+        _k1_q = _qdays()["2024-05-01"]
+    check("K1b (c) write error (write_day False for a writable day): no count and no reset — the counter stays 1, "
+          "the day is recorded as failed through the error path (attempts 2)",
+          _fetched_dates(_f) == ["2024-05-01"] and _k1_q["empty_answers"] == 1 and _k1_q["attempts"] == 2
+          and _k1_q["quality"] == "failed")
+
+with _isolated_log_env("k1_c_exc") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_k1_entry("2024-05-02", attempts=1, empty_answers=1))
+    with _cfg_values(**_K1_R2):
+        _k1_main(_fetch_boom_on_02)
+        _k1_q = _qdays()["2024-05-02"]
+    check("K1b (c) exception on a day: no count, no reset — the counter stays 1",
+          _k1_q["empty_answers"] == 1 and _k1_q["attempts"] == 2)
+
+# a critical validator result for another reason than a missing schema DOES count (the default empty answer): see (a);
+# a bulk downgrade with a failed endpoint does not
+with _isolated_log_env("k1_c_bulkep") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log({"date": "2024-05-01", "quality": "high", "source": "bulk", "write": True, "recheck": True, "attempts": 0})
+
+    def _k1_fetch_less_ep(client, date_str, extra_endpoints=None):
+        return _day_raw(date_str, "standard"), ["get_hrv_data"]
+
+    with _cfg_values(SYNC_DATES=[date(2024, 5, 1)], REFRESH_FAILED=True, MAX_DAYS_PER_SESSION=0):
+        _c, _x, _f, _r = _k1_main(_k1_fetch_less_ep)
+        _k1_q = _qdays()["2024-05-01"]
+    check("K1b (c) bulk day rejected while an endpoint failed: attempts rises (unchanged rule), 'empty_answers' does not, "
+          "and the run names the day as not counted",
+          _k1_q["attempts"] == 1 and "empty_answers" not in _k1_q
+          and any("1 day(s) with a failed endpoint did not count" in m for m in _k1_text(_r)))
+
+# -- (d) success and Force-Refetch reset the counter -------------------------------------------------------------------------
+with _isolated_log_env("k1_d_ok") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_k1_entry("2024-05-01", attempts=2, empty_answers=1))
+    with _cfg_values(**{**_K1_R2, "SYNC_TO": "2024-05-01"}):
+        _k1_main()
+        _k1_q = _qdays()["2024-05-01"]
+    check("K1b (d) a written day takes the counter away (the key is removed, not set to 0)",
+          _k1_q["quality"] == "high" and "empty_answers" not in _k1_q)
+
+with _isolated_log_env("k1_d_ffr") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_k1_entry(_CD[4], attempts=2, empty_answers=2), _k1_entry(_CD[5], attempts=2, empty_answers=2),
+            _k1_entry(_CD[6], attempts=2, empty_answers=2))
+    _k1_qd = quality._load_quality_log()
+    with patch.object(_ffr5, "restore_snapshot", return_value=True), patch.object(_col5, "_write_assessed"), \
+            patch.object(_bkp12, "backup_raw"), patch.object(_bsrc12, "backup_source"), patch.object(_col5, "log", _Rec11()):
+        _k1_out = _col5.commit_force_refetch(
+            [_pr12(_CD[4], label="failed"), _pr12(_CD[5]), _pr12(_CD[6])], {_CD[4], _CD[5]}, _k1_qd)
+    _k1_ed = {e["date"]: e for e in quality._load_quality_log()["days"]}
+    check("K1b (d) a confirmed Force-Refetch resets the counter, also for the result 'failed'; "
+          "a rejected day keeps it; the reset is saved with the record",
+          [o["action"] for o in _k1_out] == ["committed", "committed", "reverted"]
+          and "empty_answers" not in _k1_ed[_CD[4]] and "empty_answers" not in _k1_ed[_CD[5]]
+          and _k1_ed[_CD[6]]["empty_answers"] == 2 and _k1_ed[_CD[4]]["quality"] == "failed")
+
+# -- (e) SYNC_DATES skips the filter only ----------------------------------------------------------------------------------------
+with _isolated_log_env("k1_e") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_k1_entry("2024-05-01", attempts=2, empty_answers=2))
+    with _cfg_values(SYNC_DATES=[date(2024, 5, 1)], REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0):
+        _c, _x, _f, _r = _k1_main(_k1_fetch_empty)
+        _k1_q1 = dict(_qdays()["2024-05-01"])
+        _k1_r1 = _r
+        _c, _x, _f2, _r2 = _k1_main()
+        _k1_q2 = dict(_qdays()["2024-05-01"])
+    check("K1b (e) SYNC_DATES fetches a given-up day anyway and says so; the day counts (3) like any other",
+          _fetched_dates(_f) == ["2024-05-01"] and _k1_q1["empty_answers"] == 3
+          and _k1_has(_k1_r1, "1 given-up day(s) requested via SYNC_DATES")
+          and not _k1_has(_k1_r1, "day(s) given up, skipped")
+          and not _k1_has(_k1_r1, "times — given up"))      # the limit line only in the run that REACHES it
+    check("K1b (e) ... and a success through SYNC_DATES resets it",
+          _fetched_dates(_f2) == ["2024-05-01"] and "empty_answers" not in _k1_q2 and _k1_q2["quality"] == "high")
+
+# two entries of one date: the first one decides (the one _upsert_quality and record_empty_answer change)
+with _isolated_log_env("k1_e_dup") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_k1_entry("2024-05-01", attempts=2, empty_answers=2), _k1_entry("2024-05-01", attempts=1))
+    with _cfg_values(**{**_K1_R2, "SYNC_TO": "2024-05-01"}):
+        _c, _x, _f, _r = _k1_main(_k1_fetch_empty)
+    check("K1b (e2) with two entries of one date the first one decides: a given-up first entry keeps the day out of the fetch",
+          _x is None and not _f.called and _k1_has(_r, "1 day(s) given up, skipped"))
+
+# -- (f) old entries: attempts >= 2 is no give-up; bad counter values read as 0 -------------------------------------------------
+with _isolated_log_env("k1_f_old") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_k1_entry("2024-05-01", attempts=5))
+    with _cfg_values(**{**_K1_R2, "SYNC_TO": "2024-05-01"}):
+        _c, _x, _f, _r = _k1_main()
+        _k1_q = _qdays()["2024-05-01"]
+        _k1_text0 = _k1_text(_r)
+    check("K1b (f) an old entry with attempts 5 and no counter is fetched; success leaves no counter",
+          _fetched_dates(_f) == ["2024-05-01"] and "empty_answers" not in _k1_q and _k1_q["quality"] == "high"
+          and not any("given up" in m for m in _k1_text0))
+
+with _isolated_log_env("k1_f_old2") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log(_k1_entry("2024-05-01", attempts=5))
+    with _cfg_values(**{**_K1_R2, "SYNC_TO": "2024-05-01"}):
+        _k1_main(_k1_fetch_empty)
+        _k1_q = _qdays()["2024-05-01"]
+    check("K1b (f) an old entry with attempts 5 starts the new counter at 1 (not given up by its old attempts); attempts goes on",
+          _k1_q["empty_answers"] == 1 and _k1_q["attempts"] == 6)
+
+with _isolated_log_env("k1_f_bad") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_bad = {"2024-05-01": "x", "2024-05-02": -3, "2024-05-03": True, "2024-05-04": 2.0, "2024-05-05": None}
+    _k1_log(*[_k1_entry(d, attempts=1, empty_answers=v) for d, v in _k1_bad.items()])
+    with _cfg_values(SYNC_DATES=None, SYNC_MODE="range", SYNC_FROM="2024-05-01", SYNC_TO="2024-05-05",
+                     REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0):
+        _c, _x, _f, _r = _k1_main(_k1_fetch_empty)
+        _k1_q = _qdays()
+    check("K1b (f) a counter that is missing, no whole number, a bool or negative reads as 0: no crash, all five days "
+          "are fetched and counted from 1",
+          _x is None and _c is None and len(_fetched_dates(_f)) == 5
+          and all(_k1_q[d]["empty_answers"] == 1 for d in _k1_bad))
+
+# -- (g) REFRESH_FAILED and the bulk flag respect the limit ------------------------------------------------------------------
+with _isolated_log_env("k1_g_refresh") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    cfg.RAW_DIR.mkdir(parents=True, exist_ok=True)
+    for _d in ("2024-05-01", "2024-05-02"):
+        (cfg.RAW_DIR / f"garmin_raw_{_d}.json").write_text(json.dumps(_day_raw(_d, "standard")), encoding="utf-8")
+    _k1_log(_k1_entry("2024-05-01", "standard", attempts=1, empty_answers=2),
+            _k1_entry("2024-05-02", "standard", attempts=1, empty_answers=1))
+    with _cfg_values(**{**_K1_R2, "REFRESH_FAILED": True}):
+        _c, _x, _f, _r = _k1_main()
+    check("K1b (g) REFRESH_FAILED does not fetch a day at the limit (2), but one below it (1)",
+          _fetched_dates(_f) == ["2024-05-02"] and _k1_has(_r, "1 day(s) given up, skipped"))
+
+with _isolated_log_env("k1_g_bulk") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    cfg.RAW_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.RAW_DIR / f"garmin_raw_{_K1_D}.json").write_text(json.dumps(_day_raw(_K1_D, "high")), encoding="utf-8")
+    _k1_log({"date": _K1_D, "quality": "high", "source": "bulk", "write": True, "recheck": True, "attempts": 2,
+             "empty_answers": 2})
+    with _cfg_values(SYNC_DATES=None, SYNC_MODE="range", SYNC_FROM=_K1_D, SYNC_TO=_K1_D,
+                     REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0):
+        _c, _x, _f, _r = _k1_main(_k1_fetch_less)
+        _k1_q = _qdays()[_K1_D]
+    check("K1b (g) a flagged bulk day at the limit is not fetched, is counted in the summary line, and the 'queued' line "
+          "does not count it",
+          not _f.called and _k1_has(_r, "1 day(s) given up, skipped") and not _k1_has(_r, "Bulk upgrade:")
+          and _k1_q["empty_answers"] == 2)
+
+# -- (h) other sources are not counted on a downgrade --------------------------------------------------------------------------
+with _isolated_log_env("k1_h") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _k1_log({"date": "2024-05-01", "quality": "high", "source": "api", "write": True, "recheck": True, "attempts": 0})
+    with _cfg_values(SYNC_DATES=[date(2024, 5, 1)], REFRESH_FAILED=True, MAX_DAYS_PER_SESSION=0):
+        _k1_main(_k1_fetch_less)
+        _k1_main(_k1_fetch_less)
+        _k1_q = _qdays()["2024-05-01"]
+    check("K1b (h) a rejected API day of source 'api' (not bulk) does not count, attempts as before",
+          _k1_q["quality"] == "high" and "empty_answers" not in _k1_q and _k1_q["attempts"] == 0)
+
+# -- (i) _clear_empty_answer: what counts ---------------------------------------------------------------------------------------
+_k1_ok_info = {"failed_endpoints": [], "stopped": False}
+_k1_val_crit = {"status": "critical", "issues": [{"field": "sleep", "type": "missing_required"}]}
+check("K1b (i) _clear_empty_answer: no failed endpoint, no stop, validator critical for a real field -> counts; "
+      "validator ok or warning -> counts",
+      _col5._clear_empty_answer(_k1_ok_info, _k1_val_crit) is True
+      and _col5._clear_empty_answer(_k1_ok_info, {"status": "ok", "issues": []}) is True
+      and _col5._clear_empty_answer(_k1_ok_info, {"status": "warning", "issues": [{"field": "x"}]}) is True)
+check("K1b (i) _clear_empty_answer: a failed endpoint, a stop, or a missing/odd info -> does not count",
+      _col5._clear_empty_answer({"failed_endpoints": ["a"], "stopped": False}, _k1_val_crit) is False
+      and _col5._clear_empty_answer({"failed_endpoints": [], "stopped": True}, _k1_val_crit) is False
+      and _col5._clear_empty_answer({}, _k1_val_crit) is False
+      and _col5._clear_empty_answer(None, _k1_val_crit) is False
+      and _col5._clear_empty_answer({"failed_endpoints": []}, _k1_val_crit) is False
+      and _col5._clear_empty_answer({"failed_endpoints": (), "stopped": False}, _k1_val_crit) is False
+      and _col5._clear_empty_answer({"failed_endpoints": [], "stopped": MagicMock()}, _k1_val_crit) is False)
+check("K1b (i) _clear_empty_answer: critical because of 'schema' or 'root' -> does not count; no result -> does not count; "
+      "a critical result whose issues are no list of dicts still counts as a real answer",
+      _col5._clear_empty_answer(_k1_ok_info, {"status": "critical", "issues": [{"field": "schema"}]}) is False
+      and _col5._clear_empty_answer(_k1_ok_info, {"status": "critical", "issues": [{"field": "sleep"}, {"field": "root"}]}) is False
+      and _col5._clear_empty_answer(_k1_ok_info, None) is False
+      and _col5._clear_empty_answer(_k1_ok_info, {"status": "critical", "issues": None}) is True
+      and _col5._clear_empty_answer(_k1_ok_info, {"status": "critical", "issues": ["x", {"field": "sleep"}]}) is True
+      and _col5._clear_empty_answer(_k1_ok_info, {"status": "warning", "issues": [{"field": "schema"}]}) is True)
+# Cosmic Ray (v1.7.9.0): "stopped" has to be exactly False (a mutant "!= False" let a 0 pass); the return value of
+# _count_empty_answer tells main() which days did not count because of a failed endpoint (a mutant returned True always)
+check("K1b (i) _clear_empty_answer: 'stopped' must be exactly False, a 0 is no 'no stop' and does not count",
+      _col5._clear_empty_answer({"failed_endpoints": [], "stopped": 0}, _k1_val_crit) is False)
+_k1_cq = {"days": [{"date": "2025-03-01", "quality": "failed", "attempts": 1, "recheck": True}]}
+_k1_cd = date(2025, 3, 1)
+check("K1b (i) _count_empty_answer: a day that counted returns False and carries the counter 1",
+      _col5._count_empty_answer(_k1_cq, _k1_cd, _k1_ok_info, _k1_val_crit) is False
+      and _k1_cq["days"][0]["empty_answers"] == 1)
+check("K1b (i) _count_empty_answer: a failed endpoint without a stop returns True and counts nothing; "
+      "with a stop, with 'stopped' missing or 0 it returns False (and counts nothing)",
+      _col5._count_empty_answer(_k1_cq, _k1_cd, {"failed_endpoints": ["a"], "stopped": False}, _k1_val_crit) is True
+      and _col5._count_empty_answer(_k1_cq, _k1_cd, {"failed_endpoints": ["a"], "stopped": True}, _k1_val_crit) is False
+      and _col5._count_empty_answer(_k1_cq, _k1_cd, {"failed_endpoints": ["a"]}, _k1_val_crit) is False
+      and _col5._count_empty_answer(_k1_cq, _k1_cd, {"failed_endpoints": ["a"], "stopped": 0}, _k1_val_crit) is False
+      and _k1_cq["days"][0]["empty_answers"] == 1)
+
+# -- (j) _fetch_and_assess: the out-parameter, the tuple unchanged ----------------------------------------------------------------
+def _k1_fa(failed=(), info="none", validate=None, stop=False):
+    ev = threading.Event()
+    if stop:
+        ev.set()
+    _col5.api.set_stop_event(ev)
+    try:
+        with patch("garmin_collector.api.fetch_raw", return_value=(_day_raw(_DAY11, "high"), list(failed))), \
+                patch.object(_sw11, "write_source", return_value=True), patch.object(_sw11, "update_log"), \
+                patch.object(_col5, "log", _Rec11()), \
+                patch.object(_col5, "_is_stopped", side_effect=AssertionError("collector._is_stopped must not be called")) as _st, \
+                patch.object(_col5.validator, "validate", **({"side_effect": validate} if validate else {"wraps": _col5.validator.validate})):
+            res = (_col5._fetch_and_assess(MagicMock(), _DAY11) if info == "none"
+                   else _col5._fetch_and_assess(MagicMock(), _DAY11, info=info))
+        return res, _st
+    finally:
+        _col5.api.set_stop_event(None)
+
+
+with _isolated_log_env("k1_j") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _res, _ = _k1_fa()
+    check("K1b (j) _fetch_and_assess without info: still the 5-tuple (label, normalized, summary, fields, val_result)",
+          isinstance(_res, tuple) and len(_res) == 5 and _res[0] == "high")
+    _inf = {}
+    _res, _st = _k1_fa(failed=["get_hrv_data"], info=_inf)
+    check("K1b (j) with info: failed_endpoints and stopped are filled, the 5-tuple is the same, collector._is_stopped is not called",
+          _inf == {"failed_endpoints": ["get_hrv_data"], "stopped": False} and len(_res) == 5 and not _st.called)
+    _inf = {}
+    _res, _st = _k1_fa(info=_inf, stop=True)
+    check("K1b (j) a stop request is read from the API module (stopped True); collector._is_stopped is not called",
+          _inf == {"failed_endpoints": [], "stopped": True} and not _st.called)
+    _inf = {}
+    _res, _ = _k1_fa(failed=["x"], info=_inf, validate=lambda raw: {"status": "critical", "issues": []})
+    check("K1b (j) the info is filled on the validator-critical early return too",
+          _res[0] == "failed" and _inf == {"failed_endpoints": ["x"], "stopped": False})
+
 summary()

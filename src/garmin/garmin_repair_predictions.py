@@ -28,8 +28,6 @@ What it does (nothing is guessed, nothing is invented):
     ("undated"). One exception, always reported ("replaced"): such a carrier that is itself the target of
     another prediction gets that prediction (leaving it would lose the dated one); what it carried stays
     only in source/ and the safety copy.
-  - The plan is worked out until it is stable (v1.7.8.5): a conflict that disappears because one of its carriers is
-    replaced is settled in the same plan (the copy that is left is placed), so a second run finds nothing.
   - The label `fields["race_predictions"]` of every changed day follows in the quality log: "medium"
     where a prediction of the day's own date is now stored, "failed" where the field is gone.
     `last_checked` of those days is set so that the MCP cache reads them again.
@@ -132,10 +130,6 @@ def find_candidates(raw_dir=None) -> dict:
       "replaced" [days]             days that carried one of the three kinds above and are themselves the
                                     target of another prediction: they get that one, what they carried
                                     stays only in source/ and the safety copy (listed, never silent)
-    The plan is stable (v1.7.8.5): it is worked out again on the field as it is after the plan, until a pass
-    changes nothing — so applying it and running again finds nothing. What the last pass lists as conflict,
-    waiting or undated is what stays; a conflict whose copies stop differing because one of its carriers is
-    replaced (that copy is gone from raw/, it stays in source/ and the safety copy) is settled in the same plan.
     raw_dir (Path, optional): the folder to read instead of the configured one. The GUI popup and the
     scheduler pass the archive of the current settings, so they do not depend on what garmin_config was
     imported with. An unreadable raw file is skipped.
@@ -155,43 +149,6 @@ def find_candidates(raw_dir=None) -> dict:
         except (OSError, ValueError) as e:
             log.debug(f"  Prediction scan: {f.name} unreadable, skipped: {e}")
 
-    # The plan is worked out until it is stable (v1.7.8.5): a replaced carrier is gone from raw/ once the plan is
-    # applied, and a conflict that only existed because of its copy is none any more — the plan of a second run
-    # would place the copy that is left. Working the pass out again on the field as it would be after the plan
-    # puts that into this plan, so that "a second run finds nothing" holds.
-    plan = _plan_pass(field)
-    kept = plan["kept"]
-    total_set, total_remove, total_replaced = {}, set(), set()
-    work = field
-    for _ in range(len(field) + 1):                   # every pass that changes something adds a day of its own date
-        total_set.update(plan["set"])
-        total_remove.update(plan["remove"])
-        total_replaced.update(plan["replaced"])
-        if not plan["set"] and not plan["remove"]:
-            break                                     # stable: what this last pass lists is what stays untouched
-        work = _apply_plan(work, plan)
-        plan = _plan_pass(work)
-    out["set"] = total_set
-    out["remove"] = sorted(total_remove - set(total_set))
-    out["kept"] = kept
-    out["conflict"], out["waiting"], out["undated"] = plan["conflict"], plan["waiting"], plan["undated"]
-    out["replaced"] = sorted(total_replaced)
-    return out
-
-
-def _apply_plan(field: dict, plan: dict) -> dict:
-    """The field as it is after the plan: the days of "set" hold their prediction, the days of "remove" none."""
-    after = dict(field)
-    for d, p in plan["set"].items():
-        after[d] = dict(p)
-    for d in plan["remove"]:
-        after[d] = None
-    return after
-
-
-def _plan_pass(field: dict) -> dict:
-    """One pass over {day: race_predictions dict or None} — the plan for exactly this field, nothing is read or written."""
-    out = {"set": {}, "remove": [], "kept": 0, "conflict": [], "waiting": [], "undated": [], "replaced": []}
     own = {d for d, p in field.items() if p is not None and p.get("calendarDate") == d}
     out["kept"] = len(own)
     carriers = {}                                     # date of the prediction -> [(day, prediction)]

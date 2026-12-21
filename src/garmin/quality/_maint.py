@@ -343,6 +343,70 @@ def record_field_given_up(data: dict, days, field: str, limit: int) -> int:
     return count
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  Clear empty answers — the catch-up decision (v1.7.9.0, K1)
+# ══════════════════════════════════════════════════════════════════════════════
+# `entry["empty_answers"]` counts the times Garmin answered a day clearly with "nothing" (the collector decides
+# what counts, see garmin_collector._clear_empty_answer). It is a counter of its own: `attempts` and its writers
+# stay as they were. Whoever reads the counter asks should_catch_up(); whoever counts or resets goes through the
+# two writers below. All three never save: the caller holds QUALITY_LOCK and saves (same contract as
+# record_field_given_up). An entry without the key, with a value that is not a whole number, a bool or a
+# negative value reads as 0 and never raises.
+
+def empty_answer_count(entry) -> int:
+    """The counter of one entry as a whole number >= 0; no entry (None), no dict, no key or a bad value: 0."""
+    value = entry.get("empty_answers") if isinstance(entry, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return 0
+
+
+def should_catch_up(entry, limit: int) -> bool:
+    """
+    Should this day still be fetched again? Pure decision, shared by every caller that picks days to fetch
+    (the daily run, the "bulk upgrade candidates" block, later the timers).
+
+    `entry` is the day's quality-log entry or None (a day without an entry has never been counted: True).
+    False exactly when the counter has reached `limit`. A `limit` that is not a whole number of at least 1
+    raises ValueError: a wrong limit would give up (or never give up) every day, and that must not pass quietly.
+    """
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError(f"limit must be a whole number of at least 1, not {limit!r}")
+    return empty_answer_count(entry) < limit
+
+
+def record_empty_answer(data: dict, day) -> int | None:
+    """
+    Counts one clear empty answer for `day` (a date or an ISO string): sets `entry["empty_answers"]` to the
+    value read by empty_answer_count() plus one, so an entry without the key gets 1, never "+1 on a missing
+    key". Only that key changes.
+
+    Returns the new counter, or None when the log has no entry for the day (nothing is created; the caller
+    reports it). Does NOT save.
+    """
+    key = day.isoformat() if hasattr(day, "isoformat") else str(day)
+    for entry in data.get("days", []):
+        if isinstance(entry, dict) and entry.get("date") == key:
+            entry["empty_answers"] = empty_answer_count(entry) + 1
+            return entry["empty_answers"]
+    return None
+
+
+def reset_empty_answers(data: dict, day) -> bool:
+    """
+    Starts the counter of `day` (a date or an ISO string) from zero again: the key is REMOVED from the entry
+    (an entry without it reads as 0, and the log stays free of zeros). Only that key changes.
+
+    Returns True when a counter was removed, False when the day has no entry or no counter (nothing to do,
+    also not an error). Does NOT save.
+    """
+    key = day.isoformat() if hasattr(day, "isoformat") else str(day)
+    for entry in data.get("days", []):
+        if isinstance(entry, dict) and entry.get("date") == key:
+            return entry.pop("empty_answers", None) is not None
+    return False
+
+
 def touch_last_checked(data: dict, days) -> int:
     """
     Sets `last_checked` to today on the entries of the given days — nothing

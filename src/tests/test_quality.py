@@ -2244,4 +2244,122 @@ check("4z record_field_given_up: a limit of 0 is refused even where a counter is
       quality.record_field_given_up(_gu4, ["2025-01-01"], "race_predictions", 0) == 0
       and _gu4["days"][0]["field_backfill_attempts"] == {"race_predictions": -1})
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  K1. v1.7.9.0 — the counter "empty_answers": empty_answer_count, should_catch_up,
+#      record_empty_answer, reset_empty_answers (quality/_maint.py, facade garmin_quality)
+# ══════════════════════════════════════════════════════════════════════════════
+section("K1. garmin_quality — empty_answers counter and the catch-up decision (v1.7.9.0)")
+import copy as _copy_k1
+import quality._maint as _qm_k1
+
+
+def _k1e(date_str, **extra):
+    return {"date": date_str, "quality": "failed", "source": "api", "write": False, "recheck": True,
+            "attempts": 1, **extra}
+
+
+check("K1 the four names are exported by the facade and are the ones of _maint",
+      quality.empty_answer_count is _qm_k1.empty_answer_count and quality.should_catch_up is _qm_k1.should_catch_up
+      and quality.record_empty_answer is _qm_k1.record_empty_answer
+      and quality.reset_empty_answers is _qm_k1.reset_empty_answers)
+check("K1 the limit lives in garmin_config as a plain whole number: EMPTY_ANSWER_LIMIT == 2",
+      cfg.EMPTY_ANSWER_LIMIT == 2 and type(cfg.EMPTY_ANSWER_LIMIT) is int)
+
+# -- empty_answer_count: bad input reads as 0, never raises ---------------------------------------------------------
+check("K1 empty_answer_count: a whole number > 0 is returned as it is",
+      quality.empty_answer_count({"empty_answers": 1}) == 1 and quality.empty_answer_count({"empty_answers": 7}) == 7)
+check("K1 empty_answer_count: no entry, no dict, no key, None, 0, negative, bool, float, text, list -> 0",
+      all(quality.empty_answer_count(e) == 0 for e in (
+          None, "x", [], 5, {}, {"empty_answers": None}, {"empty_answers": 0}, {"empty_answers": -1},
+          {"empty_answers": True}, {"empty_answers": False}, {"empty_answers": 2.0}, {"empty_answers": "2"},
+          {"empty_answers": [2]})))
+
+# -- should_catch_up: the common decision ------------------------------------------------------------------------------
+check("K1 should_catch_up: no entry (None), no counter and a counter below the limit -> True",
+      quality.should_catch_up(None, 2) is True and quality.should_catch_up({}, 2) is True
+      and quality.should_catch_up({"empty_answers": 1}, 2) is True)
+check("K1 should_catch_up: a counter AT the limit and above it -> False",
+      quality.should_catch_up({"empty_answers": 2}, 2) is False and quality.should_catch_up({"empty_answers": 9}, 2) is False)
+check("K1 should_catch_up: the limit is a parameter (limit 1 gives up at 1, limit 3 does not give up at 2)",
+      quality.should_catch_up({"empty_answers": 1}, 1) is False and quality.should_catch_up({"empty_answers": 2}, 3) is True)
+check("K1 should_catch_up: a bad counter value reads as 0 -> True (also a bool and a float 5.0)",
+      all(quality.should_catch_up({"empty_answers": v}, 2) is True for v in ("x", -4, True, 5.0, None, [9])))
+check("K1 should_catch_up: attempts is no give-up marker (attempts 9, no counter -> True)",
+      quality.should_catch_up({"attempts": 9, "quality": "failed"}, 2) is True)
+
+
+def _k1_raises(limit):
+    try:
+        quality.should_catch_up({}, limit)
+    except ValueError:
+        return True
+    return False
+
+
+check("K1 should_catch_up: a limit that is no whole number of at least 1 raises ValueError (0, -1, True, 2.0, '2', None)",
+      all(_k1_raises(lim) for lim in (0, -1, True, 2.0, "2", None)))
+
+# -- record_empty_answer ---------------------------------------------------------------------------------------------------
+_k1d = {"days": [_k1e("2025-03-01"), _k1e("2025-03-02", empty_answers=1), _k1e("2025-03-03", empty_answers="x"),
+                 _k1e("2025-03-04", empty_answers=-5)]}
+_k1_before = _copy_k1.deepcopy(_k1d)
+check("K1 record_empty_answer: an entry without the key gets 1 (not '+1 on a missing key'), one at 1 gets 2",
+      quality.record_empty_answer(_k1d, "2025-03-01") == 1 and quality.record_empty_answer(_k1d, date(2025, 3, 2)) == 2
+      and _k1d["days"][0]["empty_answers"] == 1 and _k1d["days"][1]["empty_answers"] == 2)
+check("K1 record_empty_answer: a bad value (text, negative) is replaced by 1",
+      quality.record_empty_answer(_k1d, "2025-03-03") == 1 and quality.record_empty_answer(_k1d, "2025-03-04") == 1
+      and _k1d["days"][2]["empty_answers"] == 1 and _k1d["days"][3]["empty_answers"] == 1)
+_k1_after = _copy_k1.deepcopy(_k1d)
+for _e in _k1_after["days"]:
+    _e.pop("empty_answers", None)
+for _e in _k1_before["days"]:
+    _e.pop("empty_answers", None)
+check("K1 record_empty_answer: only the one key changed (attempts, quality, recheck, write, source untouched)",
+      _k1_after == _k1_before)
+_k1d2 = {"days": [_k1e("2025-03-01")]}
+check("K1 record_empty_answer: a day without an entry gives None and creates nothing; so does a log without 'days'",
+      quality.record_empty_answer(_k1d2, "2025-03-09") is None and len(_k1d2["days"]) == 1
+      and "empty_answers" not in _k1d2["days"][0] and quality.record_empty_answer({}, "2025-03-01") is None)
+_k1d3 = {"days": ["x", None, {"quality": "high"}, _k1e("2025-03-01"), _k1e("2025-03-01")]}
+check("K1 record_empty_answer: entries that are no dict or have no date are skipped; with two entries of one date the "
+      "first changes (the one _upsert_quality updates)",
+      quality.record_empty_answer(_k1d3, "2025-03-01") == 1 and _k1d3["days"][3].get("empty_answers") == 1
+      and "empty_answers" not in _k1d3["days"][4])
+
+# -- reset_empty_answers ---------------------------------------------------------------------------------------------------
+_k1r = {"days": [_k1e("2025-03-01", empty_answers=2), _k1e("2025-03-02", empty_answers=0), _k1e("2025-03-03"),
+                 _k1e("2025-03-04", empty_answers=2)]}
+check("K1 reset_empty_answers: the key is REMOVED (an entry without it reads as 0); True when something was removed",
+      quality.reset_empty_answers(_k1r, "2025-03-01") is True and "empty_answers" not in _k1r["days"][0]
+      and quality.reset_empty_answers(_k1r, date(2025, 3, 2)) is True and "empty_answers" not in _k1r["days"][1])
+check("K1 reset_empty_answers: no counter, no entry, no 'days' -> False, nothing changes; other days keep their counter",
+      quality.reset_empty_answers(_k1r, "2025-03-03") is False and quality.reset_empty_answers(_k1r, "2025-03-09") is False
+      and quality.reset_empty_answers({}, "2025-03-01") is False and _k1r["days"][3]["empty_answers"] == 2
+      and _k1r["days"][0]["attempts"] == 1 and _k1r["days"][0]["recheck"] is True)
+check("K1 reset_empty_answers: entries that are no dict are skipped, the walk goes on",
+      quality.reset_empty_answers({"days": [None, "x", _k1e("2025-03-01", empty_answers=1)]}, "2025-03-01") is True)
+# Cosmic Ray (v1.7.9.0): a LATER date listed before the target must not match (a mutant "date >= key" took the first later entry)
+_k1o = {"days": [_k1e("2025-03-05", empty_answers=2), _k1e("2025-03-01", empty_answers=2)]}
+check("K1 reset_empty_answers: only the entry of exactly that date is touched, even when a later date comes first",
+      quality.reset_empty_answers(_k1o, "2025-03-01") is True and _k1o["days"][0]["empty_answers"] == 2
+      and "empty_answers" not in _k1o["days"][1])
+
+# -- _upsert_quality / record_attempt leave the counter alone (other callers must not reset or count) -----------------------
+for _lbl in ("high", "standard", "failed"):
+    _k1u = {"days": [_k1e("2025-03-01", empty_answers=2)]}
+    _qm_k1._upsert_quality(_k1u, date(2025, 3, 1), _lbl, "r", written=_lbl != "failed", source="api")
+    check(f"K1 _upsert_quality with label '{_lbl}' neither resets nor raises the counter (stays 2)",
+          _k1u["days"][0]["empty_answers"] == 2)
+with _isolated_log_env("k1_rec") as _b:
+    _k1l = {"first_day": "2025-03-01", "devices": [], "days": [_k1e("2025-03-01", empty_answers=2)]}
+    quality.record_attempt(_k1l, date(2025, 3, 1), "high", "r", written=True, source="api")
+    check("K1 record_attempt (saves the log) keeps the counter too; it is in the saved file",
+          quality._load_quality_log()["days"][0]["empty_answers"] == 2)
+
+# -- the counter is no part of the log checksum, so counting does not look like tampering --------------------------------
+_k1c = {"days": [_k1e("2025-03-01")]}
+_k1_sum = quality._compute_checksum(_k1c)
+quality.record_empty_answer(_k1c, "2025-03-01")
+check("K1 counting does not change the log checksum", quality._compute_checksum(_k1c) == _k1_sum)
+
 summary()
