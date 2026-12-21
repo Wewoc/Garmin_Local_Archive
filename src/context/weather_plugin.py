@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 weather_plugin.py
@@ -23,6 +23,7 @@ import garmin_config as cfg
 # ── Plugin identity ────────────────────────────────────────────────────────────
 
 NAME        = "weather"
+DESCRIPTION = "Open-Meteo daily weather data (temperature, precipitation, wind, UV, sunshine)"
 
 # ── API ────────────────────────────────────────────────────────────────────────
 
@@ -51,10 +52,7 @@ API_FIELDS = [
 # ── Storage ────────────────────────────────────────────────────────────────────
 
 # Output directory — sole write target for this plugin
-# v1.7.1.11 — renamed from CONTEXT_WEATHER_DIR. weather has no raw/
-# variant (Open-Meteo Weather never delivers intraday data) — no
-# RAW_OUTPUT_DIR here, unlike the three hourly-source plugins.
-OUTPUT_DIR  = cfg.CONTEXT_WEATHER_SUMMARY_DIR
+OUTPUT_DIR  = cfg.CONTEXT_WEATHER_DIR
 
 # File naming: FILE_PREFIX + YYYY-MM-DD + .json
 FILE_PREFIX = "weather_"

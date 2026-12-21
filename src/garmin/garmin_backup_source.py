@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 garmin_backup_source.py
@@ -20,29 +20,23 @@ Strategy: monthly directories → ZIP on month completion.
   backup/source/YYYY-MM/garmin_source_YYYY-MM-DD.json  ← open month
   backup/source/source_backup_YYYY-MM.zip              ← completed months
 
-Since v1.7.6.2.1 this module is a thin shell: the month-folder / monthly-ZIP flow
-lives once in garmin_backup_common (shared with raw/ and the bulk store); here only
-the description of the source kind (folders, names, validity check) and the public
-names remain. The kind is built at every call from the paths of garmin_config and
-this module's logger, so the log lines and the tests keep their module.
-
 Public API:
   backup_source(date_str)          → bool  — copy one source file to backup/
   backfill_source()                → dict  — copy all missing source files
   check_source_backfill_needed()   → int   — count missing backup files
-  check_source_stale_backups()     → int   — count backup copies that differ from source/ (v1.7.5.6)
-  refresh_source_backups()         → dict  — bring those copies up to date (v1.7.5.6)
 
-Imports garmin_config, garmin_backup_common (a leaf node) and stdlib. No pipeline module imports.
+Leaf-Node: imports only garmin_config and stdlib. No pipeline module imports.
 
 Called by:
   garmin/garmin_source_writer.py — write_source() (lazy import, non-fatal)
 """
 
 import logging
+import shutil
+import zipfile
+from datetime import date
 from pathlib import Path
 
-import garmin_backup_common as common
 import garmin_config as cfg
 
 log = logging.getLogger(__name__)
@@ -51,19 +45,11 @@ log = logging.getLogger(__name__)
 _SOURCE_PREFIX = "garmin_source_"
 
 
-def _kind() -> common.BackupKind:
-    """The source backup as a kind of file for garmin_backup_common (built at call time)."""
-    return common.BackupKind(
-        area="source", src_dir=cfg.SOURCE_DIR, backup_dir=cfg.SOURCE_BACKUP_DIR,
-        prefix=_SOURCE_PREFIX, zip_prefix="source_backup_",
-        is_valid=common.is_json_object, log_prefix="backup_source", log=log)
-
-
 # ══════════════════════════════════════════════════════════════════════════════
 #  Public API
 # ══════════════════════════════════════════════════════════════════════════════
 
-def backup_source(date_str: str, force: bool = False) -> bool:
+def backup_source(date_str: str) -> bool:
     """
     Copies garmin_source_YYYY-MM-DD.json from source/ into
     backup/source/YYYY-MM/ after a successful write. Consolidates
@@ -72,30 +58,35 @@ def backup_source(date_str: str, force: bool = False) -> bool:
     Called by garmin_source_writer.write_source() after a successful write.
     Non-fatal — caller logs a warning on False, pipeline continues.
 
-    The consolidation runs against today's real calendar month, so an
-    already-completed month is consolidated right away and a rewritten day
-    replaces its ZIP entry when its content differs (v1.7.4.2, v1.7.5.6); a
-    date still in the open current month simply stays in its month folder.
-
-    force (v1.7.1.7): when True, this date's file is allowed to replace an
-    already-consolidated entry of the same name inside a completed month's
-    ZIP (see _consolidate_source_months()), even when the bytes are identical.
-    Scope is exactly this one date — never the whole month directory — so an
-    unrelated batch of already-good, already-consolidated days sharing the
-    same month is never touched or at risk. Used exclusively by the deliberate
-    per-day Force-Refetch path.
-
     Parameters
     ----------
     date_str : str — date in YYYY-MM-DD format
-    force    : bool — allow replacing an already-consolidated ZIP entry for
-               this exact date (see above)
 
     Returns
     -------
     bool — True on success, False on any error
     """
-    return common.backup_file(_kind(), date_str, force=force, consolidate=_consolidate_source_months)
+    try:
+        src = cfg.SOURCE_DIR / f"{_SOURCE_PREFIX}{date_str}.json"
+        if not src.exists():
+            log.warning(f"  backup_source: source file not found for {date_str}")
+            return False
+
+        month     = date_str[:7]          # YYYY-MM
+        month_dir = cfg.SOURCE_BACKUP_DIR / month
+        month_dir.mkdir(parents=True, exist_ok=True)
+
+        dst = month_dir / src.name
+        dst.write_bytes(src.read_bytes())
+        log.debug(f"  backup_source: {date_str} → backup/source/{month}/")
+
+        # Consolidate completed months
+        _consolidate_source_months(current_month=month)
+        return True
+
+    except Exception as e:
+        log.error(f"  backup_source: failed for {date_str}: {e}")
+        return False
 
 
 def backfill_source() -> dict:
@@ -113,7 +104,49 @@ def backfill_source() -> dict:
       skipped int — files that already had a backup
       failed  int — files that could not be copied
     """
-    return common.backfill(_kind(), consolidate=_consolidate_source_months)
+    if not cfg.SOURCE_DIR.exists():
+        log.info("  backfill_source: source/ does not exist — nothing to do")
+        return {"copied": 0, "skipped": 0, "failed": 0}
+
+    copied         = 0
+    skipped        = 0
+    failed         = 0
+    months_touched = set()
+
+    for src in sorted(cfg.SOURCE_DIR.glob(f"{_SOURCE_PREFIX}*.json")):
+        try:
+            stem     = src.stem  # garmin_source_YYYY-MM-DD
+            date_str = stem.replace(_SOURCE_PREFIX, "")
+            month    = date_str[:7]
+
+            zip_path = cfg.SOURCE_BACKUP_DIR / f"source_backup_{month}.zip"
+            dir_dst  = cfg.SOURCE_BACKUP_DIR / month / src.name
+
+            in_zip = zip_path.exists() and _zip_contains(zip_path, src.name)
+            if dir_dst.exists() or in_zip:
+                skipped += 1
+                continue
+
+            month_dir = cfg.SOURCE_BACKUP_DIR / month
+            month_dir.mkdir(parents=True, exist_ok=True)
+            (month_dir / src.name).write_bytes(src.read_bytes())
+            copied += 1
+            months_touched.add(month)
+
+        except Exception as e:
+            log.error(f"  backfill_source: failed for {src.name}: {e}")
+            failed += 1
+
+    current_month = date.today().strftime("%Y-%m")
+    for month in months_touched:
+        if month < current_month:
+            _consolidate_source_months(current_month=current_month)
+            break
+
+    log.info(
+        f"  backfill_source: {copied} copied, {skipped} already present, {failed} failed"
+    )
+    return {"copied": copied, "skipped": skipped, "failed": failed}
 
 
 def check_source_backfill_needed() -> int:
@@ -127,51 +160,30 @@ def check_source_backfill_needed() -> int:
     -------
     int — number of source files without a backup
     """
-    return common.check_backfill_needed(_kind())
+    if not cfg.SOURCE_DIR.exists():
+        return 0
 
+    count = 0
+    for src in cfg.SOURCE_DIR.glob(f"{_SOURCE_PREFIX}*.json"):
+        stem     = src.stem
+        date_str = stem.replace(_SOURCE_PREFIX, "")
+        month    = date_str[:7]
 
-# ══════════════════════════════════════════════════════════════════════════════
-#  Refresh — outdated backup copies (v1.7.5.6)
-# ══════════════════════════════════════════════════════════════════════════════
+        zip_path = cfg.SOURCE_BACKUP_DIR / f"source_backup_{month}.zip"
+        dir_dst  = cfg.SOURCE_BACKUP_DIR / month / src.name
 
-def check_source_stale_backups() -> int:
-    """
-    Returns the number of source files whose backup copy differs from them.
+        in_zip = zip_path.exists() and _zip_contains(zip_path, src.name)
+        if not dir_dst.exists() and not in_zip:
+            count += 1
 
-    Fast check — compares bytes with the copy in the month folder, or CRC32
-    and size with the entry in the monthly ZIP (nothing is unpacked); copies
-    nothing. A source file with no backup at all is not counted (that is
-    backfill_source()'s job), nor is a source file that is not valid JSON
-    (refresh_source_backups() reports those).
-    """
-    return common.check_stale(_kind())
-
-
-def refresh_source_backups() -> dict:
-    """
-    Brings outdated backup copies up to date: every source file whose backup
-    copy differs is copied into its month folder, then the completed months
-    are consolidated once — a changed file replaces its ZIP entry (see
-    _consolidate_source_months()).
-
-    Before v1.7.5.6 a source file changed after its first backup (the steps
-    patch, a refreshed response) kept its old version in the monthly ZIP; this
-    catches up archives that already have such copies. Content-based and
-    idempotent: a second run finds nothing. source/ is never modified.
-
-    A source file that is not a JSON object is never copied over its backup —
-    it is reported and the backup copy stays as it is.
-
-    Returns dict: {"refreshed": int, "unreadable": int, "errors": int}
-    """
-    return common.refresh(_kind(), consolidate=_consolidate_source_months)
+    return count
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Internal helpers
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _consolidate_source_months(current_month: str, force_filenames: set[str] | None = None) -> None:
+def _consolidate_source_months(current_month: str) -> None:
     """
     Zips all completed month directories in backup/source/.
     A month is complete if it is not the current_month.
@@ -180,26 +192,74 @@ def _consolidate_source_months(current_month: str, force_filenames: set[str] | N
       - ZIP does not exist yet → create new ZIP from directory, delete directory.
       - ZIP already exists, directory also exists → append missing files,
         then delete directory.
-        v1.7.5.6: a file that is already in the ZIP but whose bytes differ
-        from the directory copy is REPLACED — the directory copy is always
-        the newest backup of that day (backup_source() overwrites it on every
-        call). Identical files are left alone; the ZIP is not rewritten for
-        them.
 
-    force_filenames (v1.7.1.7): set of filenames (e.g.
-    "garmin_source_2026-08-27.json") that are replaced even when the
-    directory copy is byte-identical — used by the deliberate per-day
-    Force-Refetch path. Scope is intentionally per-filename, never per-month:
-    only the files present in the month directory may touch the ZIP's
-    existing entries, every other entry (including in the same month) is
-    left as-is. None (default) — only files whose bytes differ are replaced.
-
-    Deletes the directory after successful ZIP creation/update. The flow itself
-    is garmin_backup_common.consolidate_months().
+    Deletes the directory after successful ZIP creation/update.
     """
-    common.consolidate_months(_kind(), current_month, force_filenames)
+    if not cfg.SOURCE_BACKUP_DIR.exists():
+        return
+
+    for month_dir in sorted(cfg.SOURCE_BACKUP_DIR.iterdir()):
+        if not month_dir.is_dir():
+            continue
+        month_name = month_dir.name          # YYYY-MM
+        if month_name >= current_month:
+            continue                         # skip current month
+
+        zip_path = cfg.SOURCE_BACKUP_DIR / f"source_backup_{month_name}.zip"
+        try:
+            files = list(month_dir.glob(f"{_SOURCE_PREFIX}*.json"))
+            if not files:
+                month_dir.rmdir()
+                continue
+
+            if zip_path.exists():
+                # ZIP exists — append missing files
+                appended = 0
+                with zipfile.ZipFile(zip_path, "a", zipfile.ZIP_DEFLATED) as zf:
+                    existing = set(zf.namelist())
+                    for f in files:
+                        if f.name not in existing:
+                            zf.write(f, f.name)
+                            appended += 1
+                if appended:
+                    log.info(
+                        f"  backup_source: source/{month_name}/ → {appended} "
+                        f"file(s) appended to {zip_path.name}"
+                    )
+                # Verify ZIP integrity after append
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    if zf.testzip() is not None:
+                        log.error(
+                            f"  backup_source: ZIP integrity check failed after "
+                            f"append for {month_name} — directory kept as fallback"
+                        )
+                        continue
+            else:
+                # No ZIP yet — create from scratch
+                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for f in files:
+                        zf.write(f, f.name)
+                # Verify ZIP before deleting source directory
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    if zf.testzip() is not None:
+                        raise RuntimeError("ZIP integrity check failed")
+                log.info(
+                    f"  backup_source: source/{month_name}/ consolidated → "
+                    f"{zip_path.name}"
+                )
+
+            shutil.rmtree(month_dir)
+
+        except Exception as e:
+            log.error(
+                f"  backup_source: failed to consolidate source/{month_name}/: {e}"
+            )
 
 
 def _zip_contains(zip_path: Path, filename: str) -> bool:
     """Returns True if filename exists inside zip_path. Silent on error."""
-    return common.zip_contains(zip_path, filename)
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            return filename in zf.namelist()
+    except Exception:
+        return False

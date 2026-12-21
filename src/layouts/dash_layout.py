@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 dash_layout.py
@@ -10,12 +10,9 @@ Provides shared design tokens, metric metadata, disclaimer, and footer
 used by all plotters regardless of output format.
 
 Rules:
-- No logic, no file I/O beyond the theme import below, never a network or
-  disk access.
+- No logic, no file I/O, no imports beyond stdlib.
 - Called exclusively by plotters in layouts/ — never by specialists.
 """
-
-import theme
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Metric metadata — label, unit, and color tokens per field
@@ -41,11 +38,6 @@ METRIC_META = {
     "body_battery_max":    {"label": "Body Battery",  "unit": "level","color": "#BA7517"},
     "stress_avg":          {"label": "Stress Avg",    "unit": "level","color": "#1D9E75"},
     "vo2max":              {"label": "VO2max",        "unit": "",     "color": "#2E8B57"},
-    # stress durations from the Garmin export (v1.7.6.1), seconds per day
-    "stress_rest_duration":   {"label": "Stress Rest Time",   "unit": "s", "color": "#185FA5"},
-    "stress_low_duration":    {"label": "Stress Low Time",    "unit": "s", "color": "#1D9E75"},
-    "stress_medium_duration": {"label": "Stress Medium Time", "unit": "s", "color": "#BA7517"},
-    "stress_high_duration":   {"label": "Stress High Time",   "unit": "s", "color": "#E85D24"},
     # context fields
     "temperature_max":     {"label": "Temp Max",      "unit": "°C",   "color": "#E85D24"},
     "temperature_min":     {"label": "Temp Min",      "unit": "°C",   "color": "#185FA5"},
@@ -57,18 +49,11 @@ METRIC_META = {
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Excel color tokens — stripped hex (no #) for openpyxl
-#  Header fill now follows the active app theme (theme.py) instead of a
-#  fixed navy, so Excel exports match the chosen theme. Header font stays
-#  fixed black — checked against all 5 built-in themes' accent colors,
-#  black clears the WCAG-AA text contrast threshold (4.5:1) on every one
-#  of them, theme.TEXT does not (it's tuned for text-on-dark-background,
-#  not text-on-accent-fill). Border stays fixed neutral grey — a themed
-#  border on a white sheet reads as visual noise regardless of theme.
 # ══════════════════════════════════════════════════════════════════════════════
 
-EXCEL_HEADER_COLOR  = theme.ACCENT_EXCEL   # theme accent — header fill
-EXCEL_HEADER_FONT   = "000000"             # black — fixed, see note above
-EXCEL_BORDER_COLOR  = "D0D0D0"             # light grey — cell border (fixed)
+EXCEL_HEADER_COLOR  = "1F3864"   # dark navy — header fill
+EXCEL_HEADER_FONT   = "FFFFFF"   # white — header font
+EXCEL_BORDER_COLOR  = "D0D0D0"   # light grey — cell border
 
 # Per-metric row fill colors (light tints, openpyxl format)
 EXCEL_ROW_COLORS = {

@@ -1,70 +1,87 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 clients/mcp_server.py
-Garmin Local Archive — MCP Server (streamable-http transport)
+Garmin Local Archive — MCP Server (v1.7.0.1 — HTTP transport)
 
-Standalone MCP server process. Registers six MCP tools via the official
-mcp SDK (mcp>=1.28,<2, verified against mcp==1.29.0): query_fit_activities,
-query_raw, get_archive_metadata, list_available_fields are defined directly
-here as thin 1:1 @mcp.tool() wrappers around maps/mcp_map.py, with no
-broker/delegation logic of their own. query_health and query_context
-(Codereview v1.7.0.1, Baustein 2.2) live in their own files instead —
-clients/mcp_health.py / clients/mcp_context.py — imported here and
-registered programmatically (`query_health = mcp.tool()(query_health)`)
-rather than with `@mcp.tool()` at the definition site, since the shared
-`mcp` FastMCP instance lives in this module and importing it into those
-two files would be circular; see clients/mcp_query_common.py's module
-docstring for the full reasoning. Their own routing/alias/fuzzy-match
-logic lives in those two files (and clients/mcp_field_registry.py for
-the underlying data), not in mcp_map.py — mcp_map.py's own
-query_health()/query_context() stay the thin brokers they always were,
-reachable only via the (currently always-false) live-archive branch of
-_route_query().
+Standalone MCP server process, streamable-http transport (v1.7.0.1,
+replacing the original stdio transport from v1.7 Teilbauauftrag b).
+Registers the six maps/mcp_map.py functions (query_health, query_context,
+query_fit_activities, query_raw, get_archive_metadata,
+list_available_fields) as MCP tools via the official mcp SDK
+(mcp>=1.28,<2, verified against mcp==1.29.0).
+
+No broker/delegation logic of its own — that lives entirely in
+mcp_map.py (v1.7 Teilbauauftrag a). This module is pure MCP protocol
+exposition: thin @mcp.tool() wrappers with 1:1 signatures, nothing else.
 
 Error handling: deliberately no translation code. mcp_map.py's degraded
 results ({"error": ...} inside an otherwise normal return dict) pass
 through unchanged as ordinary tool payloads (isError stays False — the
-LLM sees a normal result with an "error" field). Genuine exceptions
-(ValueError from query_raw/get_archive_metadata on an unknown
-domain/kind) are left unhandled here by design — the mcp SDK
-automatically converts any uncaught exception raised inside a
-@mcp.tool()-decorated function into CallToolResult(isError=True, ...)
-with str(exception) as the message.
+LLM sees a normal result with an "error" field, exactly as designed in
+Teilbauauftrag a). Genuine exceptions (ValueError from query_raw/
+get_archive_metadata on an unknown domain/kind) are left unhandled here
+by design — the mcp SDK automatically converts any uncaught exception
+raised inside a @mcp.tool()-decorated function into
+CallToolResult(isError=True, ...) with str(exception) as the message.
+Wrapping these calls in try/except here would just re-implement
+behaviour the SDK already provides.
 
 Process model: standalone subprocess, analogous to
 scheduler/daily_update.py — NOT an in-process thread off
 garmin_app_base.py. Runs independently of the main GUI (Broker Layer
-needs only the Python import path, no Qt).
+needs only the Python import path, no Qt). Uses the same sys.path
+root-anchor pattern as daily_update.py, not the
+frozen_paths.add_to_path() lazy-import helper from app/panel_chat.py —
+that pattern is GUI-context-bound (mounts clients/ into a running Qt
+process) and does not apply to a standalone script invocation.
 
-Transport: mcp.run(transport="streamable-http"), host/port set on the
-FastMCP constructor — host/port are constructor arguments for this SDK,
-not run() arguments (verify against the installed mcp package version
-with `pip show mcp` before relying on this if the SDK is ever
-upgraded). Host is hardcoded "127.0.0.1", not configurable — a
-deliberate security boundary. Port is garmin_config.MCP_HTTP_PORT
-(ENV > config file > default 8756). Logging always goes to stderr.
+Transport (v1.7.0.1): mcp.run(transport="streamable-http"), host/port
+set on the FastMCP constructor — host/port are constructor arguments for
+this SDK, not run() arguments (verify against the installed mcp package
+version with `pip show mcp` before relying on this if the SDK is ever
+upgraded — see NOTES_v1.7.0.1vorbereitung.md, Eckpunkt 1). Host is
+hardcoded "127.0.0.1", not configurable — a deliberate security boundary
+(see garmin_config.py's MCP_HTTP_PORT comment). Port is
+garmin_config.MCP_HTTP_PORT (ENV > config file > default 8756). stdout
+is no longer a reserved protocol channel under HTTP — the "never
+print()" rule from the stdio era is no longer a correctness requirement,
+but all logging still goes to stderr regardless (no reason to change a
+working, harmless convention).
 
-Extra allowed hosts: the DNS-rebinding allowed_hosts/allowed_origins
-check below is a separate mechanism from the hardcoded bind host above
-— it validates the incoming Host/Origin headers, not which network
-interface this process listens on; 127.0.0.1 stays the only bind
-address either way. garmin_config.MCP_EXTRA_ALLOWED_HOSTS_ENABLED (off
-by default, opt-in via app/panel_mcp.py or clients/mcp_server_gui.py)
-adds garmin_config.MCP_EXTRA_ALLOWED_HOSTS on top of the SDK's own
-127.0.0.1/localhost/::1 defaults — needed for Open WebUI running in
-Docker, reachable only via host.docker.internal (not 127.0.0.1) from
-inside its container. When the flag is off, transport_security=None is
-passed unchanged, so the SDK's own localhost-only default branch
-applies exactly as before.
+Extra allowed hosts (v1.7.0.2): the DNS-rebinding allowed_hosts/
+allowed_origins check below is a separate mechanism from the hardcoded
+bind host above — it validates the incoming Host/Origin headers, not
+which network interface this process listens on; 127.0.0.1 stays the
+only bind address either way, unaffected by this. garmin_config.
+MCP_EXTRA_ALLOWED_HOSTS_ENABLED (off by default, opt-in via
+app/panel_mcp.py or clients/mcp_server_gui.py) adds garmin_config.
+MCP_EXTRA_ALLOWED_HOSTS on top of the SDK's own 127.0.0.1/localhost/::1
+defaults — added for Open WebUI running in Docker, reachable only via
+host.docker.internal (not 127.0.0.1) from inside its container (real
+"Invalid Host header: host.docker.internal:<port>" rejection observed
+in clients/mcp_server_gui.py's log — see NOTES_v1.7.0.2.md). When the
+flag is off, transport_security=None is passed unchanged, so the SDK's
+own localhost-only default branch still applies exactly as before —
+zero behaviour change for any install that never enables this. Origin-
+header handling deliberately not extended alongside this (see
+NOTES_v1.7.0.2.md) — Section 8's _validate_origin() passes any request
+with no Origin header at all, which a server-to-server client like Open
+WebUI's backend is not expected to send; revisit only if a real Origin
+rejection shows up in the log, same evidence-first approach as this
+whole fix.
 
-Startup mode: the window stays the DEFAULT entry point, coupled to the
-server ("the window is the server" — window closed = process closed).
-main() opens clients/mcp_server_gui.py::run_gui(), which starts the
-HTTP server in a daemon thread and blocks in Tkinter's mainloop() on
-this thread, unless garmin_config.MCP_HEADLESS is true (ENV/config-file
+Startup mode (v1.7.0.1 — corrected after an initial misreading of
+Eckpunkt 6, see NOTES_v1.7.0.1vorbereitung.md): the window stays the
+DEFAULT entry point, coupled to the server exactly as under v1.7
+Teilbauauftrag f's "the window is the server" (window closed = process
+closed) — Timo's explicit decision was to keep that coupling, only the
+transport and the restart-health-check mechanism change. main() opens
+clients/mcp_server_gui.py::run_gui(), which starts the HTTP server in a
+daemon thread and blocks in Tkinter's mainloop() on this thread, unless
+garmin_config.MCP_HEADLESS is true (new config field, ENV/config-file
 driven, NOT a CLI flag) — in that case main() calls _run_headless()
 below instead: no window at all, mcp.run() blocks directly on this
 thread, analogous to scheduler/daily_update.py. MCP_HEADLESS is
@@ -73,12 +90,15 @@ window itself (clients/mcp_server_gui.py — takes effect on the next
 start, not the running instance; primarily for the standalone case,
 mcp_server.exe with no GLA installation present).
 
-No process-liveness lockfile — a second instance fails naturally with
-OSError when it cannot bind 127.0.0.1:MCP_HTTP_PORT — caught in
-_run_headless() (and inside run_gui()'s server thread for the windowed
-case) and logged, no separate pre-flight check needed. The
-mcp_server_gui.py restart-confirmation poll does a TCP-connect-ping
-loop against the port instead of watching a lockfile for a new PID.
+No process-liveness lockfile anymore (v1.7.0.1 — garmin_config.
+MCP_SERVER_LOCK_FILE removed). A second instance now fails naturally
+with OSError when it cannot bind 127.0.0.1:MCP_HTTP_PORT — caught in
+_run_headless() below (and inside run_gui()'s server thread for the
+windowed case) and logged, no separate pre-flight check needed
+(Eckpunkt 4a, Fall 1: "AddressInUse ersetzt Lockfile"). This also
+replaces the mcp_server_gui.py restart-confirmation poll, which now
+does a TCP-connect-ping loop against the port instead of watching a
+lockfile for a new PID (Eckpunkt 4a, Fall 2).
 
 Boot-log setup (_setup_boot_log()) runs before anything else in main(),
 including before the cloud-config check below, so import-time failures
@@ -86,9 +106,10 @@ in garmin_config or the MCP SDK are still captured somewhere on disk.
 The operational log (inside the archive, rotating —
 _start_operational_log() below) replaces the boot log once
 MCP_BASE_DIR is confirmed reachable — no permanent duplication between
-the two. This function lives here (not in mcp_server_gui.py) because
-BOTH the headless and windowed paths need it; it is passed into
-run_gui() as a plain callable rather than imported back from
+the two, same "one active destination at a time" rule as before. This
+function lives here (not in mcp_server_gui.py, unlike pre-v1.7.0.1)
+because BOTH the headless and windowed paths need it now; it is passed
+into run_gui() as a plain callable rather than imported back from
 mcp_server_gui.py, to avoid a circular import (this module already
 imports mcp_server_gui.py to call run_gui()).
 
@@ -97,16 +118,12 @@ informationally when MCP_LLM_BACKEND="cloud" — an incomplete/missing file
 is never a startup blocker, only a log line; Ollama remains the default
 and stays available regardless.
 
-Entstehungsgeschichte (warum HTTP statt stdio, warum das Fenster
-Standardeinstieg bleibt, warum das Lockfile entfiel, der Docker/
-allowed-hosts-Fix): siehe CHANGELOG.md v1.7.0 / v1.7.0.1 / v1.7.0.2 /
-v1.7.0.3.
-
 Usage (T1, dev):
     python clients/mcp_server.py     # opens the window (default) or runs
                                       # headless, per garmin_config.MCP_HEADLESS
 """
 
+import difflib
 import json
 import logging
 import os
@@ -178,19 +195,6 @@ def _register_embedded_packages() -> None:
         return
     import types
     scripts = Path(sys._MEIPASS) / "scripts"
-    # scripts root itself (garmin_collector-3_experiment, Baustein 28) —
-    # frozen_paths.py/version.py/build_manifest.py/garmin_app_base.py all
-    # live directly here, not in a subfolder. clients/cloud_llm_client.py
-    # does `import frozen_paths` at module level (reached via
-    # mcp_server_gui.py's `import cloud_llm_client`, the default non-
-    # headless branch of main() below) — without this, that import raised
-    # ModuleNotFoundError: No module named 'frozen_paths' in a real T3.3
-    # run (confirmed live, garmin_collector-3_experiment). This module had
-    # only ever added scripts/garmin, scripts/clients and a synthetic
-    # maps package — never the root itself, unlike garmin_app.py's T2
-    # bootstrap (sys.path.insert(0, str(_scripts))), which always has.
-    if str(scripts) not in sys.path:
-        sys.path.insert(0, str(scripts))
     garmin_dir = scripts / "garmin"
     if garmin_dir.exists() and str(garmin_dir) not in sys.path:
         sys.path.insert(0, str(garmin_dir))
@@ -203,15 +207,6 @@ def _register_embedded_packages() -> None:
         mod.__path__    = [str(maps_dir)]
         mod.__package__ = "maps"
         sys.modules["maps"] = mod
-    # DIARY v1.7.8.1 — REMOVABLE: maps/diary_map.py (reached through gateway_map only while "Diary in MCP" is on,
-    # and imported lazily then) does "from diary import ...". Same treatment as maps above; with the switch off
-    # nothing imports it, so the server starts exactly as before.
-    diary_dir = scripts / "diary"
-    if diary_dir.exists() and "diary" not in sys.modules:
-        mod = types.ModuleType("diary")
-        mod.__path__    = [str(diary_dir)]
-        mod.__package__ = "diary"
-        sys.modules["diary"] = mod
 
 
 _register_embedded_packages()
@@ -295,14 +290,6 @@ import mcp_update  # noqa: E402 — after path/logging setup, v1.7.1
 # get_raw_range()/get_metadata_range()) below.
 import mcp_sql  # noqa: E402 — after path/logging setup, v1.7.1.1
 
-# mcp_field_registry's five names (FIELD_UNITS, HEALTH_FIELD_ALIASES,
-# HEALTH_FIELD_AMBIGUOUS, CONTEXT_FIELD_ALIASES, CONTEXT_FIELD_AMBIGUOUS)
-# are no longer imported here directly (Codereview v1.7.0.1, Baustein
-# 2.2) — the functions that used them (query_health, query_context,
-# _enrich_with_units, _get_field_unit) all moved out to
-# clients/mcp_health.py / mcp_context.py / mcp_query_common.py, which
-# import mcp_field_registry themselves.
-
 
 def _setup_boot_log() -> logging.FileHandler:
     """Attaches a FileHandler next to MCP_SERVER_CONFIG_FILE
@@ -326,10 +313,40 @@ def _setup_boot_log() -> logging.FileHandler:
 LOG_MCP_MAX = 30  # rolling log file limit, same convention as
                   # garmin_config.LOG_RECENT_MAX / daily_update.LOG_DAILY_MAX
 
-# _CONTEXT_CATEGORY_BUNDLES moved to mcp_field_registry.py (Codereview
-# v1.7.0.1, Baustein 2.2) — needed by both mcp_health.py and
-# mcp_context.py, living in the neutral shared registry avoids a direct
-# file dependency between the two.
+# ── Kategorie-Buendel fuer query_context() (v1.7.1.5) ────────────────────
+#
+# Ordnet einen Kategorienamen (z.B. "weather") einer PRIORISIERTEN LISTE
+# von context_map-Quellennamen zu. Die Feldnamen jeder Quelle werden NICHT
+# hier gepflegt -- sie werden zur Laufzeit ueber mcp_map.list_available_
+# fields(domain="context") ermittelt (nicht direkt aus maps.context_map --
+# clients/ spricht die Broker-Schicht ausschliesslich ueber mcp_map an,
+# siehe NOTES_v1.7.1.5.md), damit neue Einzelfelder innerhalb einer bereits
+# gelisteten Quelle automatisch im Buendel erscheinen, ohne dass diese
+# Liste angefasst werden muss.
+#
+# REIHENFOLGE = PRIORITAET bei Namenskollision zwischen zwei Quellen
+# desselben Buendels (aktuell nur "wind_speed_max" bei weather/brightsky,
+# siehe context_map.py-Docstring): bei einer Kollision gewinnt fuer jeden
+# Tag einzeln die ERSTE Quelle in dieser Liste, die fuer diesen Tag
+# tatsaechlich einen Wert (nicht None) liefert -- liefert sie keinen,
+# entscheidet die naechste Quelle in der Liste. Kollisionserkennung ist
+# rein namensbasiert (gleicher Feldname in mehreren Quellen desselben
+# Buendels) -- kein Mapping/keine Aehnlichkeitspruefung zwischen
+# UNTERSCHIEDLICHEN Feldnamen (bewusst verworfen, siehe
+# KONZEPT_query_context_kategorie_aufloesung.md, Abschnitt "Warum keine
+# allgemeine Feld-Mapping-Tabelle").
+#
+# Neue Quelle hinzufuegen (z.B. ein US-Anbieter):
+#   1. Quellennamen an der gewuenschten Prioritaets-Position eintragen.
+#   2. Nur falls die neue Quelle ein bereits vorhandenes Feld dieses
+#      Buendels unter demselben Namen fuehrt (echte Kollision): Position
+#      in der Liste bestimmt automatisch die Prioritaet -- keine
+#      zusaetzliche Regel noetig.
+_CONTEXT_CATEGORY_BUNDLES = {
+    "weather": ["brightsky", "weather"],  # Messstation vor Modell
+    "pollen":  ["pollen"],
+    "air":     ["airquality"],
+}
 
 
 def _start_operational_log(base_dir: Path) -> logging.FileHandler | None:
@@ -375,27 +392,16 @@ def _start_operational_log(base_dir: Path) -> logging.FileHandler | None:
 
 
 def _cloud_llm_config_available() -> bool:
-    """True if MCP_LLM_CONFIG_FILE has non-empty provider/model AND that
-    provider has an API key stored in Windows Credential Manager
-    (Baustein 23, garmin_collector-3_experiment — the key itself no
-    longer lives in MCP_LLM_CONFIG_FILE at all, see
-    clients/cloud_credential_store.py's own docstring). False (not an
-    error) if missing, empty, or incomplete — Option 2 (cloud LLM
-    backend) simply isn't usable; Ollama remains available regardless.
-
-    Local import, not a module-top-level one like mcp_update/mcp_sql
-    above — this is the only call site in this file that needs
-    cloud_credential_store.py, an informational check only (see
-    module docstring's own "Cloud LLM config" paragraph)."""
+    """True if MCP_LLM_CONFIG_FILE exists and has non-empty required values
+    (provider, api_key, model). False (not an error) if missing, empty, or
+    incomplete — Option 2 (cloud LLM backend) simply isn't usable; Ollama
+    remains available regardless."""
     try:
         data = json.loads(cfg.MCP_LLM_CONFIG_FILE.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return False
-    provider = data.get("provider")
-    if not (provider and data.get("model")):
-        return False
-    import cloud_credential_store
-    return bool(cloud_credential_store.get_api_key(provider))
+    return bool(data.get("provider")) and bool(data.get("api_key")) \
+        and bool(data.get("model"))
 
 
 def _run_startup_sync() -> None:
@@ -406,7 +412,7 @@ def _run_startup_sync() -> None:
     the MCP_HEADLESS branch — both _run_headless() below and
     mcp_server_gui.py::run_gui() (called from the windowed branch) then
     proceed unchanged afterwards, so this logic lives in exactly one
-    place rather than being duplicated into mcp_server_gui.py (maintainer
+    place rather than being duplicated into mcp_server_gui.py (Timo
     decision, NOTES_v1.7.1_session2.md).
 
     Result is logged only — the LLM is not connected yet at this point
@@ -440,27 +446,6 @@ def _run_startup_sync() -> None:
 _DEFAULT_ALLOWED_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 _DEFAULT_ALLOWED_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
 
-# ══════════════════════════════════════════════════════════════════════════════
-#  Query-serving layer — split across four files as of Codereview
-#  v1.7.0.1 (Baustein 2.1 + 2.2):
-#    clients/mcp_field_registry.py — FIELD_UNITS, HEALTH_FIELD_ALIASES,
-#      HEALTH_FIELD_AMBIGUOUS, CONTEXT_FIELD_ALIASES,
-#      CONTEXT_FIELD_AMBIGUOUS, _CONTEXT_CATEGORY_BUNDLES (pure data)
-#    clients/mcp_query_common.py — _route_query, _get_field_unit,
-#      _enrich_with_units (shared helpers, no mcp/mcp_sql/mcp_map dep)
-#    clients/mcp_health.py — query_health()
-#    clients/mcp_context.py — query_context(), _resolve_context_bundle(),
-#      _fetch_context_field()
-#  See mcp_query_common.py's module docstring for why the split needed a
-#  separate helpers module (circular-import avoidance) and why
-#  query_health()/query_context() are imported + registered
-#  programmatically below instead of staying here with `@mcp.tool()`.
-# ══════════════════════════════════════════════════════════════════════════════
-
-from mcp_query_common import _route_query, _get_field_unit, _match_field, _format_counterparts  # noqa: E402
-from mcp_field_registry import RAW_FIELD_COUNTERPARTS  # noqa: E402 — v1.7.5.5, query_raw() hint
-
-
 mcp = FastMCP(
     "Garmin Local Archive",
     host="127.0.0.1",
@@ -487,50 +472,286 @@ mcp = FastMCP(
 # collision that a direct `from maps.mcp_map import query_health` plus a
 # same-named @mcp.tool() def in this module would otherwise cause.
 
-# query_health moved to clients/mcp_health.py (Codereview v1.7.0.1,
-# Baustein 2.2). Same programmatic-registration reasoning as
-# query_context below — see that comment for the full rationale.
-from mcp_health import query_health  # noqa: E402 — after mcp = FastMCP(...) construction, v1.7.0.1
-query_health = mcp.tool()(query_health)
+# ══════════════════════════════════════════════════════════════════════════════
+#  Routing weiche (v1.7.1.1 Ziel 5) — placeholder, no real heuristic yet
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# TODO v1.7.x — real heuristic after a measurement tool compares SQLite
+# vs. live cost/staleness (explicitly out of scope this session, see
+# NOTES_v1.7.1.1_session2.md). Fixed return "sqlite" for every kind —
+# analogous to gateway_map._DOMAIN_BROKERS['fit': None]'s "Stöpsel"
+# precedent: the decision point exists and is called from every one of
+# the six query tools below, but carries no actual logic yet, so a
+# later heuristic only has to change this one function's body, never
+# any call site.
+#
+# All six query tools route through this — refresh_cache() does NOT
+# (Ziel 6, verified separately): it is a sync trigger, not a data
+# query, so it is categorically not a routing candidate (Timo,
+# NOTES_v1.7.1.1_session2.md — "refresh cache soll ja nicht auf die
+# sql db gehen sondern mcp_delta triggern").
+#
+# query_fit_activities is included, not excluded (Timo, same NOTES
+# section: "der fit teil soll wenn er da ist auch in die sql db... von
+# daher würde ich das auch mit in die weiche nehmen") — its "sqlite"
+# branch below calls mcp_map.query_fit_activities() directly rather
+# than a not-yet-existing mcp_sql.get_fit_range(), i.e. it currently
+# returns the identical degraded {"fit": {"error": "domain not yet
+# available"}, ...} result on both branches of the if/else — the same
+# "Stöpsel statt Vollintegration" principle KONZEPT_mcp_sqlite_proxy_V2.md
+# already documents for FIT elsewhere in this project, applied here to
+# the routing weiche's SQLite branch specifically. Once fit_map.py and
+# mcp_sql.get_fit_range() exist (v1.8), only that one branch needs to
+# change — the weiche itself, and every wrapper's call to it, stays
+# unchanged.
 
 
+def _route_query(kind: str) -> str:
+    """
+    Decides whether a given query kind should be served from the
+    SQLite cache or the live archive. Placeholder — always returns
+    "sqlite" for every kind (see module comment above for the binding
+    rationale and TODO). kind is one of "health"/"context"/"fit"/
+    "raw"/"metadata" — a query-tool-family identifier, not an
+    MCP-tool-name passthrough, since query_fit_activities and the
+    (not yet existing) fit-domain query share one "fit" kind rather
+    than each tool inventing its own key.
+    """
+    return "sqlite"
 
 
+@mcp.tool()
+def query_health(field: str, date_from: str, date_to: str,
+                  resolution: str = "daily") -> dict:
+    """Query Garmin health data (e.g. heart rate, sleep, stress, body
+    battery) for a field over a date range. resolution is "daily" or
+    "intraday" — most fields only support one of the two (e.g.
+    resting_heart_rate is daily-only, heart_rate_series is
+    intraday-only); pass the field name that matches what you want,
+    see list_available_fields() for the full list. This parameter is
+    accepted for forward compatibility but not currently used to pick
+    between two resolutions of the same field, since no field in this
+    archive currently offers both — each field's own stored resolution
+    already determines whether the answer is a single daily value or
+    a full timeseries.
 
-# query_context moved to clients/mcp_context.py (Codereview v1.7.0.1,
-# Baustein 2.2). Imported as a plain function and registered here
-# programmatically (f = dec(f), same as `@mcp.tool()` at the definition
-# site would do) — avoids mcp_context.py needing to import `mcp` back
-# from this module, which would be circular. mcp_server.query_context
-# still resolves exactly as before for tests/test_mcp.py's qualified
-# `mcp_server.query_context(...)` calls.
-from mcp_context import query_context  # noqa: E402 — after mcp = FastMCP(...) construction, v1.7.0.1
-query_context = mcp.tool()(query_context)
+    v1.7.1.1 field-filter fix (2026-08-28 session): field is now
+    passed through to the SQLite branch — previously it was silently
+    dropped, so every call returned all ~26 health fields regardless
+    of what was asked for, including this archive's intraday *_series
+    fields (full day-long timeseries), inflating a single-value
+    answer to hundreds of KB and confusing small local LLMs
+    summarizing the result."""
+    if _route_query("health") == "sqlite":
+        return mcp_sql.get_health_range(date_from, date_to, field=field)
+    return mcp_map.query_health(field, date_from, date_to, resolution)
 
 
-# baselines/anomalies/gaps (v1.7.5 Block A) / correlate (v1.7.5 Block B)
-# added in clients/mcp_stats.py. Same programmatic-registration
-# reasoning as query_health/query_context above — see those comments
-# for the full rationale.
-from mcp_stats import baselines, anomalies, gaps, correlate  # noqa: E402 — after mcp = FastMCP(...) construction, v1.7.5
-baselines = mcp.tool()(baselines)
-anomalies = mcp.tool()(anomalies)
-gaps = mcp.tool()(gaps)
-correlate = mcp.tool()(correlate)
+def _resolve_context_bundle(bundle_name: str, date_from: str, date_to: str,
+                             resolution: str) -> dict:
+    """v1.7.1.5 -- resolves a _CONTEXT_CATEGORY_BUNDLES entry into a flat,
+    single-value-per-field-name result. For each source in the bundle's
+    priority list, gathers every field name that source registers (via
+    mcp_map.list_available_fields(domain="context") -- clients/ never
+    imports maps.context_map directly, mcp_map is the sole broker-facing
+    surface, see NOTES_v1.7.1.5.md) and queries it through the same
+    sqlite/live routing weiche query_context() itself uses for a plain
+    field -- no separate/bypass data-access path.
 
-# DIARY v1.7.8.1 — REMOVABLE: the three diary tools exist ONLY when "Diary in MCP" was on when this server started
-# (cfg.MCP_DIARY_ENABLED is the state at import). With the switch off clients/mcp_diary.py is not even imported, the
-# tool list has the eleven tools it always had, and the diary package is not touched. A switch turned off while the
-# server runs makes the tools answer "switched off" at once (they look at the switch on every call); turned on while
-# it runs, the tools appear after the next start.
-_DIARY_TOOLS_REGISTERED = False
-if cfg.MCP_DIARY_ENABLED:
-    from mcp_diary import list_diary_fields, query_diary, search_diary_notes  # noqa: E402 — after mcp = FastMCP(...)
-    list_diary_fields = mcp.tool()(list_diary_fields)
-    query_diary = mcp.tool()(query_diary)
-    search_diary_notes = mcp.tool()(search_diary_notes)
-    _DIARY_TOOLS_REGISTERED = True
+    Flattening: field names are unique across sources except for a
+    deliberate, known collision (e.g. "wind_speed_max" under both
+    "weather" and "brightsky"). On a collision, the tie-break is decided
+    PER DAY, not per whole field: for each date in range, the first
+    source (in the bundle's priority-list order) with a non-None value
+    for THAT day wins -- a field's final "values" array can therefore be
+    stitched together from more than one source across the range (e.g.
+    brightsky for most days, weather filling in a day brightsky has no
+    data for). "_meta.field_sources" records the winning source for each
+    day a collision was actually resolved (e.g. {"wind_speed_max":
+    {"2026-03-01": "brightsky", "2026-03-02": "weather"}}) -- only for
+    fields that had more than one candidate source in this bundle, never
+    for a field copied through from a single source unchanged."""
+    # source_values[field_name][source] = {date: value, ...}
+    source_values: dict[str, dict[str, dict[str, object]]] = {}
+    field_resolution: dict[str, dict] = {}  # first-seen values/fallback/
+                                             # source_resolution shape per field
+    meta: dict = {}
 
+    # source -> [field_names] fuer alle context-Quellen. Ueber mcp_map
+    # bezogen, nicht direkt aus maps.context_map -- clients/ spricht die
+    # Broker-Schicht ausschliesslich ueber mcp_map an (Timo-Entscheidung,
+    # NOTES_v1.7.1.5.md), context_map bleibt intern fuer maps/.
+    _context_fields_by_source = mcp_map.list_available_fields(
+        domain="context")["fields"]["context"]
+
+    for source in _CONTEXT_CATEGORY_BUNDLES[bundle_name]:
+        for source_field in _context_fields_by_source.get(source, []):
+            if _route_query("context") == "sqlite":
+                source_result = mcp_sql.get_context_range(
+                    date_from, date_to, field=source_field
+                )
+            else:
+                source_result = mcp_map.query_context(
+                    source_field, date_from, date_to, resolution
+                )
+            meta = source_result.get("_meta", meta)
+
+            per_source = source_result.get("context", {}).get(source, {})
+            candidate = per_source.get(source_field)
+            if candidate is None:
+                continue
+
+            by_date = {v["date"]: v.get("value") for v in candidate.get("values", [])}
+            source_values.setdefault(source_field, {})[source] = by_date
+            field_resolution.setdefault(source_field, {
+                "fallback": candidate.get("fallback", False),
+                "source_resolution": candidate.get("source_resolution", "daily"),
+            })
+
+    flat_values: dict[str, dict] = {}
+    field_sources: dict[str, dict[str, str]] = {}
+
+    for source_field, per_source_dates in source_values.items():
+        sources_for_field = [
+            s for s in _CONTEXT_CATEGORY_BUNDLES[bundle_name]
+            if s in per_source_dates
+        ]
+        all_dates = sorted({
+            d for by_date in per_source_dates.values() for d in by_date
+        })
+
+        merged_values = []
+        day_winners: dict[str, str] = {}
+        for day in all_dates:
+            winning_value = None
+            winning_source = None
+            for source in sources_for_field:
+                day_value = per_source_dates[source].get(day)
+                if day_value is not None:
+                    winning_value = day_value
+                    winning_source = source
+                    break
+            merged_values.append({"date": day, "value": winning_value})
+            if winning_source is not None:
+                day_winners[day] = winning_source
+
+        flat_values[source_field] = {
+            **field_resolution[source_field],
+            "values": merged_values,
+        }
+        # Only record a per-day source map when this field actually had
+        # more than one candidate source in this bundle -- a single-
+        # source field (the normal pollen/air case, and most weather
+        # fields) needs no attribution.
+        if len(sources_for_field) > 1:
+            field_sources[source_field] = day_winners
+
+    result: dict = {"context": flat_values}
+    result["_meta"] = meta if meta else {}
+    result["_meta"]["field_sources"] = field_sources
+    return result
+
+
+@mcp.tool()
+def query_context(field: str, date_from: str, date_to: str,
+                   resolution: str = "daily") -> dict:
+    """Query external context data (weather, pollen, air quality) for a
+    field over a date range. Fans out across all sources that recognize
+    the field.
+
+    v1.7.1.3 field-filter fix: field is now passed through to the
+    SQLite branch — previously it was silently dropped (this call site
+    never forwarded it at all), so every call returned all four
+    context categories (weather/brightsky/airquality/pollen) regardless
+    of what was asked for, inflating a single-value answer to hundreds
+    of KB and confusing small local LLMs summarizing the result. Same
+    fix as query_health()'s v1.7.1.1/v1.7.1.2 field-filter, applied
+    here with a one-session delay.
+
+    v1.7.1.4 unknown-field detection (this session): a field that is
+    valid for query_context() but unregistered anywhere in the context
+    domain previously returned the same silent {"context": {}} as a
+    registered field with no data in the requested range — the caller
+    (LLM or human) could not tell "field does not exist" apart from
+    "field exists, no data here". This is checked BEFORE the
+    _route_query() switch below, so the check applies regardless of
+    which branch (sqlite/live) ends up serving the request — the field
+    registry itself (mcp_map.list_available_fields) is unrelated to
+    that routing decision.
+
+    Three unknown-field outcomes, checked in this order:
+      1. Unambiguous near-match against the known context field names
+         (e.g. a typo) -> auto-resolved, field_used replaces the
+         caller's input transparently, but the substitution is always
+         visible via _meta.field_resolved_from / _meta.field_used —
+         never a silent rewrite.
+      2. The field IS registered, but under query_health's domain, not
+         query_context's (e.g. "sleep") -> a domain-specific error
+         naming query_health, no did_you_mean list (a context-domain
+         suggestion would be wrong here).
+      3. Neither of the above (e.g. a category name like "weather", or
+         no close match at all) -> a generic "unknown field" error,
+         with a did_you_mean suggestion list when difflib found any
+         candidates, without one when it found none.
+
+    A valid field's result (with or without data in range) is returned
+    exactly as before this session — none of the above runs unless
+    field is unrecognized.
+
+    v1.7.1.5 category bundles (this session): a field value naming a
+    known bundle key ("weather"/"pollen"/"air") is resolved BEFORE any
+    of the three unknown-field outcomes above -- a bundle name is never
+    a registered field itself, so without this check it would always
+    fall through to the generic "unknown field" branch. Each bundle
+    field is queried individually through the SAME sqlite/live routing
+    weiche used everywhere else in this function -- the bundle path
+    only adds collection, flattening, and collision tie-breaking on top,
+    it does not bypass or duplicate the existing data-access path. See
+    _CONTEXT_CATEGORY_BUNDLES above for the priority-list mechanics."""
+    if field in _CONTEXT_CATEGORY_BUNDLES:
+        return _resolve_context_bundle(field, date_from, date_to, resolution)
+
+    known_context_fields: set[str] = set()
+    for _source_fields in mcp_map.list_available_fields(domain="context")["fields"]["context"].values():
+        known_context_fields.update(_source_fields)
+
+    if field not in known_context_fields:
+        close_matches = difflib.get_close_matches(
+            field, known_context_fields, n=3, cutoff=0.8
+        )
+        if len(close_matches) == 1:
+            resolved_field = close_matches[0]
+            if _route_query("context") == "sqlite":
+                result = mcp_sql.get_context_range(date_from, date_to, field=resolved_field)
+            else:
+                result = mcp_map.query_context(resolved_field, date_from, date_to, resolution)
+            result.setdefault("_meta", {})
+            result["_meta"]["field_resolved_from"] = field
+            result["_meta"]["field_used"] = resolved_field
+            return result
+
+        known_health_fields = set(
+            mcp_map.list_available_fields(domain="health")["fields"]["health"].get("garmin", [])
+        )
+        if field in known_health_fields:
+            return {
+                "context": {},
+                "error": f"field {field!r} belongs to query_health, not query_context",
+                "_meta": {},
+            }
+
+        error_result = {
+            "context": {},
+            "error": f"unknown field {field!r}",
+            "_meta": {},
+        }
+        if close_matches:
+            error_result["did_you_mean"] = close_matches
+        return error_result
+
+    if _route_query("context") == "sqlite":
+        return mcp_sql.get_context_range(date_from, date_to, field=field)
+    return mcp_map.query_context(field, date_from, date_to, resolution)
 
 
 @mcp.tool()
@@ -551,194 +772,42 @@ def query_fit_activities(field: str, date_from: str, date_to: str,
     return mcp_map.query_fit_activities(field, date_from, date_to, resolution)
 
 
-# ── query_raw: previous docstring (replaced v1.7.5.1) ──
-# Not part of the MCP tool description — the docstring below is what
-# mcp.tool() exposes to the calling LLM. Kept for future sessions.
-# Note (v1.7.5.1): the text below promised field/domain filtering that the
-# SQLite path (the only active one) did not apply at the time; the v1.7.5.1
-# docstring stated that limitation instead.
-# Note (v1.7.5.2): the limitation is fixed — field is now resolved
-# (_match_field, auto-resolve on one near-match, else error + did_you_mean)
-# and forwarded to mcp_sql.get_raw_range(); a domain other than "health" is
-# an error, as only "health" holds raw data.
-#
-# Query raw, unprocessed archive data for a passthrough field over a
-# date range. domain restricts the query to one domain ("health",
-# "fit", "context") — omit to search all domains.
-# ────────────────────────────────────────────────────────
 @mcp.tool()
 def query_raw(field: str, date_from: str, date_to: str,
               domain: str | None = None) -> dict:
-    """Query archived Garmin data as stored in raw/, without value
-    extraction, for fields the processed tools cannot reduce to a daily
-    value (lists, event logs). Interpreting the content is up to the
-    caller, and no units are provided. Use query_health instead whenever
-    the data you need exists there: three of these fields have a
-    processed counterpart there for everyday questions (floors:
-    floors_climbed, daily_weigh_ins: body_weight, intensity_minutes_data:
-    intensity_min_moderate and intensity_min_vigorous).
-
-    field: one of the raw field names (health domain only; these are NOT
-    listed by list_available_fields): daily_weigh_ins,
-    menstrual_calendar_data, pregnancy_summary, lifestyle_logging_data,
-    nutrition_daily_food_log, nutrition_daily_meals,
-    nutrition_daily_settings, floors, intensity_minutes_data,
-    body_battery_events, lactate_threshold, running_tolerance.
-    date_from/date_to: ISO "YYYY-MM-DD", inclusive. domain: only "health"
-    holds raw data.
-
-    Only the requested field is returned. A field name that is almost
-    right is corrected automatically (_meta.field_resolved_from /
-    field_used show the substitution); an unknown name returns an error,
-    with did_you_mean when similar names exist. A domain other than
-    "health" returns an error.
-
-    Result: {"health": {field: {"values": [{"date": ..., "raw": ...}],
-    "source_resolution": "raw"}}}. A day that is not in the archive has no
-    entry; an archived day with nothing stored for the field has
-    "raw": null. Read-only; does not change the archive."""
-    if domain is not None and domain.lower() != "health":
-        return {
-            "health": {},
-            "error": f"domain {domain!r} holds no raw data -- only 'health' does",
-            "_meta": {},
-        }
-
-    resolution_result = _match_field(
-        field.lower(), field, set(mcp_map.list_raw_fields("health")["health"])
-    )
-    if "error" in resolution_result:
-        error_result = {"health": {}, "error": resolution_result["error"], "_meta": {}}
-        if "did_you_mean" in resolution_result:
-            error_result["did_you_mean"] = resolution_result["did_you_mean"]
-        return error_result
-
-    resolved_field = resolution_result["resolved_field"]
+    """Query raw, unprocessed archive data for a passthrough field over a
+    date range. domain restricts the query to one domain ("health",
+    "fit", "context") — omit to search all domains."""
     if _route_query("raw") == "sqlite":
-        result = mcp_sql.get_raw_range(date_from, date_to, field=resolved_field)
-    else:
-        result = mcp_map.query_raw(resolved_field, date_from, date_to, domain=domain)
-    result.setdefault("_meta", {})
-    if resolution_result["field_resolved_from"] is not None:
-        result["_meta"]["field_resolved_from"] = resolution_result["field_resolved_from"]
-        result["_meta"]["field_used"] = resolution_result["field_used"]
-    # v1.7.5.5 -- for a raw field with a processed counterpart, name it in
-    # the answer itself (with or without values): the raw entry can be empty
-    # while query_health holds the daily value, and a caller that read the
-    # empty raw answer as "no data" would otherwise never find out.
-    counterparts = RAW_FIELD_COUNTERPARTS.get(resolved_field)
-    if counterparts:
-        result["_meta"]["hint"] = (
-            f"a processed daily value exists for this field: "
-            f"{_format_counterparts(counterparts)} (query_health)"
-        )
-    return result
+        return mcp_sql.get_raw_range(date_from, date_to)
+    return mcp_map.query_raw(field, date_from, date_to, domain=domain)
 
 
-# ── get_archive_metadata: previous docstring (replaced v1.7.5.1) ──
-# Not part of the MCP tool description — the docstring below is what
-# mcp.tool() exposes to the calling LLM. Kept for future sessions.
-# Note (v1.7.5.1): the v1.7.1.16 paragraph and the "Live path" paragraph
-# below describe the LIVE branch (30-day default + "note"), which is not
-# the one taken today (_route_query() pins every query to SQLite).
-#
-# Request archive-state metadata. kind selects the artefact:
-# "stats" (coverage/quality overview — use this for "how big/healthy
-# is my archive" questions), "device_table", "quality_log",
-# "source_api_log", "token_log", "capability_config", "daily_logs",
-# "fail_logs", "recent_logs".
-#
-# date_from/date_to (ISO "YYYY-MM-DD", inclusive) optionally narrow
-# "quality_log", "source_api_log", "daily_logs", "fail_logs", and
-# "recent_logs" to a date range — ignored for the other four kinds.
-#
-# v1.7.1.16 clarification (no behavior change): the 30-day-default-
-# plus-"note" convenience described below only exists on the LIVE
-# path (mcp_map.get_archive_metadata() -> metadata_map.py). On the
-# SQLite-cached path (mcp_sql.get_metadata_range() — the one actually
-# taken today, see _route_query()), omitting both dates for one of
-# the five date-filterable kinds instead returns an empty result with
-# no "note" at all; this is deliberate on that path (see
-# mcp_sql.get_metadata_range()'s own docstring: "no 30-day-default
-# fallback in this cache read"), not a bug — but the difference was
-# previously undocumented at this public tool's own docstring level.
-#
-# Live path: omit both to get the last 30 days of that kind rather
-# than the full archive history; the response then includes a "note"
-# field saying so. Pass both explicitly for a specific or wider range
-# on either path.
-# ────────────────────────────────────────────────────────
 @mcp.tool()
 def get_archive_metadata(kind: str, date_from: str | None = None,
                           date_to: str | None = None) -> dict:
-    """Read archive-state metadata: how complete and healthy the archive is,
-    plus sync and quality logs. kind selects the artefact:
-    - "stats": small coverage/quality overview (total, high/standard/failed
-      counts, date range, coverage_pct, last sync, integrity warnings). Use
-      this for "how big/complete/healthy is my archive" questions.
-    - "device_table": devices seen in the archive, with date range and
-      number of days each.
-    - "quality_log": per-day quality register.
-    - "source_api_log": one record per data fetch (time, source, validator
-      status, endpoints fetched).
-    - "token_log": token events (created/invalidated/blocked/valid), never
-      token contents.
-    - "capability_config": which optional Garmin endpoints are enabled
-      (may be empty).
-    - "daily_logs", "fail_logs", "recent_logs": sanitized sync log lines,
-      one entry per log file.
+    """Request archive-state metadata. kind selects the artefact:
+    "stats" (coverage/quality overview — use this for "how big/healthy
+    is my archive" questions), "device_table", "quality_log",
+    "source_api_log", "token_log", "capability_config", "daily_logs",
+    "fail_logs", "recent_logs".
 
-    date_from/date_to (ISO "YYYY-MM-DD", inclusive) are needed for
-    "quality_log", "source_api_log", "daily_logs", "fail_logs" and
-    "recent_logs": without both dates these return an empty result (no
-    error, no default range). They are ignored for the other kinds. The
-    log kinds are large (a single week of daily_logs is several hundred
-    KB), so request only the days you need and prefer "stats" for
-    overview questions.
-
-    Result: {"data": ..., "error": None}. An unknown kind raises an error."""
+    date_from/date_to (ISO "YYYY-MM-DD", inclusive) optionally narrow
+    "quality_log", "source_api_log", "daily_logs", "fail_logs", and
+    "recent_logs" to a date range — ignored for the other four kinds.
+    Omit both to get the last 30 days of that kind rather than the full
+    archive history; the response then includes a "note" field saying
+    so. Pass both explicitly for a specific or wider range."""
     if _route_query("metadata") == "sqlite":
         return mcp_sql.get_metadata_range(kind, date_from=date_from, date_to=date_to)
     return mcp_map.get_archive_metadata(kind, date_from=date_from, date_to=date_to)
 
 
-# ── list_available_fields: previous docstring (replaced v1.7.5.1) ──
-# Not part of the MCP tool description — the docstring below is what
-# mcp.tool() exposes to the calling LLM. Kept for future sessions.
-# The v1.7.1.6 paragraph below documents the "units" key; the new
-# docstring describes it in its current form.
-#
-# List all queryable fields, grouped by domain and source. Use this
-# first if the set of available fields is unknown — omit domain for a
-# full overview, or pass "health"/"context"/"fit" to narrow it.
-#
-# v1.7.1.6 unit field (this session): the result gains a "units" key
-# alongside the existing "fields" key — a flat {field_name: unit}
-# dict covering every field returned under "fields" for the requested
-# domain(s). Additive only: "fields" itself keeps its original shape
-# unchanged (a nested {domain: {source: [field, ...]}} name list), so
-# existing callers reading "fields" (e.g. mcp_context.py's
-# _resolve_context_bundle(), which iterates the plain name lists) are
-# unaffected. See FIELD_UNITS in mcp_field_registry.py for the unit
-# values and their source.
-# ────────────────────────────────────────────────────────
 @mcp.tool()
 def list_available_fields(domain: str | None = None) -> dict:
-    """List the queryable fields, grouped by domain and source. Call this
-    first when the exact field name for query_health or query_context is
-    unknown (the fields of query_raw are not listed here; they are named in
-    that tool's description). Omit domain for the full overview, or pass
-    "health" or "context" to narrow it — the narrowed result is much
-    smaller. "fit" returns an empty list (not available yet); an unknown
-    domain returns no fields rather than an error.
-
-    Result: "domains" (the domain names), "metadata_kinds" (the archive-
-    state kinds get_archive_metadata works with), "fields"
-    ({domain: {source: [field, ...]}}; an empty list for "fit") and
-    "units" ({field: unit} covering every field returned; values such as
-    "index" or "text" mark fields without a physical unit). A field name
-    ending in "_series" holds an intraday timeseries; any other name holds
-    one value per day."""
+    """List all queryable fields, grouped by domain and source. Use this
+    first if the set of available fields is unknown — omit domain for a
+    full overview, or pass "health"/"context"/"fit" to narrow it."""
     if _route_query("fields") == "sqlite":
         # Stöpsel, same principle as query_fit_activities' branch above —
         # list_available_fields() reflects the code's own field
@@ -746,35 +815,18 @@ def list_available_fields(domain: str | None = None) -> dict:
         # gateway_map's domain/metadata-kind lists), not archived data
         # that a sync could make stale — there is no cache benefit to
         # a SQLite-backed version, and no mcp_sql function exists for
-        # it. Included in the weiche anyway, consistent with every other
-        # tool wrapper except refresh_cache() (see NOTES_v1.7.1.1_session2.md)
-        # rather than silently left out — both branches call the identical
-        # live path, so
+        # it. Included in the weiche anyway (Timo, explicit: "bitte so
+        # bauen wie es geplant ist" — the start prompt names "all seven
+        # tool wrappers... without exception" for Ziel 5, and only
+        # refresh_cache() is excluded by Ziel 6) rather than silently
+        # left out — both branches call the identical live path, so
         # the routing decision is structurally present but has no
         # observable effect for this one tool, the same non-effect
         # query_fit_activities' branch currently has for a different
         # reason (no fit_map.py yet vs. no cache concept applicable at
         # all here).
-        result = mcp_map.list_available_fields(domain)
-    else:
-        result = mcp_map.list_available_fields(domain)
-
-    all_field_names: set[str] = set()
-    for _domain_fields in result.get("fields", {}).values():
-        if isinstance(_domain_fields, dict):
-            for _source_fields in _domain_fields.values():
-                all_field_names.update(_source_fields)
-        elif isinstance(_domain_fields, list):
-            all_field_names.update(_domain_fields)
-    result["units"] = {name: _get_field_unit(name) for name in sorted(all_field_names)}
-    if _DIARY_TOOLS_REGISTERED and cfg.read_diary_optin()[0]:
-        # v1.7.8.1: the diary is not a domain (its fields are typed by hand and named by the user); a model that
-        # looks here for a field finds the diary tools and the names of the diary's fields. Added after "units" on
-        # purpose: these names have no unit entry.
-        import mcp_diary
-        result.setdefault("fields", {})["diary"] = mcp_diary.diary_field_names()
-        result["diary_tools"] = list(mcp_diary.TOOL_NAMES)
-    return result
+        return mcp_map.list_available_fields(domain)
+    return mcp_map.list_available_fields(domain)
 
 
 @mcp.tool()

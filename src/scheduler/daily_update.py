@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 daily_update.py
@@ -16,42 +16,20 @@ Workflow:
   3. Gap detection  — quality_log.json → last known date → date range
   4. Garmin sync    — garmin_collector.main()
   5. Context sync   — context_collector.run()
-  6. Dashboards     — dash_runner.build() for all specialists (if no API errors);
-                      range from settings date_from/date_to, empty = last 30 days
-  6.5. Export Data  — export_runner.build() for the saved selection, if any
-       (v1.7.4, "export_auto_run" setting — opt-in, set via the GUI's
-       Export Data popup "Save & Add to Daily Sync" button; never
-       affects the exit code, unlike Dashboards)
+  6. Dashboards     — dash_runner.build() for all specialists (if no API errors)
   7. Exit
 
 Exit codes (Task Scheduler):
-  0 = success (also returned after a successful unattended auto-update
-      hand-off, v1.7.2.4 — see below; the update itself is applied by
-      updater_helper.ps1 after this process exits, not by this code)
+  0 = success
   1 = migration required (folder structure or schema) — open the app
   2 = settings missing — open the app
   3 = API error (Garmin and/or Context) — check log/daily/
   4 = dashboard error — check log/daily/
-  5 = update available — open GitHub (T1, or T2/T3 with the
-      "daily_update_auto_update" setting off; also returned if T2/T3
-      auto-apply itself failed — see log for the reason)
+  5 = update available — open GitHub
 
 Console behaviour:
   - All OK           → window closes automatically (sys.exit(0))
   - Error / Update   → window stays open, press Enter to close
-
-Unattended self-update (v1.7.2.4 T3, v1.7.2.4-Nacherweiterung auch T2,
-opt-in via the "daily_update_auto_update" setting): reuses the same
-mechanism as the GUI's own "Update" button
-(garmin_app_base.py::_start_update) — download+verify+extract here,
-then hand off to the detached updater_helper.ps1 for the actual file
-swap, since this process can't overwrite its own running files. One
-difference from the GUI path: no -RestartGui is passed (nobody's
-watching an unattended run), and if the GUI happens to be open, it's
-force-closed via taskkill rather than waited on — nothing would ever
-close it on its own here. T2 detection can't rely on sys.frozen (this
-script never runs frozen under T2 — Starte_Daily_Sync.bat calls the
-plain interpreter) — see frozen_paths.is_t2_standard().
 
 Build targets:
   T1 — python daily_update.py
@@ -66,7 +44,6 @@ silently use default paths instead of the user's settings.
 import logging
 import json
 import os
-import subprocess
 import sys
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -86,16 +63,24 @@ if _scripts_early.exists() and str(_scripts_early) not in sys.path:
 #  Constants
 # ══════════════════════════════════════════════════════════════════════════════
 
-from version import APP_VERSION, is_newer  # v1.6.0.4.4.1
-import process_status
-import frozen_paths
-import updater
+from version import APP_VERSION  # v1.6.0.4.4.1
 
 KEYRING_SERVICE = "GarminLocalArchive"
 KEYRING_USER    = "garmin_password"
 
 GAP_HARD_STOP_DAYS = 7    # gaps larger than this trigger a hard stop
 LOG_DAILY_MAX      = 30   # rolling log file limit
+
+# Keys used by the scheduler — subset of garmin_app_settings.DEFAULT_SETTINGS.
+# sync_mode is always forced to "recent" in _build_env — not needed here.
+# timer_*, mirror_dir, date_from/to, sync_auto_fallback — never read here.
+_DAILY_SETTINGS_KEYS = {
+    "email", "base_dir",
+    "age", "sex",
+    "context_latitude", "context_longitude",
+    "request_delay_min", "request_delay_max",
+    "sync_days",          # → GARMIN_DAYS_BACK
+}
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Logging setup — console + daily log file (added after settings are loaded)
@@ -174,17 +159,13 @@ def _close_daily_log() -> None:
 
 def _load_settings() -> dict | None:
     """Load settings via garmin_app_settings — single source of truth.
-    Same merged dict (settings + DEFAULT_SETTINGS fallback) as the GUI
-    gets — no scheduler-specific filtering. A field the scheduler doesn't
-    read is simply ignored by the code that doesn't reference it; this
-    avoids the previous _DAILY_SETTINGS_KEYS allow-list, which silently
-    dropped any new settings key not manually added there (e.g.
-    export_auto_run — see Baustein 26).
+    Filters to _DAILY_SETTINGS_KEYS — the scheduler ignores all other fields.
     Lazy import: garmin_app_settings lives in app/, sys.path built in _setup_paths().
     Returns None if settings file is missing or unreadable."""
     try:
         import garmin_app_settings as _s
-        return _s.load_settings()
+        data = _s.load_settings()
+        return {k: v for k, v in data.items() if k in _DAILY_SETTINGS_KEYS}
     except Exception as e:
         log.error(f"  Could not read settings: {e}")
         return None
@@ -209,288 +190,46 @@ def _check_folder_migration(base_dir: Path) -> bool:
     return old_raw.exists() and not new_dir.exists()
 
 
-def _count_outdated_summaries(base_dir: Path, first_only: bool = False) -> int:
-    """Number of summary files with an outdated schema_version (v1.7.6.4: the count
-    is for the log after the unattended migration). first_only stops at the first."""
+def _check_schema_migration(base_dir: Path) -> bool:
+    """Returns True if any summary file has an outdated schema_version."""
     # Lazy import — garmin_config reads ENVs at import time
     try:
         import garmin_normalizer as normalizer
         current = normalizer.CURRENT_SCHEMA_VERSION
     except Exception:
-        return 0
+        return False
 
     summary_dir = base_dir / "garmin_data" / "summary"
     if not summary_dir.exists():
-        return 0
+        return False
 
-    count = 0
-    for f in summary_dir.glob("garmin_????-??-??.json"):
+    for f in summary_dir.glob("garmin_???-??-??.json"):
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
             if data.get("schema_version", 0) < current:
-                count += 1
-                if first_only:
-                    break
+                return True
         except Exception:
             continue
-    return count
-
-
-def _check_schema_migration(base_dir: Path) -> bool:
-    """Returns True if any summary file has an outdated schema_version."""
-    return _count_outdated_summaries(base_dir, first_only=True) > 0
-
-
-def _make_migration_snapshot() -> bool:
-    """v1.7.6.4 — safety copy before the unattended schema migration.
-
-    Same copy as the migration of the mixed archive makes (raw/, summary/, quality log, checked
-    after writing). Returns True only if a checked copy exists; the log names it and the way
-    back. Anything else — not ok, no file, an exception — is False and the caller writes nothing."""
-    log.info("  Schema migration: making a safety copy first (this can take a minute) ...")
-    try:
-        import garmin_migration_snapshot as _snap
-        res = _snap.create_snapshot()
-    except Exception as e:
-        log.error(f"  Safety copy failed: {type(e).__name__}: {e}")
-        return False
-    if not res.get("ok") or res.get("path") is None:
-        log.error(f"  Safety copy failed: {res.get('reason') or 'no copy was made'}")
-        return False
-    name = Path(res["path"]).name
-    log.info(f"  Safety copy: {name} — {res['raw']} raw, {res['summary']} summary file(s), "
-             f"{res['bytes'] // 1048576} MB")
-    log.info(f"  Way back (close the app first): python support-tools/archive-maintenance/"
-             f"restore_migration_snapshot.py {name}")
-    return True
-
-
-def _check_resting_hr_repair(base_dir: Path) -> int:
-    """RESTING-HR-REPAIR v1.7.5.7 — removable.
-
-    Counts imported days that still carry the wrong resting heart rate and
-    warns once. Unlike the schema migration this never stops the run — the
-    sync is not blocked by it; the correction is started from the app
-    (Sync Garmin asks). Returns the number of days; 0 on any error."""
-    try:
-        import garmin_repair_resting_hr as _rr
-        garmin_dir = base_dir / "garmin_data"
-        found = _rr.find_candidates(raw_dir=garmin_dir / "raw",
-                                    source_dir=garmin_dir / "source")
-    except Exception:
-        return 0
-    count = len(found["repairable"])
-    if count:
-        log.warning(f"  {count} imported day(s) have a wrong resting heart rate.")
-        log.warning("  Open the app and run Sync Garmin once to correct them.")
-    return count
-
-
-def _check_track_migration(base_dir: Path) -> int:
-    """TRACK-MIGRATION v1.7.6.3 — removable.
-
-    Counts days of the old mixed archive (export data imported into raw/) that the migration can
-    take and warns once. Like the resting-HR hint this never stops the run; the migration is started
-    from the app (Sync Garmin asks). Days that wait for the export import are not counted.
-    Returns the number of days; 0 on any error."""
-    try:
-        import garmin_track_migration as _tm
-        garmin_dir = base_dir / "garmin_data"
-        found = _tm.pending(_tm.scan_archive(raw_dir=garmin_dir / "raw", source_dir=garmin_dir / "source",
-                                             agg_dir=garmin_dir / "bulk" / "aggregates"))
-    except Exception:
-        return 0
-    count = len(found["ready"])
-    if count:
-        log.warning(f"  {count} day(s) of the archive are still in the mixed form of the old export import.")
-        log.warning("  Open the app and run Sync Garmin once to migrate them (a safety copy is made first).")
-    return count
-
-
-def _check_device_repair(base_dir: Path) -> int:
-    """DEVICE-REPAIR v1.7.6.9 — removable.
-
-    Counts days without a device in the quality log whose device can be read from the kept export
-    files and warns once. Like the resting-HR hint this never stops the run; the assignment is started
-    from the app (Sync Garmin asks). Days with two devices or without a usable original are not
-    counted. Returns the number of days; 0 on any error."""
-    try:
-        import garmin_repair_devices as _rd
-        garmin_dir = base_dir / "garmin_data"
-        found = _rd.find_candidates(quality_log_file=garmin_dir / "log" / "quality_log.json",
-                                    bulk_raw_dir=garmin_dir / "bulk" / "raw",
-                                    bulk_source_dir=garmin_dir / "bulk" / "source")
-    except Exception:
-        return 0
-    count = len(found["one"])
-    if count:
-        log.warning(f"  {count} day(s) have no device in the quality log, but the kept export files name one.")
-        log.warning("  Open the app and run Sync Garmin once to assign them (a safety copy is made first).")
-    return count
-
-
-def _check_prediction_repair(base_dir: Path) -> int:
-    """PREDICTION-REPAIR v1.7.6.10 — removable.
-
-    Counts days whose race prediction is filed under the wrong day and can be corrected (a prediction of
-    their own date is placed on them, or a copy of another day's is removed) and warns once. Like the
-    resting-HR hint this never stops the run; the correction is started from the app (Sync Garmin asks).
-    Days that cannot be settled yet are not counted. Returns the number of days; 0 on any error."""
-    try:
-        import garmin_repair_predictions as _rp
-        found = _rp.find_candidates(raw_dir=base_dir / "garmin_data" / "raw")
-    except Exception:
-        return 0
-    count = len(found["set"]) + len(found["remove"])
-    if count:
-        log.warning(f"  {count} day(s) carry a race prediction that belongs to another day.")
-        log.warning("  Open the app and run Sync Garmin once to correct them (a safety copy is made first).")
-    return count
-
-
-def _check_prediction_catchup(base_dir: Path) -> int:
-    """PREDICTION-CATCHUP v1.7.6.11.2 — removable.
-
-    Counts days that hold no race prediction of their own date and that Garmin can still be asked for (not asked
-    before) and warns once. Like the prediction repair hint this never stops the run; the catch-up needs the login
-    and is started from the app (Sync Garmin asks). Returns the number of days; 0 on any error."""
-    try:
-        import garmin_catchup_predictions as _cp
-        garmin_dir = base_dir / "garmin_data"
-        found = _cp.find_candidates(raw_dir=garmin_dir / "raw",
-                                    quality_log_file=garmin_dir / "log" / "quality_log.json")
-    except Exception:
-        return 0
-    count = len(found["missing"])
-    if count:
-        log.warning(f"  Up to {count} day(s) hold no race prediction of their own date; Garmin can be asked for them.")
-        log.warning("  Open the app and run Sync Garmin once to do so (a safety copy is made first).")
-    return count
+    return False
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Version check
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _check_version() -> tuple[str | None, dict | None]:
-    """Check GitHub for a newer release. Returns (latest tag, release
-    JSON) if newer, else (None, None). The release JSON is new in
-    v1.7.2.4 — needed by _apply_update_unattended() to resolve the T3
-    ZIP/checksum asset URLs; callers that only care about the tag can
-    ignore the second value."""
+def _check_version() -> str | None:
+    """Check GitHub for a newer release. Returns latest tag if newer, else None."""
     url = "https://api.github.com/repos/Wewoc/Garmin_Local_Archive/releases/latest"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "GarminLocalArchive"})
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode())
         latest = data.get("tag_name", "").strip()
-        if latest and is_newer(latest, APP_VERSION):
-            return latest, data
+        if latest and latest.lstrip("vV") != APP_VERSION.lstrip("vV"):
+            return latest
     except Exception:
         pass
-    return None, None
-
-
-def _resolve_mcp_restart_cmd(exe_dir: Path) -> str | None:
-    """Same T2-vs-T3.3 sibling-file check as
-    panel_mcp._resolve_mcp_server_launch_command() — not reused directly
-    (v1.7.2.4-Nacherweiterung, Baustein 31) because that function's
-    "not frozen" branch resolves relative to panel_mcp.py's own
-    location and would additionally pull in a PyQt6 import chain into
-    this headless script for the T2 case (daily_update.py itself never
-    runs frozen under T2). exe_dir is already correctly resolved by the
-    caller for both T2 and T3.2, so a plain sibling-file check here is
-    both simpler and correct for both."""
-    exe_path = exe_dir / "mcp_server.exe"
-    if exe_path.exists():
-        return str(exe_path)
-    bat_path = exe_dir / "Starte_MCP_Server.bat"
-    if bat_path.exists():
-        return str(bat_path)
     return None
-
-
-def _apply_update_unattended(release_json: dict, is_t3: bool) -> None:
-    """Unattended auto-apply path (v1.7.2.4 T3, v1.7.2.4-Nacherweiterung
-    auch T2) — same mechanism as garmin_app_base.py's _start_update(),
-    one difference at the end (Baustein 4/9/15): no -RestartGui, since
-    nobody is sitting at this machine to hand the window back to. If the
-    GUI happens to be open, it gets force-closed via taskkill (the maintainer's
-    decision, Baustein 3/4: "wenn es geht das GUI schließen") rather
-    than waited on — nothing would ever close it on its own during an
-    unattended run. Raises RuntimeError on any failure (no ZIP asset,
-    download/checksum/zip error) — caller decides how to log/report,
-    nothing on disk outside _update_pending/ is touched before this
-    returns successfully.
-
-    is_t3 comes from the caller (main() already had to know it for the
-    gate check) rather than being re-derived here — daily_update.py's
-    own process is never frozen under T2, so is_t3_standalone() alone
-    can't tell T2 apart from T1 from inside this function; the caller
-    already did that work with is_t2_standard(__file__)."""
-    if is_t3:
-        zip_asset_name, checksum_asset_name = (
-            updater.T3_ZIP_ASSET_NAME, updater.T3_ZIP_CHECKSUM_ASSET_NAME)
-    else:
-        zip_asset_name, checksum_asset_name = (
-            updater.T2_ZIP_ASSET_NAME, updater.T2_ZIP_CHECKSUM_ASSET_NAME)
-
-    zip_url = updater.resolve_release_asset(release_json, zip_asset_name)
-    checksum_url = updater.resolve_release_asset(
-        release_json, checksum_asset_name)
-    if not zip_url:
-        raise RuntimeError(
-            f"release has no {'T3' if is_t3 else 'T2'} ZIP asset")
-
-    # T3.2 (daily_update.exe, frozen): sys.executable is this EXE, its
-    # parent is already the install root. T2 (never frozen): _repo_root
-    # (module-level, scheduler/../ = install root) is the equivalent —
-    # sys.executable would be the Python interpreter here, not this app.
-    exe_dir = Path(sys.executable).parent if is_t3 else _repo_root
-    updater.prepare_update(exe_dir, zip_url, checksum_url)
-
-    gui_pid = process_status.get_pid("gui")
-    if gui_pid:
-        subprocess.run(["taskkill", "/PID", str(gui_pid), "/F"],
-                        capture_output=True)
-
-    mcp_was_running = process_status.is_mcp_running()
-    if mcp_was_running:
-        root = frozen_paths.scripts_root()
-        frozen_paths.add_to_path(root, "clients")
-        import mcp_process
-        mcp_process.stop()
-
-    wait_pids = [str(os.getpid())]
-    if is_t3:
-        # daily_update.exe (T3.2) is built --onefile: a bootloader
-        # process extracts to a temp folder and launches this process as
-        # its child - os.getpid() is the child, never the bootloader,
-        # which can still be alive for a brief window after this child
-        # exits (confirmed via testing on the GUI's own onefile build,
-        # 2026-09-24). T2's daily_update.py runs via the plain Python
-        # interpreter (never frozen), so there is no bootloader here to
-        # wait for - os.getppid() would just be an unrelated shell.
-        wait_pids.append(str(os.getppid()))
-
-    helper_script = exe_dir / "updater_helper.ps1"
-    args = [
-        "powershell.exe", "-ExecutionPolicy", "Bypass",
-        "-File", str(helper_script),
-        "-ExeDir", str(exe_dir),
-        "-PendingDir", str(exe_dir / updater.UPDATE_PENDING_DIRNAME),
-        "-WaitPids", ",".join(wait_pids),
-    ]
-    if mcp_was_running:
-        mcp_cmd = _resolve_mcp_restart_cmd(exe_dir)
-        if mcp_cmd:
-            args += ["-RestartMcpCmd", mcp_cmd]
-
-    subprocess.Popen(
-        args,
-        creationflags=(subprocess.CREATE_NEW_CONSOLE
-                       | subprocess.CREATE_NEW_PROCESS_GROUP),
-    )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -653,9 +392,16 @@ def _run_dashboards(s: dict) -> bool:
         out_dir  = base / "dashboards"
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # Date range: settings fields date_from/date_to, empty = last 30 days
-        import garmin_app_settings as _s
-        date_from, date_to = _s.dashboard_range(s)
+        # Date range: full archive
+        summary_dir = base / "garmin_data" / "summary"
+        dates = sorted(
+            f.stem.replace("garmin_", "")
+            for f in summary_dir.glob("garmin_???-??-??.json")
+        ) if summary_dir.exists() else []
+
+        today = date.today()
+        date_from = dates[0]  if dates else (today - timedelta(days=90)).isoformat()
+        date_to   = dates[-1] if dates else today.isoformat()
 
         results = dash_runner.build(
             selections=selections,
@@ -680,74 +426,6 @@ def _run_dashboards(s: dict) -> bool:
         return False
 
 
-def _run_export(s: dict) -> None:
-    """
-    Run the saved Export Data selection, if any (export_auto_run
-    setting — set via the GUI's Export Data popup, "Save & Add to
-    Daily Sync" button). Never affects the exit code: unlike
-    Dashboards, Export Data is an optional convenience for external
-    tools, not a core archive step — a failure here is logged but does
-    not make the overall daily sync run count as failed.
-    """
-    cfg = s.get("export_auto_run") or {}
-    if not cfg.get("enabled"):
-        return
-
-    log.info("=" * 60)
-    log.info("STEP: Export Data")
-    log.info("=" * 60)
-    try:
-        import export_runner
-
-        by_id = {a["id"]: a["module"] for a in export_runner.scan()}
-
-        selections = []
-        for entry in cfg.get("selections", []):
-            adapter_id = entry.get("adapter")
-            mod = by_id.get(adapter_id)
-            if mod is None:
-                log.warning(f"  Adapter '{adapter_id}' not found — skipping "
-                            f"(saved selection may reference a removed adapter)")
-                continue
-            selections.append((mod, entry.get("domains", []), entry.get("metadata", False),
-                               entry.get("options", {})))
-
-        if not selections:
-            log.warning("  No valid adapters in saved selection — skipping")
-            return
-
-        output_dir = Path(cfg.get("path") or (Path(s["base_dir"]) / "export"))
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        base = Path(s["base_dir"])
-        summary_dir = base / "garmin_data" / "summary"
-        dates = sorted(
-            f.stem.replace("garmin_", "")
-            for f in summary_dir.glob("garmin_????-??-??.json")
-        ) if summary_dir.exists() else []
-
-        today = date.today()
-        date_from = dates[0]  if dates else (today - timedelta(days=90)).isoformat()
-        date_to   = dates[-1] if dates else today.isoformat()
-
-        results = export_runner.build(
-            selections=selections,
-            date_from=date_from,
-            date_to=date_to,
-            output_dir=output_dir,
-            log=lambda msg: log.info(f"  {msg}"),
-        )
-
-        failed = [r for r in results if not r.get("success")]
-        for r in failed:
-            log.warning(f"  ✗ {r['name']}: {r.get('error', 'unknown')}")
-
-        log.info(f"  {len(results) - len(failed)}/{len(results)} export(s) built")
-
-    except Exception as e:
-        log.warning(f"  ✗ Export Data step failed: {e}")
-
-
 # ══════════════════════════════════════════════════════════════════════════════
 #  sys.path setup for T3 (frozen)
 # ══════════════════════════════════════════════════════════════════════════════
@@ -767,7 +445,7 @@ def _setup_paths():
         app_dir = scripts / "app"
         if app_dir.exists():
             sys.path.insert(0, str(app_dir))
-        for pkg in ("context", "maps", "dashboards", "layouts", "exports", "clients"):
+        for pkg in ("context", "maps", "dashboards", "layouts"):
             pkg_dir = scripts / pkg
             if pkg_dir.exists() and pkg not in sys.modules:
                 mod = types.ModuleType(pkg)
@@ -786,7 +464,7 @@ def _setup_paths():
         _scripts = _root / "scripts"
         _base = _scripts if _scripts.exists() else _root
 
-        for _sub in ("garmin", "maps", "dashboards", "layouts", "app", "exports", "clients"):
+        for _sub in ("garmin", "maps", "dashboards", "layouts", "app"):
             _p = str(_base / _sub)
             if _p not in sys.path:
                 sys.path.insert(0, _p)
@@ -852,37 +530,13 @@ def main() -> int:
     _attach_redact_filter()
 
     # ── 4. Schema migration check ─────────────────────────────────────────────
-    # v1.7.6.4: with the opt-in "daily_update_auto_migrate" the run goes on and migrates in
-    # step 7b (after the gap check, so an aborted run makes no safety copy).
-    schema_outdated = _check_schema_migration(base_dir)
-    auto_migrate    = bool(s.get("daily_update_auto_migrate", False))
-    if schema_outdated and not auto_migrate:
+    if _check_schema_migration(base_dir):
         log.error("  Schema migration required.")
         log.error("  Please open the app to run the migration first.")
         return 1
 
-    # ── 4b. Resting-HR repair hint — RESTING-HR-REPAIR v1.7.5.7 — removable ───
-    # Warning only, the run goes on.
-    _check_resting_hr_repair(base_dir)
-
-    # ── 4c. Track migration hint — TRACK-MIGRATION v1.7.6.3 — removable ───────
-    # Warning only, the run goes on.
-    _check_track_migration(base_dir)
-
-    # ── 4d. Device repair hint — DEVICE-REPAIR v1.7.6.9 — removable ────────────
-    # Warning only, the run goes on.
-    _check_device_repair(base_dir)
-
-    # ── 4e. Prediction repair hint — PREDICTION-REPAIR v1.7.6.10 — removable ───
-    # Warning only, the run goes on.
-    _check_prediction_repair(base_dir)
-
-    # ── 4f. Prediction catch-up hint — PREDICTION-CATCHUP v1.7.6.11.2 — removable ──
-    # Warning only, the run goes on.
-    _check_prediction_catchup(base_dir)
-
-    # ── 5. Version check (non-blocking)───────────────────────────────────────
-    update_available, release_json = _check_version()
+    # ── 5. Version check (non-blocking) ───────────────────────────────────────
+    update_available = _check_version()
     if update_available:
         log.warning(f"  A new version is available: {update_available}")
         log.warning(f"  You are running: {APP_VERSION}")
@@ -906,31 +560,8 @@ def main() -> int:
     for k, v in env.items():
         os.environ[k] = v
 
-    # ── 7b. Unattended schema migration — opt-in, v1.7.6.4 ────────────────────
-    # Safety copy first; no checked copy, no migration. The collector runs the migration
-    # (its step 3c, before the login) when it finds GARMIN_SCHEMA_MIGRATE=1.
-    migrating = False
-    if schema_outdated and auto_migrate:
-        if process_status.is_running("gui"):
-            log.warning("  The app is open. The migration goes on; close the app if you see errors.")
-        if not _make_migration_snapshot():
-            log.error("  Schema migration not started, nothing was changed.")
-            log.error("  Please open the app to run the migration first.")
-            _close_daily_log()
-            return 1
-        os.environ["GARMIN_SCHEMA_MIGRATE"] = "1"
-        migrating = True
-
     # ── 8. Garmin sync ────────────────────────────────────────────────────────
     garmin_ok = _run_garmin_sync()
-
-    # ── 8b. After the unattended migration — warning only, the exit code is unchanged ─
-    if migrating:
-        os.environ.pop("GARMIN_SCHEMA_MIGRATE", None)
-        left = _count_outdated_summaries(base_dir)
-        if left:
-            log.warning(f"  {left} summary file(s) are still on an outdated schema after the migration.")
-            log.warning("  See the schema migration lines above; open the app and run Sync Garmin once to migrate them.")
 
     # ── 9. Context sync ───────────────────────────────────────────────────────
     context_ok = _run_context_sync(s)
@@ -941,9 +572,6 @@ def main() -> int:
         dash_ok = _run_dashboards(s)
     else:
         log.warning("  API error(s) detected — skipping dashboards.")
-
-    # ── 10.5. Export Data (optional, never affects exit code) ────────────────
-    _run_export(s)
 
     # ── 11. Exit ──────────────────────────────────────────────────────────────
     log.info("=" * 60)
@@ -959,23 +587,6 @@ def main() -> int:
         return 4
 
     if update_available:
-        auto_apply = bool(s.get("daily_update_auto_update", False))
-        is_t3 = frozen_paths.is_t3_standalone()
-        is_updatable_target = is_t3 or frozen_paths.is_t2_standard(__file__)
-        if auto_apply and is_updatable_target:
-            log.warning(f"  Update available: {update_available} — "
-                        f"applying automatically.")
-            try:
-                _apply_update_unattended(release_json, is_t3)
-                log.info("  Update handed off to updater_helper.ps1 — "
-                         "this process will now exit.")
-                _close_daily_log()
-                return 0
-            except RuntimeError as exc:
-                log.error(f"  Auto-update failed: {exc}")
-                _close_daily_log()
-                return 5
-
         log.warning("  All sync steps completed successfully.")
         log.warning(f"  Update available: {update_available}")
         _close_daily_log()
@@ -987,15 +598,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # v1.7.2.4 — lock file so the GUI (or this script's own auto-update
-    # path) can tell whether a daily_update run is currently in progress
-    # before attempting a self-update swap. Pure Path.home() I/O, no
-    # garmin_config dependency — safe this early, before ENVs are set.
-    process_status.write_lock("daily_update")
-    try:
-        exit_code = main()
-    finally:
-        process_status.clear_lock("daily_update")
+    exit_code = main()
     if exit_code != 0:
         print()
         input("Press Enter to close ...")

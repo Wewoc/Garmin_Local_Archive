@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 garmin_mirror.py
@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 #  Public entry point
 # ══════════════════════════════════════════════════════════════════════════════
 
-def run_mirror(source_dir: Path, container_path: Path, password: str, progress=None) -> dict:
+def run_mirror(source_dir: Path, container_path: Path, password: str) -> dict:
     """
     Creates an encrypted mirror container from source_dir.
 
@@ -39,9 +39,6 @@ def run_mirror(source_dir: Path, container_path: Path, password: str, progress=N
     source_dir     : Path — local BASE_DIR (master)
     container_path : Path — target .gla file path
     password       : str  — container password
-    progress       : callable(text) | None — (v1.7.6.2) gets the progress lines of
-                     garmin_container.lock() (every 10 % of the files read, each section packed,
-                     the write); None = no lines
 
     Returns
     -------
@@ -62,10 +59,7 @@ def run_mirror(source_dir: Path, container_path: Path, password: str, progress=N
     log.info(f"  mirror: {source_dir} → {container_path}")
 
     import garmin_container as _container
-    if progress is None:
-        result = _container.lock(source_dir, container_path, password)
-    else:
-        result = _container.lock(source_dir, container_path, password, progress=progress)
+    result = _container.lock(source_dir, container_path, password)
 
     log.info(
         f"  mirror done: {result.get('files_packed', 0)} files packed, "

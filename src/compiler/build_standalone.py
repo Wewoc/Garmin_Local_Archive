@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 build_standalone.py
@@ -21,17 +21,16 @@ Targets:
   Target 3.2 — Headless:   daily_update.exe                     (this script)
 """
 
-import hashlib
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import build_manifest as manifest
-import build_venv
 
 EMBEDDED_SCRIPTS  = manifest.EMBEDDED_SCRIPTS
-INFO_INCLUDE      = manifest.INFO_INCLUDE
+INFO_INCLUDE      = manifest.INFO_INCLUDE_T3
+RUNTIME_DEPS      = manifest.RUNTIME_DEPS
 
 SCRIPT_SIGNATURES = {
     **manifest.SCRIPT_SIGNATURES_BASE,
@@ -39,6 +38,29 @@ SCRIPT_SIGNATURES = {
     "daily_update.py":          ["def main"],
     "mcp_server.py":            ["def main"],
 }
+
+
+def check_dependencies(root: Path):
+    print("\n[1/3] Checking build dependencies ...")
+
+    try:
+        import PyInstaller
+        print(f"  ✓ PyInstaller {PyInstaller.__version__} already installed")
+    except ImportError:
+        print("  Installing PyInstaller ...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "pyinstaller"])
+        print("  ✓ PyInstaller installed")
+
+    print("\n  Checking runtime dependencies (must be installed for bundling) ...")
+    for pkg in RUNTIME_DEPS:
+        try:
+            import importlib.metadata
+            ver = importlib.metadata.version(pkg)
+            print(f"  ✓ {pkg} {ver}")
+        except Exception:
+            print(f"  Installing {pkg} ...")
+            subprocess.check_call([sys.executable, "-m", "pip", "install", pkg])
+            print(f"  ✓ {pkg} installed")
 
 
 def validate_scripts(root: Path):
@@ -109,8 +131,8 @@ def embed_dest(subfolder) -> str:
     return f"scripts/{subfolder}"
 
 
-def build_exe(root: Path, name: str, entry_point: Path, venv_python: Path,
-              windowed: bool = True, onedir: bool = False):
+def build_exe(root: Path, name: str, entry_point: Path, windowed: bool = True,
+              onedir: bool = False):
     print(f"\n  Building {name}.exe ...")
     print(f"  Entry point: {entry_point}")
     print(f"  Embedding {len(EMBEDDED_SCRIPTS)} scripts as data ...")
@@ -158,7 +180,7 @@ def build_exe(root: Path, name: str, entry_point: Path, venv_python: Path,
     packaging_flag = "--onedir" if onedir else "--onefile"
 
     cmd = [
-        str(venv_python), "-m", "PyInstaller",
+        sys.executable, "-m", "PyInstaller",
         packaging_flag,
         "--name", name,
         "--distpath", str(root),
@@ -185,8 +207,6 @@ def build_combined_zip(root: Path):
     ZIP layout (flat — all contents unpacked directly into the target folder):
         Garmin_Local_Archive_Standalone.exe
         daily_update.exe
-        mcp_server.exe
-        updater_helper.ps1
         _internal/
             ...
         info/
@@ -195,19 +215,11 @@ def build_combined_zip(root: Path):
             README.md
             README_APP.md
             daily_update_task.xml
-
-    Also writes Garmin_Local_Archive_Standalone.zip.sha256 next to the
-    ZIP (v1.7.2.4) — updater.prepare_update() refuses to auto-apply an
-    update whose release doesn't publish this file (fail closed,
-    Baustein 6/12). Upload BOTH files to the GitHub release, not just
-    the ZIP.
     """
-    zip_path      = root / "Garmin_Local_Archive_Standalone.zip"
-    checksum_path = root / "Garmin_Local_Archive_Standalone.zip.sha256"
+    zip_path  = root / "Garmin_Local_Archive_Standalone.zip"
     t31_dir   = root / "Garmin_Local_Archive_Standalone"   # --onedir output folder
     du_exe    = root / "daily_update.exe"
     mcp_exe   = root / "mcp_server.exe"
-    helper_ps1 = root / "updater_helper.ps1"
     info_dir  = root / "info"
 
     print("\n  Creating Garmin_Local_Archive_Standalone.zip (T3.1 + T3.2 + T3.3) ...")
@@ -220,9 +232,6 @@ def build_combined_zip(root: Path):
         sys.exit(1)
     if not mcp_exe.exists():
         print(f"  ✗ T3.3 EXE not found: {mcp_exe}")
-        sys.exit(1)
-    if not helper_ps1.exists():
-        print(f"  ✗ updater_helper.ps1 not found: {helper_ps1}")
         sys.exit(1)
 
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -238,31 +247,15 @@ def build_combined_zip(root: Path):
         # T3.3 — flat single EXE in ZIP root
         zf.write(mcp_exe, "mcp_server.exe")
 
-        # v1.7.2.4 — self-update helper, flat in ZIP root next to the EXEs.
-        # updater.prepare_update()/garmin_app_base.py::_start_update()/
-        # daily_update.py::_apply_update_unattended() all resolve it as
-        # exe_dir / "updater_helper.ps1" — same folder as the EXEs above.
-        zf.write(helper_ps1, "updater_helper.ps1")
-
         # Docs — flat info/ folder in ZIP root
         if info_dir.exists():
             for f in sorted(info_dir.iterdir()):
                 if f.name in INFO_INCLUDE:
                     zf.write(f, f"info/{f.name}")
 
-    # v1.7.2.4 — SHA256 of the finished ZIP, written alongside it. Plain
-    # hex digest, no filename prefix — matches what updater.prepare_update()
-    # already parses (it splits on whitespace and takes the first token,
-    # so either form would work, but there's no need for the second one).
-    digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-    checksum_path.write_text(digest, encoding="ascii")
-
     print(f"  -> {zip_path}")
-    print(f"  -> {checksum_path}")
-    print("  ZIP: flat layout — EXE + _internal/ + daily_update.exe + "
-          "mcp_server.exe + updater_helper.ps1 + info/")
-    print("  Upload BOTH Garmin_Local_Archive_Standalone.zip AND "
-          "Garmin_Local_Archive_Standalone.zip.sha256 to the GitHub release.")
+    print("  ZIP: flat layout — EXE + _internal/ + daily_update.exe + mcp_server.exe + info/")
+    print("  Upload Garmin_Local_Archive_Standalone.zip to GitHub release.")
 
 
 def main():
@@ -271,7 +264,7 @@ def main():
 
     root = Path(__file__).parent.parent   # compiler/ → src/
 
-    venv_python = build_venv.ensure_build_venv(root, step="1/3")
+    check_dependencies(root)
     validate_scripts(root)
 
     # info/ für ZIP aus docs/ befüllen
@@ -297,7 +290,6 @@ def main():
     build_exe(root,
               name="Garmin_Local_Archive_Standalone",
               entry_point=root / "garmin_app_standalone.py",
-              venv_python=venv_python,
               windowed=True,
               onedir=True)
     # --- T3.2: Headless — --onefile (Task Scheduler, startup time irrelevant) ---
@@ -305,7 +297,6 @@ def main():
     build_exe(root,
               name="daily_update",
               entry_point=root / "scheduler" / "daily_update.py",
-              venv_python=venv_python,
               windowed=False,
               onedir=False)
     # --- T3.3: MCP Server — --onefile (standalone process, no Python
@@ -320,14 +311,13 @@ def main():
     # sys.stderr invalid/None under Windows, and logging.basicConfig()
     # in clients/mcp_server.py writes to sys.stderr before any log
     # handler exists — an untested risk in this environment (no Windows
-    # build available here). Flip to windowed=True only after the maintainer
+    # build available here). Flip to windowed=True only after Timo
     # confirms on a real Windows T3.3 build that logging still starts
     # cleanly with no console. ---
     print("\n  --- T3.3: mcp_server.exe (--onefile) ---")
     build_exe(root,
               name="mcp_server",
               entry_point=root / "clients" / "mcp_server.py",
-              venv_python=venv_python,
               windowed=False,
               onedir=False)
 

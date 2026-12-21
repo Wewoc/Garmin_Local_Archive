@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 garmin_app.py
@@ -20,14 +20,14 @@ from pathlib import Path
 
 if getattr(sys, "frozen", False):
     _scripts = Path(sys.executable).parent / "scripts"
-    for _sub in ("garmin", "maps", "dashboards", "layouts", "context", "diary"):  # diary: DIARY v1.7.8
+    for _sub in ("garmin", "maps", "dashboards", "layouts", "context"):
         sys.path.insert(0, str(_scripts / _sub))
     sys.path.insert(0, str(_scripts / "app"))
     sys.path.insert(0, str(_scripts / "clients"))
     sys.path.insert(0, str(_scripts))
 else:
     _root = Path(__file__).parent
-    for _sub in ("garmin", "maps", "dashboards", "layouts", "context", "diary"):  # diary: DIARY v1.7.8
+    for _sub in ("garmin", "maps", "dashboards", "layouts", "context"):
         sys.path.insert(0, str(_root / _sub))
     sys.path.insert(0, str(_root / "app"))
     sys.path.insert(0, str(_root / "clients"))
@@ -35,7 +35,6 @@ else:
 from PyQt6.QtWidgets import QApplication
 
 from garmin_app_base import GarminApp as _GarminAppBase
-import garmin_app_controller as _controller
 
 
 # ── Script path helpers ────────────────────────────────────────────────────────
@@ -177,7 +176,10 @@ class GarminApp(_GarminAppBase):
                 elif not self._stopped_by_user:
                     self._dispatch(self._log,
                         f"✗ Exit code {proc.returncode} — check output above.")
-                    safe_env = _controller.snapshot_env(env)   # positive list (v1.7.9.2)
+                    safe_env = {
+                        k: v for k, v in env.items()
+                        if k.startswith("GARMIN_") and k != "GARMIN_PASSWORD"
+                    }
                     self._dispatch(self._log,
                         "   ENV snapshot: " + ", ".join(
                             f"{k}={v!r}" for k, v in sorted(safe_env.items())
@@ -270,13 +272,4 @@ if __name__ == "__main__":
 
     window = GarminApp()
     window.show()
-
-    if getattr(sys, "frozen", False):
-        # v1.7.2.4.1 — Startup-Handshake: signalisiert updater_helper.ps1
-        # nach einem Self-Update-Neustart, dass die GUI tatsächlich bis
-        # zum sichtbaren Fenster durchgelaufen ist. Kein Rollback-
-        # Mechanismus im Dev-Checkout, daher nur wenn frozen.
-        import updater
-        updater.write_success_flag(Path(sys.executable).parent)
-
     sys.exit(qapp.exec())

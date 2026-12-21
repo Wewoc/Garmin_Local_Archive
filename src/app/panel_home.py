@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 app/panel_home.py
@@ -24,13 +24,11 @@ Rules:
 """
 
 import json
-import logging
 import os
 from datetime import date
 from pathlib import Path
 
 import frozen_paths
-import qwebengine_hardening
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -41,10 +39,6 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-
-from .dialog_docs import DocViewerDialog
-
-log = logging.getLogger(__name__)
 
 
 class PanelHome(QWidget):
@@ -355,14 +349,13 @@ class PanelHome(QWidget):
         tab_lay.addLayout(dash_combo_row)
 
         self._dash_view = QWebEngineView()
-        qwebengine_hardening.harden(self._dash_view)
         self._dash_view.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._dash_view.setStyleSheet(f"background: {self._app.BG};")
         tab_lay.addWidget(self._dash_view)
 
         # Activity Log removed in v1.6 — quality info covered in fixed top area.
-        # Reserved for the FIT Pipeline (planned v1.8, see ROADMAP.md).
+        # Reserved for v1.7 FIT Pipeline.
 
     # ── Indicator ──────────────────────────────────────────────────────────────
 
@@ -412,8 +405,7 @@ class PanelHome(QWidget):
 
     def _on_daily_sync(self):
         """Daily Sync button handler. Main Thread only.
-        Gap check → optional dialog → Garmin Sync → Context Sync →
-        Create All → Export Data (if export_auto_run is set, v1.7.4)."""
+        Gap check → optional dialog → Garmin Sync → Context Sync → Create All."""
         gap = self._detect_gap()
         if gap > 7:
             dlg = QDialog(self._app)
@@ -476,13 +468,9 @@ class PanelHome(QWidget):
         def _on_all_done():
             self._daily_sync_btn.setEnabled(True)
 
-        def _on_dashboards_done():
-            self._app._panel_outputs._run_export_auto(
-                on_done=_on_all_done)
-
         def _on_context_done():
             self._app._panel_outputs._run_all_dashboards(
-                on_done=_on_dashboards_done)
+                on_done=_on_all_done)
 
         def _on_garmin_done():
             self._app._panel_outputs._run_context_sync(
@@ -493,24 +481,14 @@ class PanelHome(QWidget):
     # ── Mirror ─────────────────────────────────────────────────────────────────
 
     def _home_docs_dialog(self):
-        """Documentation button handler — Quickstart, User Guide or README App, shown in the
-        viewer of the app (v1.7.6.4). If the file cannot be read or the viewer fails, the file
-        goes to the default program as before."""
-        def _open(filename: str, title: str):
+        """Documentation button handler — opens Quickstart, User Guide or README."""
+        def _open(filename: str):
             path = frozen_paths.doc_path(filename)
             if path is None:
                 QMessageBox.warning(
                     self._app, "Documentation",
                     f"File not found: {filename}")
                 return
-            try:
-                text = Path(path).read_text(encoding="utf-8", errors="replace")
-                DocViewerDialog(self._app, title, text,
-                                markdown=filename.lower().endswith(".md")).show()
-                return
-            except Exception as e:
-                log.warning(f"Documentation viewer failed for {filename}: {type(e).__name__}: {e} "
-                            f"- opening it with the default program")
             try:
                 os.startfile(path)
             except Exception as e:
@@ -539,10 +517,10 @@ class PanelHome(QWidget):
         sep.setFixedHeight(1)
         lay.addWidget(sep)
 
-        for label, filename, doc_title in [
-            ("📋  Quickstart",  "QUICKSTART.txt", "Quickstart"),
-            ("📖  User Guide",  "USER_GUIDE.txt", "User Guide"),
-            ("📄  README App",  "README_APP.md",  "README App"),
+        for label, filename in [
+            ("📋  Quickstart",  "QUICKSTART.txt"),
+            ("📖  User Guide",  "USER_GUIDE.txt"),
+            ("📄  README App",  "README_APP.md"),
         ]:
             btn = QPushButton(label)
             btn.setFont(QFont("Segoe UI", 9))
@@ -551,8 +529,8 @@ class PanelHome(QWidget):
                 f"border: none; padding: 8px 14px; text-align: left; }}"
                 f"QPushButton:hover {{ background: {self._app.ACCENT2}; }}")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(
-                lambda checked, fn=filename, tt=doc_title: [dlg.accept(), _open(fn, tt)])
+            _fn = filename
+            btn.clicked.connect(lambda checked, fn=_fn: [dlg.accept(), _open(fn)])
             lay.addWidget(btn)
 
         sep2 = QFrame()

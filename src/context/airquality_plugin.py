@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 airquality_plugin.py
@@ -24,6 +24,7 @@ import garmin_config as cfg
 # ── Plugin identity ────────────────────────────────────────────────────────────
 
 NAME        = "airquality"
+DESCRIPTION = "Open-Meteo daily air quality data — PM2.5, PM10, European AQI, NO2, Ozone (daily mean from hourly)"
 
 # ── API ────────────────────────────────────────────────────────────────────────
 
@@ -55,14 +56,7 @@ AGGREGATION_MAP = {
 
 # ── Storage ────────────────────────────────────────────────────────────────────
 
-# v1.7.1.11 — renamed from CONTEXT_AIRQUALITY_DIR (now points at summary/).
-OUTPUT_DIR  = cfg.CONTEXT_AIRQUALITY_SUMMARY_DIR
-
-# Raw hourly-values output directory (v1.7.1.11) — one flat JSON array
-# per field per day, timestamped entries. Read via _series field names
-# in maps/airquality_map.py.
-RAW_OUTPUT_DIR = cfg.CONTEXT_AIRQUALITY_RAW_DIR
-
+OUTPUT_DIR  = cfg.CONTEXT_AIRQUALITY_DIR
 FILE_PREFIX = "airquality_"
 SOURCE_TAG  = "open-meteo-airquality"
 AGGREGATION = "daily_mean"

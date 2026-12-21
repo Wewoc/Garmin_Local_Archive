@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 garmin_app_controller.py
@@ -29,37 +29,6 @@ from datetime import date, timedelta
 from pathlib import Path
 
 log = logging.getLogger(__name__)
-
-
-# Retry window (days) of the garminconnect access, K2.2 (v1.7.9.1). Independently
-# duplicated (not imported) from garmin_config.py::INTRADAY_RETRY_WINDOW_DAYS: same
-# environment variable, same default, same int() parse — a static value, not logic;
-# the timer fast-paths below read quality_log.json directly (documented exception) and
-# this module imports garmin/ modules only lazily, never at module level. An equality
-# test (test_app_logic.py, with and without the variable set) holds both values together.
-INTRADAY_RETRY_WINDOW_DAYS = int(os.environ.get("GARMIN_INTRADAY_RETRY_WINDOW_DAYS", "130"))
-
-# Give-up limit of the catch-up (K2.3, v1.7.9.1): a day Garmin answered "nothing" this
-# many times (entry["empty_answers"], counted by the collector) is left out of the
-# timers' candidate lists. Independently duplicated (not imported) from
-# garmin_config.py::EMPTY_ANSWER_LIMIT — same reason as the window above; an
-# equality test (test_app_logic.py) holds both values together.
-EMPTY_ANSWER_LIMIT = 2
-
-
-def _gave_up(entry) -> bool:
-    """
-    True when the quality-log entry has reached the give-up limit of the catch-up.
-
-    Same rule as garmin_quality.empty_answer_count() / should_catch_up() (a table test
-    compares both): the counter counts only as a whole number, not a bool, above 0;
-    anything else (no key, None, text, float, negative, an entry that is no dict) reads
-    as 0. Given up means counter >= EMPTY_ANSWER_LIMIT. Never raises.
-    """
-    value = entry.get("empty_answers") if isinstance(entry, dict) else None
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        return value >= EMPTY_ANSWER_LIMIT
-    return False
 
 
 # ── ENV construction ───────────────────────────────────────────────────────────
@@ -112,79 +81,6 @@ def build_env_dict(s: dict, refresh_failed: bool = False) -> dict:
     env["GARMIN_SESSION_LOG_PREFIX"]  = "garmin"
     env["GARMIN_SYNC_DATES"]          = ""
     return env
-
-
-# ── ENV snapshot (positive list) ───────────────────────────────────────────────
-
-# The "ENV snapshot" line that the GUI writes to its log after a failed run (garmin_app.py) shows
-# only the names listed here. A positive list (v1.7.9.2): a new GARMIN_* variable, for example one
-# that carries a key, stays out of the snapshot until someone decides to list it. The set is every
-# full "GARMIN_..." string literal in the source under src/ (without tests, docs, coverage_out)
-# minus ENV_SNAPSHOT_HIDDEN; a guard test (test_app_logic.py) fails when a literal is in neither set.
-ENV_SNAPSHOT_HIDDEN = frozenset({
-    "GARMIN_PASSWORD",    # a secret
-    "GARMIN_EMAIL",       # personal; was hidden only by the GUI's own redaction, the snapshot gains nothing from it
-    "GARMIN_CONTEXT_LAT", # home coordinates, personal data (v1.7.9.2, P1b)
-    "GARMIN_CONTEXT_LON", # home coordinates, personal data (v1.7.9.2, P1b)
-})
-
-ENV_SNAPSHOT_SHOW = frozenset({
-    "GARMIN_ANALYSIS_HTML",
-    "GARMIN_ANALYSIS_JSON",
-    "GARMIN_BULK_DRYRUN",
-    "GARMIN_BULK_FIELD_BACKFILL",
-    "GARMIN_BULK_PHASES",
-    "GARMIN_BULK_REBUILD",
-    "GARMIN_CAPABILITY_SCAN",
-    "GARMIN_CAPABILITY_WINDOW_DAYS",
-    "GARMIN_DASHBOARD_FILE",
-    "GARMIN_DATE_FROM",
-    "GARMIN_DATE_TO",
-    "GARMIN_DAYS_BACK",
-    "GARMIN_DEVICE_REPAIR",
-    "GARMIN_EXPORT_FILE",
-    "GARMIN_IMPORT_PATH",
-    "GARMIN_INTRADAY_RETRY_WINDOW_DAYS",
-    "GARMIN_LOG_LEVEL",
-    "GARMIN_MAX_DAYS_PER_SESSION",
-    "GARMIN_MCP_BIND_HOST",
-    "GARMIN_MCP_DIARY_ENABLED",
-    "GARMIN_MCP_DIARY_EXPORT_ENABLED",
-    "GARMIN_MCP_EXTRA_ALLOWED_HOSTS",
-    "GARMIN_MCP_EXTRA_ALLOWED_HOSTS_ENABLED",
-    "GARMIN_MCP_HEADLESS",
-    "GARMIN_MCP_HTTP_PORT",
-    "GARMIN_MCP_LLM_BACKEND",
-    "GARMIN_OUTPUT_DIR",
-    "GARMIN_PREDICTION_CATCHUP",
-    "GARMIN_PREDICTION_REPAIR",
-    "GARMIN_PROFILE_AGE",
-    "GARMIN_PROFILE_SEX",
-    "GARMIN_REFRESH_FAILED",
-    "GARMIN_REQUEST_DELAY_MAX",
-    "GARMIN_REQUEST_DELAY_MIN",
-    "GARMIN_RESTING_HR_REPAIR",
-    "GARMIN_SCHEMA_MIGRATE",
-    "GARMIN_SESSION_LOG_PREFIX",
-    "GARMIN_SOURCE_BACKFILL",
-    "GARMIN_STEPS_BACKFILL",
-    "GARMIN_SYNC_DATES",
-    "GARMIN_SYNC_END",
-    "GARMIN_SYNC_FALLBACK",
-    "GARMIN_SYNC_MODE",
-    "GARMIN_SYNC_START",
-    "GARMIN_TIMESERIES_FILE",
-    "GARMIN_TRACK_MIGRATION",
-})
-
-
-def snapshot_env(env: dict) -> dict:
-    """
-    The part of an environment that the "ENV snapshot" log line may show: only the names in
-    ENV_SNAPSHOT_SHOW (and never one in ENV_SNAPSHOT_HIDDEN) that are in env, with their values.
-    Every other name is left out. Pure: env is not changed.
-    """
-    return {k: v for k, v in env.items() if k in ENV_SNAPSHOT_SHOW and k not in ENV_SNAPSHOT_HIDDEN}
 
 
 # ── Migration ──────────────────────────────────────────────────────────────────
@@ -245,15 +141,9 @@ def get_source_stats(s: dict) -> dict:
     Analog to timer_run_repair / timer_run_bulk_recheck — read-only analytical
     fast-path. No mutation, no QUALITY_LOCK required.
 
-    Independent values:
+    Two independent values:
       total   — all garmin_source_*.json files in source/ (no time limit)
-      present — source files whose date falls within the retry window
-                (INTRADAY_RETRY_WINDOW_DAYS calendar days back from today)
-      window  — the retry window itself (INTRADAY_RETRY_WINDOW_DAYS), K2.6
-      given_up — quality-log entries the catch-up gave up (counter at the
-                limit) whose quality is not "high", all days, not only the
-                window (K2.6). Read from quality_log.json on its own, so it
-                does not depend on source/ being there.
+      present — source files whose date falls within the last 180 calendar days
 
     Parameters
     ----------
@@ -262,12 +152,9 @@ def get_source_stats(s: dict) -> dict:
     Returns
     -------
     dict with keys:
-      total    : int — all source files in source/ (0 if source/ absent)
-      present  : int — source files within the retry window
-      window   : int — the retry window in days
-      given_up : int — given-up days (0 when the log is missing or unreadable)
+      total   : int — all source files in source/ (0 if source/ absent)
+      present : int — source files within last 180 calendar days
     """
-    given_up = _count_given_up(s)
     try:
         from datetime import date, timedelta
 
@@ -275,10 +162,9 @@ def get_source_stats(s: dict) -> dict:
         source_dir = base_dir / "garmin_data" / "source"
 
         if not source_dir.exists():
-            return {"total": 0, "present": 0,
-                    "window": INTRADAY_RETRY_WINDOW_DAYS, "given_up": given_up}
+            return {"total": 0, "present": 0}
 
-        cutoff  = date.today() - timedelta(days=INTRADAY_RETRY_WINDOW_DAYS)
+        cutoff  = date.today() - timedelta(days=180)
         total   = 0
         present = 0
 
@@ -292,33 +178,10 @@ def get_source_stats(s: dict) -> dict:
             except ValueError:
                 pass
 
-        return {"total": total, "present": present,
-                "window": INTRADAY_RETRY_WINDOW_DAYS, "given_up": given_up}
+        return {"total": total, "present": present}
 
     except Exception:
-        return {"total": 0, "present": 0,
-                "window": INTRADAY_RETRY_WINDOW_DAYS, "given_up": 0}
-
-
-def _count_given_up(s: dict) -> int:
-    """
-    Number of quality-log entries the catch-up gave up (K2.6): counter at the limit
-    (_gave_up) and quality not "high" — a day that was filled in the meantime does not
-    count. All days of the log, no age window.
-
-    INTENTIONAL DIRECT READ of quality_log.json, same fast-path and same documented
-    exception as the timer functions (read-only, no QUALITY_LOCK). Never raises: a
-    missing, unreadable or malformed log reads as 0.
-    """
-    try:
-        log_file = Path(s.get("base_dir", "")).expanduser() / "garmin_data" / "log" / "quality_log.json"
-        if not log_file.exists():
-            return 0
-        data = json.loads(log_file.read_text(encoding="utf-8"))
-        return sum(1 for e in data.get("days", [])
-                   if _gave_up(e) and e.get("quality", e.get("category", "")) != "high")
-    except Exception:
-        return 0
+        return {"total": 0, "present": 0}
 
 
 def rename_unknown_device(s: dict, new_name: str) -> dict:
@@ -348,36 +211,6 @@ def rename_unknown_device(s: dict, new_name: str) -> dict:
         with quality.QUALITY_LOCK:
             data    = quality._load_quality_log()
             updated = quality.set_unknown_device_name(data, new_name)
-            if updated:
-                quality._save_quality_log(data)
-                quality.save_device_table(data)
-
-        return {"updated": updated}
-    except Exception as e:
-        return {"updated": 0, "error": str(e)}
-
-
-def rename_device(s: dict, device_id: str, new_name: str) -> dict:
-    """
-    Names one device by its id (v1.7.6.9): sets device_name on all quality_log
-    entries whose device_id is `device_id` and persists quality_log.json +
-    device_table.json. Only the name changes, no entry is assigned to another
-    device. Same lock and write delegation as rename_unknown_device().
-
-    Returns {"updated": int} on success (0 if quality_log.json is missing or no
-    entry matched), or {"updated": 0, "error": str} on failure.
-    Never raises — caller (View) decides what to do with the result.
-    """
-    try:
-        import garmin_quality as quality
-        base_dir = Path(s.get("base_dir", "")).expanduser()
-        log_path = base_dir / "garmin_data" / "log" / "quality_log.json"
-        if not log_path.exists():
-            return {"updated": 0}
-
-        with quality.QUALITY_LOCK:
-            data    = quality._load_quality_log()
-            updated = quality.set_device_name(data, device_id, new_name)
             if updated:
                 quality._save_quality_log(data)
                 quality.save_device_table(data)
@@ -500,15 +333,6 @@ def check_connection(s: dict, callbacks: dict) -> None:
 
 # ── Timer calculations ─────────────────────────────────────────────────────────
 
-# Give-up threshold for per-field backfill candidate filters — mirrors
-# bulk_recheck's "attempts >= 2 -> recheck=False" pattern. Generic, shared
-# across any timer_run_*_backfill that tracks failures via
-# quality.record_field_backfill_failure()'s entry["field_backfill_attempts"]
-# dict (steps_backfill today; intended for the planned bulk structural
-# backfill mode too) — not steps-specific.
-FIELD_BACKFILL_ATTEMPT_LIMIT = 2
-
-
 def timer_run_repair(s: dict) -> list | None:
     """Returns list of date objects with quality='failed'. None if empty."""
     try:
@@ -527,8 +351,7 @@ def timer_run_repair(s: dict) -> list | None:
         days = []
         for e in entries:
             q = e.get("quality", e.get("category", ""))
-            # a day given up by the catch-up (K2.3) is no repair candidate any more
-            if q == "failed" and e.get("recheck", True) and not _gave_up(e):
+            if q == "failed" and e.get("recheck", True):
                 try:
                     days.append(date.fromisoformat(e["date"]))
                 except (ValueError, KeyError):
@@ -539,7 +362,7 @@ def timer_run_repair(s: dict) -> list | None:
 
 
 def timer_run_bulk_recheck(s: dict) -> list | None:
-    """Returns bulk-source days within the retry window, oldest first. None if empty."""
+    """Returns bulk-source days within last 180 days, oldest first. None if empty."""
     try:
         # INTENTIONAL DIRECT READ — read-only analytical fast-path.
         # No mutation, no ownership transfer, no QUALITY_LOCK required.
@@ -552,11 +375,10 @@ def timer_run_bulk_recheck(s: dict) -> list | None:
         if not log_file.exists():
             return None
         data   = json.loads(log_file.read_text(encoding="utf-8"))
-        cutoff = date.today() - timedelta(days=INTRADAY_RETRY_WINDOW_DAYS)
+        cutoff = date.today() - timedelta(days=180)
         days = []
         for e in data.get("days", []):
-            # a day given up by the catch-up (K2.3) is no recheck candidate any more
-            if e.get("source") == "bulk" and e.get("recheck", False) and not _gave_up(e):
+            if e.get("source") == "bulk" and e.get("recheck", False):
                 try:
                     d = date.fromisoformat(e["date"])
                     if d >= cutoff:
@@ -570,7 +392,7 @@ def timer_run_bulk_recheck(s: dict) -> list | None:
 
 
 def timer_run_quality(s: dict) -> list | None:
-    """Returns standard-quality days with recheck=True (non-bulk, within the retry window). None if empty.
+    """Returns standard-quality days with recheck=True (non-bulk, ≤180 days). None if empty.
 
     v1.5.7: 'low' label removed. standard + recheck=True is the equivalent:
     Garmin delivered no intraday on first fetch — retry window still open.
@@ -589,14 +411,13 @@ def timer_run_quality(s: dict) -> list | None:
             return None
         data    = json.loads(failed_file.read_text(encoding="utf-8"))
         entries = data.get("days", [])
-        cutoff  = date.today() - timedelta(days=INTRADAY_RETRY_WINDOW_DAYS)
+        cutoff  = date.today() - timedelta(days=180)
         days = []
         for e in entries:
             q = e.get("quality", e.get("category", ""))
             if (q == "standard"
                     and e.get("recheck", False)
-                    and e.get("source", "") != "bulk"
-                    and not _gave_up(e)):      # given up by the catch-up (K2.3)
+                    and e.get("source", "") != "bulk"):
                 try:
                     d = date.fromisoformat(e["date"])
                     if d >= cutoff:
@@ -610,7 +431,7 @@ def timer_run_quality(s: dict) -> list | None:
 
 
 def timer_run_source_backfill(s: dict) -> list | None:
-    """Returns API days within the retry window that have no source/ file. None if empty.
+    """Returns API days within last 180 days that have no source/ file. None if empty.
 
     Called by the Background Timer source_backfill mode. Returns up to 30
     candidates, oldest first — the timer picks min_days..max_days from this list
@@ -630,7 +451,7 @@ def timer_run_source_backfill(s: dict) -> list | None:
             return None
         source_dir = Path(s["base_dir"]) / "garmin_data" / "source"
         data   = json.loads(log_file.read_text(encoding="utf-8"))
-        cutoff = date.today() - timedelta(days=INTRADAY_RETRY_WINDOW_DAYS)
+        cutoff = date.today() - timedelta(days=180)
         days = []
         for e in data.get("days", []):
             if e.get("source") != "api":
@@ -654,31 +475,22 @@ def timer_run_source_backfill(s: dict) -> list | None:
 
 
 def timer_run_steps_backfill(s: dict) -> list | None:
-    """Returns high-quality API days missing the 'steps' field. None if empty.
+    """Returns high-quality API days within the Steps backfill window that
+    are missing the 'steps' field. None if empty.
 
     Called by the Background Timer steps_backfill mode — lowest priority,
     runs after Bulk Recheck, Repair, Quality, Fill, and Source Backfill are
     all exhausted. Returns candidates oldest first; the timer picks
     min_days..max_days per cycle via days[:n_days] (same as source_backfill).
 
-    No age cutoff (removed — the previous 140-day "~135-day empirically
-    measured Garmin intraday degradation cutoff" assumption was disproven
-    for this specific field: a live re-fetch of a 2.7-year-old bulk day
-    recovered a full steps array; see
-    changelog/anchor_delivery_bulk-api-backfill-diagnose.md). Instead,
-    self-termination for a permanently-failing day is handled by
-    FIELD_BACKFILL_ATTEMPT_LIMIT: once entry["field_backfill_attempts"]
-    ["steps"] (incremented by quality.record_field_backfill_failure() on
-    each failed _run_steps_backfill() attempt) reaches the limit, the day
-    is excluded regardless of age.
+    Window is capped at STEPS_BACKFILL_WINDOW_DAYS (140) — a margin above the
+    ~134-day empirically measured Garmin intraday degradation cutoff. Beyond
+    that window Garmin itself no longer returns intraday data for any field,
+    so there is nothing left to recover regardless of this window's size.
 
-    Self-terminating on success by construction: once a day is backfilled,
-    fields["steps"] becomes "high" and it naturally drops out of this
-    filter on the next scan — no separate completion marker is needed.
-    A day can have fields["steps"] == "medium" (daily total present,
-    intraday absent — see assess_quality_fields()) without ever having
-    been backfilled; checking for "high" specifically (not mere key
-    presence) is what keeps those days eligible.
+    Self-terminating by construction: once a day is backfilled, "steps"
+    appears in its fields dict and it naturally drops out of this filter on
+    the next scan — no separate completion marker is needed.
 
     INTENTIONAL DIRECT READ — read-only analytical fast-path.
     No mutation, no ownership transfer, no QUALITY_LOCK required.
@@ -688,11 +500,14 @@ def timer_run_steps_backfill(s: dict) -> list | None:
     adding one would inflate the module into a query gateway.
     Documented exception: see REFERENCE_GARMIN.md § Documented Exceptions.
     """
+    STEPS_BACKFILL_WINDOW_DAYS = 140
+
     try:
         log_file = Path(s["base_dir"]) / "garmin_data" / "log" / "quality_log.json"
         if not log_file.exists():
             return None
-        data = json.loads(log_file.read_text(encoding="utf-8"))
+        data   = json.loads(log_file.read_text(encoding="utf-8"))
+        cutoff = date.today() - timedelta(days=STEPS_BACKFILL_WINDOW_DAYS)
         days = []
         for e in data.get("days", []):
             if e.get("quality") != "high":
@@ -700,10 +515,7 @@ def timer_run_steps_backfill(s: dict) -> list | None:
             if e.get("source") != "api":
                 continue
             fields = e.get("fields") or {}
-            if fields.get("steps") == "high":
-                continue
-            attempts = (e.get("field_backfill_attempts") or {}).get("steps", 0)
-            if attempts >= FIELD_BACKFILL_ATTEMPT_LIMIT:
+            if "steps" in fields:
                 continue
             date_str = e.get("date")
             if not date_str:
@@ -712,85 +524,7 @@ def timer_run_steps_backfill(s: dict) -> list | None:
                 d = date.fromisoformat(date_str)
             except ValueError:
                 continue
-            days.append(d)
-        days.sort()
-        return days if days else None
-    except Exception:
-        return None
-
-
-# Structural fields garmin_import.load_bulk() never extracts from a Garmin
-# bulk export, regardless of the day's age — see
-# changelog/anchor_delivery_bulk-api-backfill-diagnose.md. Independently
-# duplicated (not imported) in garmin_collector.py::BULK_GAP_FIELDS — a
-# static field-name list, not logic; app/ intentionally does not import
-# garmin/ modules (Layer 3 boundary, see this module's own docstring).
-BULK_GAP_FIELDS = (
-    "hrv", "spo2", "body_battery", "respiration",
-    "training_status", "race_predictions", "max_metrics",
-)
-
-
-def timer_run_bulk_field_backfill(s: dict) -> list | None:
-    """Returns source="bulk" days missing at least one structural gap
-    field. None if empty.
-
-    Called by the Background Timer bulk_field_backfill mode — lowest
-    priority, runs after Bulk Recheck, Repair, Quality, Fill, Source
-    Backfill, and Steps Backfill are all exhausted. Returns candidates
-    oldest first; the timer picks min_days..max_days per cycle via
-    days[:n_days] (same as source_backfill/steps_backfill).
-
-    Targets a different gap than timer_run_bulk_recheck(): that function
-    addresses the retry window for intraday upgrades
-    (INTRADAY_RETRY_WINDOW_DAYS). This function
-    addresses a structural gap in garmin_import.load_bulk() itself — it
-    never extracts hrv, spo2, body_battery, respiration, training_status,
-    race_predictions, or max_metrics from a bulk export, regardless of the
-    day's age. No age cutoff, no dependency on the day's `recheck` flag.
-
-    Self-terminating per field, not per day: a day stays a candidate as
-    long as at least one BULK_GAP_FIELDS entry is both != "high" and has
-    not yet reached FIELD_BACKFILL_ATTEMPT_LIMIT failed attempts
-    (field_backfill_attempts, tracked by quality.record_field_backfill_failures()
-    — the batched sibling of the record_field_backfill_failure() mechanism
-    timer_run_steps_backfill() uses; same underlying field, one call per
-    day here instead of one per field). A field Garmin genuinely never
-    returns for this device/period (e.g. no SpO2 sensor) gives up on its
-    own without blocking the other six fields, or the day as a whole.
-
-    INTENTIONAL DIRECT READ — read-only analytical fast-path.
-    No mutation, no ownership transfer, no QUALITY_LOCK required.
-    os.replace() atomicity guarantees reader sees either the old or the
-    new complete file — never a partial write.
-    garmin_quality provides no filtered-list API for these queries;
-    adding one would inflate the module into a query gateway.
-    Documented exception: see REFERENCE_GARMIN.md § Documented Exceptions.
-    """
-    try:
-        log_file = Path(s["base_dir"]) / "garmin_data" / "log" / "quality_log.json"
-        if not log_file.exists():
-            return None
-        data = json.loads(log_file.read_text(encoding="utf-8"))
-        days = []
-        for e in data.get("days", []):
-            if e.get("source") != "bulk":
-                continue
-            fields   = e.get("fields") or {}
-            attempts = e.get("field_backfill_attempts") or {}
-            needs_backfill = any(
-                fields.get(f) != "high"
-                and attempts.get(f, 0) < FIELD_BACKFILL_ATTEMPT_LIMIT
-                for f in BULK_GAP_FIELDS
-            )
-            if not needs_backfill:
-                continue
-            date_str = e.get("date")
-            if not date_str:
-                continue
-            try:
-                d = date.fromisoformat(date_str)
-            except ValueError:
+            if d < cutoff:
                 continue
             days.append(d)
         days.sort()
@@ -865,3 +599,16 @@ def check_integrity(s: dict) -> dict:
         reason = f"check_integrity: setup or check failed: {e}"
         log.warning(f"  {reason}")
         return {"missing_days": [], "no_backup": [], "total_checked": 0, "error": reason}
+
+
+def check_mirror(s: dict) -> bool:
+    """
+    Returns True if the configured mirror_dir is reachable.
+    Returns False on any failure or if mirror_dir is not set.
+    """
+    try:
+        import garmin_mirror as _mirror
+        mirror_dir = s.get("mirror_dir", "").strip()
+        return _mirror.is_reachable(mirror_dir)
+    except Exception:
+        return False

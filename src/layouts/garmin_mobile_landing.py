@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 layouts/garmin_mobile_landing.py
@@ -26,9 +26,7 @@ import logging
 from datetime import datetime
 from pathlib import Path
 
-import atomic_io as aio
 import garmin_config as cfg
-import theme
 
 log = logging.getLogger(__name__)
 
@@ -68,12 +66,6 @@ def write_index_html(base_dir: Path | None = None) -> bool:
             return False
 
         # ── Read device_table ─────────────────────────────────────────────────
-        # INTENTIONAL DIRECT READ — read-only, no QUALITY_LOCK required (see
-        # module docstring above). device_table.json is written atomically
-        # (atomic_io: temp file + os.replace) in garmin/quality/_io.py::save_device_table(),
-        # so this read always sees either the old or the new complete file,
-        # never a partial write. Documented exception: see
-        # REFERENCE_GARMIN.md § Documented Exceptions.
         device_table = []
         if dt_path.exists():
             try:
@@ -140,18 +132,15 @@ def write_index_html(base_dir: Path | None = None) -> bool:
             return ""
 
         dash_mobile = _read_dash("health_garmin_mobile.html")
-        # Actual filename on disk, not "sleep_dashboard.html" (the intended
-        # name, still shown in the UI label below) — dash_runner.py's
-        # html_complex format-key resolution writes it under the specialist
-        # module's own filename instead. Tracked separately, not fixed here.
-        dash_sleep  = _read_dash("sleep_garmin_html-xls_dash.html")
+        dash_sleep  = _read_dash("sleep_dashboard.html")
 
         # ── Render and write index.html atomically ────────────────────────────
+        out_dir.mkdir(parents=True, exist_ok=True)
         html_content = _render_html(status, dash_mobile, dash_sleep)
         html_path    = out_dir / "index.html"
-        # atomic_io: index.html.tmp, then os.replace; creates dashboards/. A page that is made again at every start
-        # needs no fsync and no retry; the .tmp is removed on a failure.
-        aio.write_atomic(html_path, html_content)
+        tmp_path     = out_dir / "index.html.tmp"
+        tmp_path.write_text(html_content, encoding="utf-8")
+        tmp_path.replace(html_path)
         log.info("write_index_html: index.html written")
         return True
 
@@ -191,21 +180,10 @@ def _render_html(status: dict, dash_mobile: str = "", dash_sleep: str = "") -> s
     Both are embedded as hidden <div> blocks — no external file references needed.
     Works with file:// protocol (OneDrive mobile viewer compatible).
     """
-    # "<" escaped so a value containing "</script>" cannot end the script block
-    status_json   = json.dumps(status, ensure_ascii=False, indent=2).replace("<", "\\u003c")
+    status_json   = json.dumps(status, ensure_ascii=False, indent=2)
     html = _HTML_TEMPLATE.replace("__STATUS_JSON_PLACEHOLDER__", status_json)
     html = html.replace("__DASH_MOBILE_PLACEHOLDER__",  dash_mobile)
     html = html.replace("__DASH_SLEEP_PLACEHOLDER__",   dash_sleep)
-    html = html.replace("__THEME_BG__",      theme.BG)
-    html = html.replace("__THEME_BG2__",     theme.BG2)
-    html = html.replace("__THEME_BG3__",     theme.BG3)
-    html = html.replace("__THEME_ACCENT__",  theme.ACCENT)
-    html = html.replace("__THEME_ACCENT2__", theme.ACCENT2)
-    html = html.replace("__THEME_TEXT__",    theme.TEXT)
-    html = html.replace("__THEME_TEXT2__",   theme.TEXT2)
-    html = html.replace("__THEME_GREEN__",   theme.GREEN)
-    html = html.replace("__THEME_YELLOW__",  theme.YELLOW)
-    html = html.replace("__THEME_RED__",     theme.RED)
     return html
 
 
@@ -217,16 +195,16 @@ _HTML_TEMPLATE = r"""<!DOCTYPE html>
 <title>🦄 GLA — Archive Overview</title>
 <style>
   :root {
-    --bg:      __THEME_BG__;
-    --bg2:     __THEME_BG2__;
-    --bg3:     __THEME_BG3__;
-    --accent:  __THEME_ACCENT__;
-    --accent2: __THEME_ACCENT2__;
-    --text:    __THEME_TEXT__;
-    --text2:   __THEME_TEXT2__;
-    --green:   __THEME_GREEN__;
-    --yellow:  __THEME_YELLOW__;
-    --red:     __THEME_RED__;
+    --bg:      #12101f;
+    --bg2:     #1a1729;
+    --bg3:     #231f38;
+    --accent:  #a259f7;
+    --accent2: #6e3fcf;
+    --text:    #eaeaea;
+    --text2:   #a0a0b0;
+    --green:   #4ecca3;
+    --yellow:  #f5a623;
+    --red:     #e94560;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html { background: var(--bg); }
@@ -395,16 +373,16 @@ window.__GLA_STATUS__ = __STATUS_JSON_PLACEHOLDER__;
 </div>
 
 <!-- ── Inline dashboard embeds (shown on demand, hidden by default) ────── -->
-<div id="view-mobile" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:var(--bg); z-index:100; overflow:auto;">
+<div id="view-mobile" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:#12101f; z-index:100; overflow:auto;">
   <div style="position:fixed; top:8px; right:12px; z-index:200;">
-    <button onclick="hideDash()" style="background:var(--accent); color:#fff; border:none; border-radius:4px; padding:6px 14px; font-size:13px; cursor:pointer;">✕ zurück</button>
+    <button onclick="hideDash()" style="background:#a259f7; color:#fff; border:none; border-radius:4px; padding:6px 14px; font-size:13px; cursor:pointer;">✕ zurück</button>
   </div>
   <div id="content-mobile">__DASH_MOBILE_PLACEHOLDER__</div>
 </div>
 
-<div id="view-sleep" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:var(--bg); z-index:100; overflow:auto;">
+<div id="view-sleep" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:#12101f; z-index:100; overflow:auto;">
   <div style="position:fixed; top:8px; right:12px; z-index:200;">
-    <button onclick="hideDash()" style="background:var(--accent); color:#fff; border:none; border-radius:4px; padding:6px 14px; font-size:13px; cursor:pointer;">✕ zurück</button>
+    <button onclick="hideDash()" style="background:#a259f7; color:#fff; border:none; border-radius:4px; padding:6px 14px; font-size:13px; cursor:pointer;">✕ zurück</button>
   </div>
   <div id="content-sleep">__DASH_SLEEP_PLACEHOLDER__</div>
 </div>
@@ -449,11 +427,6 @@ function hideDash() {
     var el = document.getElementById(id);
     if (el) el.style.color = color;
   }
-  function esc(v) {
-    return String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;")
-                    .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
-                    .replace(/'/g, "&#39;");
-  }
 
   setText("generated", "Generated: " + (s.generated || "—"));
 
@@ -481,7 +454,7 @@ function hideDash() {
       tr.innerHTML =
         "<td>" + (row.date_from || "") + "</td>" +
         "<td>" + (row.date_to   || "") + "</td>" +
-        "<td class='name'>" + esc(row.name || "") + "</td>" +
+        "<td class='name'>" + (row.name || "") + "</td>" +
         "<td class='hi'>"  + (row.days_high     || "") + "</td>" +
         "<td class='r'>"   + (row.days_standard  || "") + "</td>" +
         "<td class='r'>"   + (row.days_total     || "") + "</td>";

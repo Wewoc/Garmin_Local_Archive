@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 test_build_output.py — Garmin Local Archive — Build Output Validation
@@ -30,10 +30,34 @@ from pathlib import Path
 _ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(_ROOT))
 sys.path.insert(0, str(_ROOT / "compiler"))
-sys.path.insert(0, str(Path(__file__).parent))
 
 import build_manifest as manifest
-from support import check, skip, section, summary
+
+# ── Results tracking ───────────────────────────────────────────────────────────
+_pass = 0
+_fail = 0
+_skip = 0
+_failures = []
+
+def check(name, condition):
+    global _pass, _fail
+    if condition:
+        _pass += 1
+        print(f"  ✓  {name}")
+    else:
+        _fail += 1
+        _failures.append(name)
+        print(f"  ✗  {name}")
+
+def skip(name, reason):
+    global _skip
+    _skip += 1
+    print(f"  –  {name}  (skipped: {reason})")
+
+def section(title):
+    print(f"\n{'─' * 55}")
+    print(f"  {title}")
+    print(f"{'─' * 55}")
 
 # ── Build root ─────────────────────────────────────────────────────────────────
 # Both build targets write output to the project root (--distpath = root)
@@ -41,16 +65,12 @@ _BUILD_ROOT  = _ROOT
 _SCRIPTS_DIR = _BUILD_ROOT / "scripts"
 _T2_EXE      = _BUILD_ROOT / "Garmin_Local_Archive.exe"
 _T2_ZIP      = _BUILD_ROOT / "Garmin_Local_Archive.zip"
-_T2_CHECKSUM = _BUILD_ROOT / "Garmin_Local_Archive.zip.sha256"
 _T3_DIR      = _BUILD_ROOT / "Garmin_Local_Archive_Standalone"         # --onedir folder
 _T3_EXE      = _T3_DIR / "Garmin_Local_Archive_Standalone.exe"         # EXE inside folder
 _T3_ZIP      = _BUILD_ROOT / "Garmin_Local_Archive_Standalone.zip"
-_T3_CHECKSUM = _BUILD_ROOT / "Garmin_Local_Archive_Standalone.zip.sha256"
-_MCP_EXE     = _BUILD_ROOT / "mcp_server.exe"                          # T3.3 (--onefile)
 
-_T2_BUILT  = _T2_EXE.exists()
-_T3_BUILT  = _T3_DIR.exists() and _T3_EXE.exists()                     # onedir: folder + EXE
-_MCP_BUILT = _MCP_EXE.exists()
+_T2_BUILT = _T2_EXE.exists()
+_T3_BUILT = _T3_DIR.exists() and _T3_EXE.exists()                      # onedir: folder + EXE
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  1. build_manifest — Konsistenz
@@ -101,102 +121,6 @@ check("HIDDEN_IMPORTS_COMMON and HIDDEN_IMPORTS_T3_EXTRA don't overlap",
 for _dep in ("curl_cffi", "curl_cffi.requests", "ua_generator", "openpyxl.cell._writer"):
     check(f"HIDDEN_IMPORTS_COMMON contains known lazy dep: {_dep}",
           _dep in manifest.HIDDEN_IMPORTS_COMMON)
-
-# ── v1.7.6: sqlite3 in the T2 GUI process ──────────────────────────────────────
-# The automatic export loads exports/export_runner.py inside the GUI process
-# (app/outputs/export_auto.py); the runner imports mcp_update -> mcp_sql -> sqlite3. A T2
-# EXE without sqlite3 answered "No module named 'sqlite3'" and wrote no export (found in a
-# real sync, 2026-10-17). T2 builds from HIDDEN_IMPORTS_COMMON only, T3 from COMMON + T3_EXTRA.
-for _dep in ("sqlite3", "_sqlite3"):
-    check(f"HIDDEN_IMPORTS_COMMON contains {_dep} (T2 GUI process: the automatic export needs it)",
-          _dep in manifest.HIDDEN_IMPORTS_COMMON)
-    check(f"{_dep} is in the T3 list too (COMMON + T3_EXTRA), and listed once",
-          (manifest.HIDDEN_IMPORTS_COMMON + manifest.HIDDEN_IMPORTS_T3_EXTRA).count(_dep) == 1)
-
-# ── v1.7.6: standard-library modules only the bulk import uses ────────────────
-# The scripts under garmin/ are loose files, PyInstaller does not analyse them: a
-# standard-library module that no other part of the app imports is in the frozen T3
-# process only by luck. HIDDEN_IMPORTS_T3_EXTRA already does this for sqlite3.
-import ast
-_stdlib = set(sys.stdlib_module_names) - {"__future__"}
-
-
-def _imports(path):
-    found = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            found |= {a.name.split(".")[0] for a in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            found.add(node.module.split(".")[0])
-    return found & _stdlib
-
-
-_scripts = [n for n in manifest.SHARED_SCRIPTS + ["garmin_app.py", "garmin_app_standalone.py"] if n.endswith(".py")]
-_bulk_scripts = [n for n in _scripts if Path(n).name.startswith("garmin_bulk_")]
-_other_std = set().union(*(_imports(_ROOT / n) for n in _scripts if n not in _bulk_scripts))
-_bulk_only = set().union(*(_imports(_ROOT / n) for n in _bulk_scripts)) - _other_std
-_BULK_STDLIB = {"array", "bisect", "dataclasses", "tempfile"}      # tempfile is also used by garmin_app_base.py; listed anyway
-check("bulk import: the seven bulk scripts are found (fit reader, export scanner, normalizer, writer, import, daily-values import, rebuild)", len(_bulk_scripts) == 7)
-check("bulk import: the modules only the bulk scripts import are array and bisect — "
-      "a new standard-library import in a bulk script must be looked at and listed in HIDDEN_IMPORTS_T3_EXTRA "
-      "(dataclasses is used by the bulk scripts too, but garmin_backup_common imports it since v1.7.6.2, so it is no longer 'only bulk'; "
-      "it stays in the list below)",
-      _bulk_only == {"array", "bisect"} and _bulk_only <= _BULK_STDLIB)
-check("bulk import: dataclasses is imported by a bulk script and stays listed in HIDDEN_IMPORTS_T3_EXTRA",
-      any("dataclasses" in _imports(_ROOT / n) for n in _bulk_scripts) and "dataclasses" in manifest.HIDDEN_IMPORTS_T3_EXTRA)
-for _dep in sorted(_BULK_STDLIB):
-    check(f"HIDDEN_IMPORTS_T3_EXTRA contains a module the bulk import needs: {_dep}",
-          _dep in manifest.HIDDEN_IMPORTS_T3_EXTRA)
-    check(f"bulk import: {_dep} is not in HIDDEN_IMPORTS_COMMON (T2 runs the collector with the Python of the target)",
-          _dep not in manifest.HIDDEN_IMPORTS_COMMON)
-
-# ── v1.7.6: signatures of the new entry points ────────────────────────────────
-check("signature: garmin_collector lists the bulk import phases and the quality-log marking",
-      {"def _run_bulk_import", "def _mark_bulk_days", "def _apply_bulk_marks", "def _run_bulk_mark_catch_up",
-       "def _run_bulk_backup", "def _finish_aggregates", "def _apply_aggregates"}
-      <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_collector.py"]))
-check("signature: the old garmin_collector entries are all still there",
-      {"def main", "def run_import", "def _run_resting_hr_repair", "def run_capability_scan"} <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_collector.py"]))
-check("signature: garmin_collector lists the track migration step (v1.7.6.3)",
-      "def _run_track_migration" in manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_collector.py"])
-check("signature: garmin_collector lists the bulk rebuild step (v1.7.6.5)",
-      "def _run_bulk_rebuild" in manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_collector.py"])
-check("signature: garmin_track_migration lists the entry points of scan, preview and run (v1.7.6.3)",
-      {"def scan_archive", "def pending", "def plan_migration", "def run_migration", "def format_result"}
-      <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_track_migration.py"]))
-check("signature: garmin_quality lists record_bulk_intraday",
-      "record_bulk_intraday" in manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_quality.py"])
-check("signature: garmin_quality lists the catch-up of missing bulk marks (v1.7.6.1)",
-      {"unmarked_bulk_days", "catch_up_bulk_intraday", "record_bulk_aggregates", "catch_up_bulk_aggregates"}
-      <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_quality.py"]))
-check("signature: garmin_bulk_writer lists list_days and keeps its old entries (v1.7.6.1)",
-      {"def list_days", "def write_day", "def day_status", "def store_original", "def original_present"}
-      <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_bulk_writer.py"]))
-check("signature: garmin_bulk_writer lists the functions the mirror import uses (v1.7.6.2)",
-      {"def import_day_file", "def describe_container_path", "def list_originals"}
-      <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_bulk_writer.py"]))
-check("signature: garmin_bulk_writer lists the aggregates and JSON-original functions (v1.7.6.1)",
-      {"def write_aggregates", "def aggregates_status", "def read_aggregates", "def list_aggregate_days",
-       "def store_original_json", "def original_json_present"} <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_bulk_writer.py"]))
-check("signature: garmin_writer lists rebuild_summary, garmin_bulk_writer load_aggregates, old entries stay (v1.7.6.1)",
-      {"def write_day", "def read_raw", "def read_summary", "def rebuild_summary"} <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_writer.py"])
-      and "def load_aggregates" in manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_bulk_writer.py"])
-check("signature: garmin_import lists load_bulk_with_entries and keeps load_bulk and parse_day (v1.7.6.1)",
-      {"def load_bulk", "def parse_day", "def load_bulk_with_entries"} <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_import.py"]))
-check("signature: garmin_import lists detect_kind and days_from_originals, garmin_bulk_json_import store_day (v1.7.6.5)",
-      {"def detect_kind", "def days_from_originals"} <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_import.py"])
-      and {"def store_day", "def empty_summary", "def run_aggregates_import"} <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_bulk_json_import.py"]))
-check("signature: garmin_import lists build_inventory, garmin_bulk_json_import inventory_lines (v1.7.6.7)",
-      "def build_inventory" in manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_import.py"]
-      and "def inventory_lines" in manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_bulk_json_import.py"])
-check("signature: garmin_bulk_json_import lists compare_day and comparison_lines, garmin_collector _raw_for_comparison (v1.7.6.8)",
-      {"def compare_day", "def comparison_lines"} <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_bulk_json_import.py"])
-      and "def _raw_for_comparison" in manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_collector.py"])
-check("signature: garmin_bulk_rebuild is listed with its entry point and is a shared script (v1.7.6.5)",
-      {"def run_aggregates_rebuild", "def format_summary"} <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_bulk_rebuild.py"])
-      and "garmin/garmin_bulk_rebuild.py" in manifest.SHARED_SCRIPTS)
-check("signature: garmin_quality keeps its old entries",
-      {"from quality._maint import", "QUALITY_LOCK"} <= set(manifest.SCRIPT_SIGNATURES_BASE["garmin/garmin_quality.py"]))
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  2. Source-Integrität — alle Manifest-Scripts vorhanden
@@ -316,14 +240,6 @@ else:
         for subdir, name in manifest.REQUIRED_DATA_FILES:
             check(f"ZIP contains scripts/{subdir}/{name}",
                   f"scripts/{subdir}/{name}" in _names)
-        # v1.7.2.4-Nacherweiterung — self-update delivery files (build.py::build_zip())
-        check("ZIP contains updater_helper.ps1",
-              "updater_helper.ps1" in _names)
-
-if not _T2_BUILT:
-    skip("Garmin_Local_Archive.zip.sha256 exists", "no build found")
-else:
-    check("Garmin_Local_Archive.zip.sha256 exists", _T2_CHECKSUM.exists())
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  7. Target 3 — Standalone EXE + ZIP
@@ -352,15 +268,8 @@ else:
     check("daily_update.exe exists", True)
     check("daily_update.exe size > 0 bytes", _DU_EXE.stat().st_size > 0)
 
-# T3.3 — --onefile (MCP server)
-if not _MCP_BUILT:
-    skip("mcp_server.exe exists", "no build found")
-else:
-    check("mcp_server.exe exists", True)
-    check("mcp_server.exe size > 0 bytes", _MCP_EXE.stat().st_size > 0)
-
-if not _T3_BUILT or not _DU_BUILT or not _MCP_BUILT:
-    skip("combined ZIP checks", "one or more targets missing")
+if not _T3_BUILT or not _DU_BUILT:
+    skip("combined ZIP checks", "one or both targets missing")
 elif not _T3_ZIP.exists():
     skip("combined ZIP checks", "Garmin_Local_Archive_Standalone.zip not found")
 else:
@@ -375,23 +284,12 @@ else:
         # T3.2 flat in ZIP root
         check("combined ZIP contains daily_update.exe (flat in root)",
               "daily_update.exe" in _names_sa)
-        # T3.3 flat in ZIP root
-        check("combined ZIP contains mcp_server.exe (flat in root)",
-              "mcp_server.exe" in _names_sa)
-        # v1.7.2.4 — self-update helper, flat in ZIP root
-        check("combined ZIP contains updater_helper.ps1",
-              "updater_helper.ps1" in _names_sa)
         # info/ flat in ZIP root
         check("combined ZIP contains info/QUICKSTART.txt",
               "info/QUICKSTART.txt" in _names_sa)
         _script_entries = [n for n in _names_sa if n.startswith("scripts/")]
         check("combined ZIP has no scripts/ folder (all embedded)",
               len(_script_entries) == 0)
-
-if not _T3_BUILT or not _DU_BUILT or not _MCP_BUILT:
-    skip("Garmin_Local_Archive_Standalone.zip.sha256 exists", "one or more targets missing")
-else:
-    check("Garmin_Local_Archive_Standalone.zip.sha256 exists", _T3_CHECKSUM.exists())
 
 section("8. Target 3 — Embed-Vollständigkeit (add-data Rekonstruktion)")
 
@@ -441,4 +339,18 @@ check("embed: keine Duplikate in EMBEDDED_SCRIPTS",
       len(manifest.EMBEDDED_SCRIPTS) == len(set(manifest.EMBEDDED_SCRIPTS)))
 
 # ── Summary ───────────────────────────────────────────────────────────────────
-summary()
+total = _pass + _fail
+print(f"\n{'═' * 55}")
+print(f"  Result: {_pass}/{total} checks passed", end="")
+if _skip:
+    print(f"  ({_skip} skipped — build required)", end="")
+if _fail:
+    print(f"  ({_fail} failed)")
+    print("\n  Failed checks:")
+    for f in _failures:
+        print(f"    ✗  {f}")
+else:
+    print("  ✓")
+print(f"{'═' * 55}")
+
+sys.exit(0 if _fail == 0 else 1)

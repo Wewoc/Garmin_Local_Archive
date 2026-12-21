@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 custom_dash_builder.py
@@ -49,12 +49,6 @@ _EXCLUDE_FROM_DAILY = {
     "sleep_light_pct",
     "sleep_rem_pct",
     "sleep_awake_pct",
-    # v1.7.6.6, P1.5: the text fields of the "alerts" section (categorical, like the sleep score texts)
-    "breathing_disruption",
-    "acwr_status",
-    "body_battery_level",
-    "body_battery_level_end_of_day",
-    "stress_qualifier",
 }
 
 _SERIES_SUFFIX    = "_series"
@@ -75,14 +69,9 @@ def list_available_fields() -> dict:
         f for f in garmin_list_fields(active_only=True)
         if not f.endswith(_SERIES_SUFFIX) and f not in _EXCLUDE_FROM_DAILY
     ]
-    # v1.7.1.11 — same _series exclusion as garmin_fields above, now also
-    # needed on the context side (see explorer_garmin-context_html_dash.py's
-    # matching fix — this function is a manually-synced copy of that one).
     context_fields = []
     for src in _CONTEXT_SOURCES:
-        context_fields.extend(
-            f for f in context_list_fields(src) if not f.endswith(_SERIES_SUFFIX)
-        )
+        context_fields.extend(context_list_fields(src))
 
     return {"garmin": garmin_fields, "context": context_fields}
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 test_app_logic.py — Garmin Local Archive — App Layer Logic Test
@@ -84,11 +84,6 @@ check("age default = 35",                  base.DEFAULT_SETTINGS["age"] == "35")
 check("sex default = male",                base.DEFAULT_SETTINGS["sex"] == "male")
 check("context_latitude present",          "context_latitude" in base.DEFAULT_SETTINGS)
 check("context_longitude present",         "context_longitude" in base.DEFAULT_SETTINGS)
-check("active_theme default = 1",          base.DEFAULT_SETTINGS["active_theme"] == 1)
-check("daily_update_auto_update default = False (opt-in)",
-      base.DEFAULT_SETTINGS["daily_update_auto_update"] is False)
-check("daily_update_auto_migrate default = False (opt-in, v1.7.6.4)",
-      base.DEFAULT_SETTINGS["daily_update_auto_migrate"] is False)
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  2. DEFAULT_SETTINGS — garmin_app and standalone re-export base
@@ -478,7 +473,7 @@ _bulk_log_dir  = _TMPDIR / "bulk_test" / "garmin_data" / "log"
 _bulk_log_dir.mkdir(parents=True, exist_ok=True)
 _bulk_log_file = _bulk_log_dir / "quality_log.json"
 _recent_date   = (_dt.date.today() - _dt.timedelta(days=30)).isoformat()
-_old_date      = (_dt.date.today() - _dt.timedelta(days=131)).isoformat()   # one day outside the 130-day retry window (K2.2)
+_old_date      = (_dt.date.today() - _dt.timedelta(days=200)).isoformat()
 _bulk_log_file.write_text(json.dumps({"days": [
     {"date": _recent_date, "source": "bulk", "quality": "medium", "recheck": True},
     {"date": _old_date,    "source": "bulk", "quality": "low",    "recheck": True},
@@ -489,9 +484,8 @@ _bulk_settings = {"base_dir": str(_TMPDIR / "bulk_test")}
 _result_bulk   = controller_mod.timer_run_bulk_recheck(_bulk_settings)
 check("returns list when bulk+recheck candidates exist",
       isinstance(_result_bulk, list) and len(_result_bulk) == 1)
-check("excludes entries older than the retry window (controller's INTRADAY_RETRY_WINDOW_DAYS, 130)",
-      all(d >= _dt.date.today() - _dt.timedelta(days=controller_mod.INTRADAY_RETRY_WINDOW_DAYS)
-          for d in (_result_bulk or [])))
+check("excludes entries older than 180 days",
+      all(d >= _dt.date.today() - _dt.timedelta(days=180) for d in (_result_bulk or [])))
 check("excludes api-sourced entries",
       len(_result_bulk or []) == 1)
 
@@ -570,74 +564,6 @@ _ctrl_env_r = controller_mod.build_env_dict(_ctrl_s, refresh_failed=True)
 check("build_env_dict: GARMIN_REFRESH_FAILED=1",     _ctrl_env_r.get("GARMIN_REFRESH_FAILED") == "1")
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  16b. Controller — snapshot_env (positive list of the "ENV snapshot" log line, v1.7.9.2)
-# ══════════════════════════════════════════════════════════════════════════════
-section("16b. Controller — snapshot_env (positive list)")
-
-import ast
-import re
-
-_SNAP_SENTINEL = "SENTINEL-snapshot-4d2f9a7c-DO-NOT-LEAK"
-_show   = controller_mod.ENV_SNAPSHOT_SHOW
-_hidden = controller_mod.ENV_SNAPSHOT_HIDDEN
-check("snapshot: HIDDEN is exactly GARMIN_PASSWORD, GARMIN_EMAIL and the two home coordinates (GARMIN_CONTEXT_LAT/LON)",
-      set(_hidden) == {"GARMIN_PASSWORD", "GARMIN_EMAIL", "GARMIN_CONTEXT_LAT", "GARMIN_CONTEXT_LON"})
-check("snapshot: SHOW and HIDDEN do not overlap, every name in SHOW starts with GARMIN_",
-      not (set(_show) & set(_hidden)) and all(n.startswith("GARMIN_") for n in _show))
-
-_snap_in = {
-    "GARMIN_PASSWORD": "pw", "GARMIN_EMAIL": "a@b.c",
-    "GARMIN_OUTPUT_DIR": "/data", "GARMIN_SYNC_MODE": "recent",
-    "GARMIN_SOME_UNKNOWN_NAME": _SNAP_SENTINEL, "GARMIN_PERSONAL_API_KEY": _SNAP_SENTINEL,
-    "GARMIN_": "x", "garmin_sync_mode": "lower case is not the name", "PATH": "/bin", "PYTHONUTF8": "1",
-}
-_snap_copy = dict(_snap_in)
-_snap_out = controller_mod.snapshot_env(_snap_in)
-check("snapshot_env: only names of SHOW that are in the environment appear",
-      _snap_out == {"GARMIN_OUTPUT_DIR": "/data", "GARMIN_SYNC_MODE": "recent"})
-check("snapshot_env: GARMIN_PASSWORD and GARMIN_EMAIL never appear", "GARMIN_PASSWORD" not in _snap_out and "GARMIN_EMAIL" not in _snap_out)
-check("snapshot_env: an unknown GARMIN_ name is left out, and so is its value (sentinel)",
-      "GARMIN_SOME_UNKNOWN_NAME" not in _snap_out and "GARMIN_PERSONAL_API_KEY" not in _snap_out and _SNAP_SENTINEL not in repr(_snap_out))
-check("snapshot_env: the input is not changed, the result is a new dict", _snap_in == _snap_copy and _snap_out is not _snap_in)
-check("snapshot_env: the home coordinates (GARMIN_CONTEXT_LAT/LON) never appear, their values neither",
-      controller_mod.snapshot_env({"GARMIN_CONTEXT_LAT": "48.1234", "GARMIN_CONTEXT_LON": "11.5678", "GARMIN_SYNC_MODE": "recent"})
-      == {"GARMIN_SYNC_MODE": "recent"})
-check("snapshot_env: an empty environment gives {}", controller_mod.snapshot_env({}) == {})
-check("snapshot_env: a name of HIDDEN is left out even if it were in SHOW (defence in depth)",
-      "GARMIN_PASSWORD" not in controller_mod.snapshot_env({"GARMIN_PASSWORD": "pw"}))
-_snap_real = {**os.environ, **controller_mod.build_env_dict(_ctrl_s)}
-_snap_real_out = controller_mod.snapshot_env(_snap_real)
-check("snapshot_env: for the environment the GUI really builds (os.environ + build_env_dict), every name shown is in SHOW",
-      set(_snap_real_out) <= set(_show) and "GARMIN_OUTPUT_DIR" in _snap_real_out and "GARMIN_SYNC_MODE" in _snap_real_out
-      and "PYTHONUTF8" not in _snap_real_out and "GARMIN_PASSWORD" not in _snap_real_out and "GARMIN_EMAIL" not in _snap_real_out)
-
-_app_src = (_ROOT / "garmin_app.py").read_text(encoding="utf-8")
-check("garmin_app.py: the snapshot is built by garmin_app_controller.snapshot_env, not by a filter on the GARMIN_ prefix",
-      "_controller.snapshot_env(env)" in _app_src and 'startswith("GARMIN_")' not in _app_src and "import garmin_app_controller as _controller" in _app_src)
-
-# Guard: every full "GARMIN_..." string literal in the source under src/ (without tests/, docs/, coverage_out/) is in SHOW or HIDDEN,
-# so a new variable has to be decided on (shown or hidden) the day it is written; and no name of SHOW is a typo that never matches.
-_SNAP_NAME = re.compile(r"GARMIN_[A-Z0-9_]*[A-Z0-9]")
-_SNAP_SKIP_TOP = {"tests", "docs", "coverage_out"}
-_snap_literals = {}
-for _snap_p in sorted(_ROOT.rglob("*.py")):
-    _snap_parts = _snap_p.relative_to(_ROOT).parts
-    if _snap_parts[0] in _SNAP_SKIP_TOP or any(part == "__pycache__" or part.startswith(".") for part in _snap_parts):
-        continue
-    for _snap_node in ast.walk(ast.parse(_snap_p.read_text(encoding="utf-8"))):
-        if isinstance(_snap_node, ast.Constant) and isinstance(_snap_node.value, str) and _SNAP_NAME.fullmatch(_snap_node.value):
-            _snap_literals.setdefault(_snap_node.value, set()).add("/".join(_snap_parts))
-_snap_unlisted = sorted(set(_snap_literals) - set(_show) - set(_hidden))
-check("snapshot guard: the search finds the GARMIN_ literals (not vacuous)",
-      len(_snap_literals) >= 40 and {"GARMIN_EMAIL", "GARMIN_PASSWORD", "GARMIN_OUTPUT_DIR"} <= set(_snap_literals))
-check("snapshot guard: every GARMIN_ string literal in the source is in ENV_SNAPSHOT_SHOW or ENV_SNAPSHOT_HIDDEN", _snap_unlisted == [])
-if _snap_unlisted:
-    for _n in _snap_unlisted:
-        print(f"    not listed: {_n}  ({sorted(_snap_literals[_n])})")
-check("snapshot guard: every name in SHOW occurs as a literal in the source (no typo that would never match)",
-      sorted(set(_show) - set(_snap_literals)) == [])
-
-# ══════════════════════════════════════════════════════════════════════════════
 #  17. Controller — timer_run_repair / timer_run_fill
 # ══════════════════════════════════════════════════════════════════════════════
 section("17. Controller — timer_run_repair / timer_run_fill")
@@ -688,46 +614,6 @@ check("timer_run_fill: does not include raw-present date",
       _fill_result is None or
       _dt.date.fromisoformat(_high_date) not in _fill_result)
 
-# P3c-3 Ist-Stand (P3.3a point 2, decision D5 of 2026-12-06): the fill timer treats a day with a quality-log entry as known, whatever its
-# source, and takes the oldest known day as the start. Nothing here is changed for Personal days; whether the fill timer should
-# know the Personal silo is decided with the A/B switch (P6).
-_p3c3_n = [0]
-
-
-def _p3c3_fill(entries, raw_days=(), personal_files=()):
-    """timer_run_fill() on a fresh archive: quality-log entries (day offset, source), raw files and Personal-silo files (day offsets)."""
-    _p3c3_n[0] += 1
-    base = _TMPDIR / f"p3c3_fill_{_p3c3_n[0]}"
-    (base / "garmin_data" / "log").mkdir(parents=True, exist_ok=True)
-    (base / "garmin_data" / "raw").mkdir(parents=True, exist_ok=True)
-    (base / "garmin_data" / "personal" / "raw").mkdir(parents=True, exist_ok=True)
-    day = lambda n: (_dt.date.today() - _dt.timedelta(days=n))   # noqa: E731
-    (base / "garmin_data" / "log" / "quality_log.json").write_text(json.dumps({"days": [
-        {"date": day(n).isoformat(), "quality": "high", "source": src, "write": src == "api", "recheck": False} for n, src in entries]}),
-        encoding="utf-8")
-    for n in raw_days:
-        (base / "garmin_data" / "raw" / f"garmin_raw_{day(n).isoformat()}.json").write_text("{}", encoding="utf-8")
-    for n in personal_files:
-        (base / "garmin_data" / "personal" / "raw" / f"garmin_personal_{day(n).isoformat()}.json").write_text("{}", encoding="utf-8")
-    return controller_mod.timer_run_fill({"base_dir": str(base)}), day
-
-
-_p3c3_a, _p3c3_day = _p3c3_fill([(6, "personal")], raw_days=(10,))
-_p3c3_b, _ = _p3c3_fill([(6, "bulk")], raw_days=(10,))
-check("P3c-3 Ist-Stand (P3.3a point 2): a pure Personal day (entry source personal, no raw file) is known to the fill timer: it is no gap, "
-      "the other days between the raw day and yesterday are",
-      _p3c3_day(6) not in _p3c3_a and set(_p3c3_a) == {_p3c3_day(n) for n in (9, 8, 7, 5, 4, 3, 2, 1)})
-check("P3c-3 Ist-Stand (P3.3a point 2): a Personal entry and a bulk entry on the same day give the same list of gaps (no source rule)",
-      _p3c3_a == _p3c3_b)
-_p3c3_c, _p3c3_day = _p3c3_fill([], raw_days=(10,), personal_files=(6,))
-check("P3c-3 Ist-Stand (P3.3a point 2): a Personal day that has a file in personal/raw but NO log entry is a gap for the fill timer "
-      "(the timer reads raw/ and the log only)", _p3c3_day(6) in _p3c3_c)
-_p3c3_d, _p3c3_day = _p3c3_fill([(40, "personal")], raw_days=(10,))
-_p3c3_e, _ = _p3c3_fill([(40, "bulk")], raw_days=(10,))
-check("P3c-3 Ist-Stand (P3.3a point 2): a very old Personal entry (40 days back) moves the start back: every day between it and the "
-      "raw day without raw and without entry is a gap, like for a bulk entry",
-      {_p3c3_day(n) for n in range(11, 40)} <= set(_p3c3_d) and _p3c3_day(40) not in _p3c3_d and _p3c3_d == _p3c3_e)
-
 # ══════════════════════════════════════════════════════════════════════════════
 #  18. Controller — timer_run_source_backfill
 # ══════════════════════════════════════════════════════════════════════════════
@@ -744,7 +630,7 @@ _sbf_log_dir.mkdir(parents=True, exist_ok=True)
 _sbf_src_dir.mkdir(parents=True, exist_ok=True)
 
 _sbf_recent  = (_dt.date.today() - _dt.timedelta(days=10)).isoformat()
-_sbf_old     = (_dt.date.today() - _dt.timedelta(days=131)).isoformat()   # one day outside the 130-day retry window (K2.2)
+_sbf_old     = (_dt.date.today() - _dt.timedelta(days=200)).isoformat()
 _sbf_bulk    = (_dt.date.today() - _dt.timedelta(days=20)).isoformat()
 _sbf_has_src = (_dt.date.today() - _dt.timedelta(days=30)).isoformat()
 
@@ -771,7 +657,7 @@ check("source_backfill: excludes day with existing source/ file",
 check("source_backfill: excludes bulk-sourced day",
       _sbf_result is not None and
       _dt.date.fromisoformat(_sbf_bulk) not in _sbf_result)
-check("source_backfill: excludes day older than the retry window",
+check("source_backfill: excludes day older than 180 days",
       _sbf_result is not None and
       _dt.date.fromisoformat(_sbf_old) not in _sbf_result)
 check("source_backfill: result sorted oldest first",
@@ -792,26 +678,18 @@ _stb_base    = _TMPDIR / "stb_test"
 _stb_log_dir = _stb_base / "garmin_data" / "log"
 _stb_log_dir.mkdir(parents=True, exist_ok=True)
 
-_stb_eligible         = (_dt.date.today() - _dt.timedelta(days=10)).isoformat()
-_stb_has_steps        = (_dt.date.today() - _dt.timedelta(days=20)).isoformat()
-_stb_standard         = (_dt.date.today() - _dt.timedelta(days=30)).isoformat()
-_stb_bulk             = (_dt.date.today() - _dt.timedelta(days=40)).isoformat()
-_stb_very_old         = (_dt.date.today() - _dt.timedelta(days=1000)).isoformat()
-_stb_medium_steps     = (_dt.date.today() - _dt.timedelta(days=15)).isoformat()
-_stb_attempts_exhausted  = (_dt.date.today() - _dt.timedelta(days=25)).isoformat()
-_stb_attempts_below      = (_dt.date.today() - _dt.timedelta(days=35)).isoformat()
+_stb_eligible  = (_dt.date.today() - _dt.timedelta(days=10)).isoformat()
+_stb_has_steps = (_dt.date.today() - _dt.timedelta(days=20)).isoformat()
+_stb_standard  = (_dt.date.today() - _dt.timedelta(days=30)).isoformat()
+_stb_bulk      = (_dt.date.today() - _dt.timedelta(days=40)).isoformat()
+_stb_too_old   = (_dt.date.today() - _dt.timedelta(days=150)).isoformat()
 
 (_stb_log_dir / "quality_log.json").write_text(json.dumps({"days": [
     {"date": _stb_eligible,  "source": "api",  "quality": "high",     "fields": {"heart_rates": "high"}},
     {"date": _stb_has_steps, "source": "api",  "quality": "high",     "fields": {"heart_rates": "high", "steps": "high"}},
     {"date": _stb_standard,  "source": "api",  "quality": "standard", "fields": {"heart_rates": "medium"}},
     {"date": _stb_bulk,      "source": "bulk", "quality": "high",     "fields": {"heart_rates": "high"}},
-    {"date": _stb_very_old,  "source": "api",  "quality": "high",     "fields": {"heart_rates": "high"}},
-    {"date": _stb_medium_steps, "source": "api", "quality": "high",   "fields": {"heart_rates": "high", "steps": "medium"}},
-    {"date": _stb_attempts_exhausted, "source": "api", "quality": "high",
-     "fields": {"heart_rates": "high"}, "field_backfill_attempts": {"steps": 2}},
-    {"date": _stb_attempts_below, "source": "api", "quality": "high",
-     "fields": {"heart_rates": "high"}, "field_backfill_attempts": {"steps": 1}},
+    {"date": _stb_too_old,   "source": "api",  "quality": "high",     "fields": {"heart_rates": "high"}},
 ]}), encoding="utf-8")
 
 _stb_s      = {"base_dir": str(_stb_base)}
@@ -831,18 +709,9 @@ check("steps_backfill: excludes standard-quality day",
 check("steps_backfill: excludes bulk-sourced day",
       _stb_result is not None and
       _dt.date.fromisoformat(_stb_bulk) not in _stb_result)
-check("steps_backfill: includes very old day (no age cutoff anymore)",
+check("steps_backfill: excludes day older than 140 days",
       _stb_result is not None and
-      _dt.date.fromisoformat(_stb_very_old) in _stb_result)
-check("steps_backfill: includes day where fields.steps == 'medium' (value check, not key presence)",
-      _stb_result is not None and
-      _dt.date.fromisoformat(_stb_medium_steps) in _stb_result)
-check("steps_backfill: excludes day where field_backfill_attempts.steps reached the limit",
-      _stb_result is not None and
-      _dt.date.fromisoformat(_stb_attempts_exhausted) not in _stb_result)
-check("steps_backfill: includes day where field_backfill_attempts.steps is below the limit",
-      _stb_result is not None and
-      _dt.date.fromisoformat(_stb_attempts_below) in _stb_result)
+      _dt.date.fromisoformat(_stb_too_old) not in _stb_result)
 check("steps_backfill: result sorted oldest first",
       _stb_result is None or _stb_result == sorted(_stb_result))
 check("panel_timer: _timer_run_steps_backfill defined",
@@ -1025,502 +894,6 @@ with patch("requests.post", return_value=_mock_resp(500, raise_http_error=True))
         check("chat: 500 raises generic OllamaError", False)
     except ollama_client.OllamaError:
         check("chat: 500 raises generic OllamaError", True)
-
-
-# ── chat_stream() (Baustein 20, Phase 1 Streaming) ───────────────────────────
-
-def _mock_stream_resp(status_code=200, lines=None, json_data=None, text="",
-                       raise_http_error=False):
-    """Streaming counterpart to _mock_resp() above — adds iter_lines()
-    (NDJSON body) and close(); the error paths (404/400/etc, same
-    classification as chat()) still read resp.json()/resp.text via the
-    base helper, so both are supported on the same mock."""
-    resp = _mock_resp(status_code, json_data, text, raise_http_error)
-    resp.iter_lines.return_value = lines or []
-    resp.close.return_value = None
-    return resp
-
-
-_stream_lines = [
-    b'{"message": {"content": "Hel"}, "done": false}',
-    b'{"message": {"content": "lo"}, "done": false}',
-    b'{"message": {"content": ""}, "done": true}',
-]
-with patch("requests.post", return_value=_mock_stream_resp(200, _stream_lines)):
-    _stream_chunks = list(ollama_client.chat_stream(
-        "qwen3:14b", [{"role": "user", "content": "hi"}]))
-check("chat_stream success: yields incremental chunks",
-      _stream_chunks == ["Hel", "lo"])
-
-# Blank keep-alive lines in the NDJSON body are skipped, not an error.
-with patch("requests.post", return_value=_mock_stream_resp(
-        200, [b"", b'{"message": {"content": "hi"}, "done": true}'])):
-    _stream_chunks_blank = list(ollama_client.chat_stream("qwen3:14b", []))
-check("chat_stream: blank keep-alive lines skipped",
-      _stream_chunks_blank == ["hi"])
-
-with patch("requests.post", side_effect=requests.exceptions.Timeout()):
-    try:
-        list(ollama_client.chat_stream("qwen3:14b", []))
-        check("chat_stream: Timeout raises OllamaTimeout", False)
-    except ollama_client.OllamaTimeout:
-        check("chat_stream: Timeout raises OllamaTimeout", True)
-
-with patch("requests.post", side_effect=requests.exceptions.ConnectionError()):
-    try:
-        list(ollama_client.chat_stream("qwen3:14b", []))
-        check("chat_stream: connection error raises OllamaUnreachable", False)
-    except ollama_client.OllamaUnreachable:
-        check("chat_stream: connection error raises OllamaUnreachable", True)
-
-with patch("requests.post", return_value=_mock_stream_resp(404)):
-    try:
-        list(ollama_client.chat_stream("nonexistent-model", []))
-        check("chat_stream: 404 raises OllamaModelNotFound", False)
-    except ollama_client.OllamaModelNotFound:
-        check("chat_stream: 404 raises OllamaModelNotFound", True)
-
-with patch("requests.post", return_value=_mock_stream_resp(
-        400, json_data={"error": "context length exceeded"})):
-    try:
-        list(ollama_client.chat_stream("qwen3:14b", []))
-        check("chat_stream: 400 'context' body raises OllamaContextLimitExceeded", False)
-    except ollama_client.OllamaContextLimitExceeded:
-        check("chat_stream: 400 'context' body raises OllamaContextLimitExceeded", True)
-
-with patch("requests.post", return_value=_mock_stream_resp(500, raise_http_error=True)):
-    try:
-        list(ollama_client.chat_stream("qwen3:14b", []))
-        check("chat_stream: 500 raises generic OllamaError", False)
-    except ollama_client.OllamaError:
-        check("chat_stream: 500 raises generic OllamaError", True)
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  22. theme.py — active_theme fallback behavior
-# ══════════════════════════════════════════════════════════════════════════════
-section("22. theme.py — active_theme fallback behavior")
-
-import theme as _theme_mod
-
-# Case A: settings file has no active_theme key at all (fresh/old install).
-# theme.py reads it via _settings.load_settings().get("active_theme", 1) at
-# import time, so the module must be reloaded for the patch to take effect.
-with patch.object(settings_mod, "load_settings", return_value={}):
-    importlib.reload(_theme_mod)
-    check("missing active_theme key → ACTIVE_THEME falls back to 1",
-          _theme_mod.ACTIVE_THEME == 1)
-    check("missing active_theme key → colors resolve to Theme 1",
-          _theme_mod.BG == _theme_mod.THEME_1["bg"])
-
-# Case B: settings file has an invalid/unknown active_theme number
-# (e.g. leftover value from a removed theme). _THEMES.get(ACTIVE_THEME,
-# THEME_1) must catch this — ACTIVE_THEME itself stays 99, only the
-# resolved colors fall back.
-with patch.object(settings_mod, "load_settings", return_value={"active_theme": 99}):
-    importlib.reload(_theme_mod)
-    check("invalid active_theme (99) → colors fall back to Theme 1",
-          _theme_mod.BG == _theme_mod.THEME_1["bg"])
-
-# Reload once more without a patch — leaves theme.py in its normal,
-# real-settings state so no later test/run in the same process inherits
-# a patched module.
-importlib.reload(_theme_mod)
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  23. Controller — timer_run_bulk_field_backfill
-# ══════════════════════════════════════════════════════════════════════════════
-section("23. Controller — timer_run_bulk_field_backfill")
-
-_bfb_no_log = {"base_dir": str(_TMPDIR / "no_such_bfb_dir")}
-check("bulk_field_backfill: no log → None",
-      controller_mod.timer_run_bulk_field_backfill(_bfb_no_log) is None)
-
-_bfb_base    = _TMPDIR / "bfb_test"
-_bfb_log_dir = _bfb_base / "garmin_data" / "log"
-_bfb_log_dir.mkdir(parents=True, exist_ok=True)
-
-_bfb_needs_backfill = (_dt.date.today() - _dt.timedelta(days=800)).isoformat()
-_bfb_all_high       = (_dt.date.today() - _dt.timedelta(days=810)).isoformat()
-_bfb_api_source     = (_dt.date.today() - _dt.timedelta(days=820)).isoformat()
-_bfb_limit_reached  = (_dt.date.today() - _dt.timedelta(days=830)).isoformat()
-_bfb_mixed          = (_dt.date.today() - _dt.timedelta(days=840)).isoformat()
-
-(_bfb_log_dir / "quality_log.json").write_text(json.dumps({"days": [
-    # missing several gap fields, no attempts yet -> candidate
-    {"date": _bfb_needs_backfill, "source": "bulk", "quality": "standard",
-     "fields": {"heart_rates": "medium", "hrv": "failed", "spo2": "failed"}},
-    # all 7 gap fields already "high" -> not a candidate
-    {"date": _bfb_all_high, "source": "bulk", "quality": "high",
-     "fields": {f: "high" for f in controller_mod.BULK_GAP_FIELDS}},
-    # api-sourced -> never a bulk_field_backfill candidate, regardless of fields
-    {"date": _bfb_api_source, "source": "api", "quality": "standard",
-     "fields": {"hrv": "failed"}},
-    # every gap field's attempts already at the limit -> not a candidate
-    {"date": _bfb_limit_reached, "source": "bulk", "quality": "standard",
-     "fields": {f: "failed" for f in controller_mod.BULK_GAP_FIELDS},
-     "field_backfill_attempts": {f: 2 for f in controller_mod.BULK_GAP_FIELDS}},
-    # 6 of 7 gap fields high, one (spo2) still below its attempts limit
-    # -> still a candidate, one open field is enough
-    {"date": _bfb_mixed, "source": "bulk", "quality": "standard",
-     "fields": {**{f: "high" for f in controller_mod.BULK_GAP_FIELDS}, "spo2": "failed"},
-     "field_backfill_attempts": {"spo2": 1}},
-]}), encoding="utf-8")
-
-_bfb_s      = {"base_dir": str(_bfb_base)}
-_bfb_result = controller_mod.timer_run_bulk_field_backfill(_bfb_s)
-
-check("bulk_field_backfill: returns list when candidates exist",
-      isinstance(_bfb_result, list) and len(_bfb_result) >= 1)
-check("bulk_field_backfill: includes bulk day missing gap fields",
-      _bfb_result is not None and
-      _dt.date.fromisoformat(_bfb_needs_backfill) in _bfb_result)
-check("bulk_field_backfill: excludes bulk day with all gap fields already high",
-      _bfb_result is not None and
-      _dt.date.fromisoformat(_bfb_all_high) not in _bfb_result)
-check("bulk_field_backfill: excludes api-sourced day",
-      _bfb_result is not None and
-      _dt.date.fromisoformat(_bfb_api_source) not in _bfb_result)
-check("bulk_field_backfill: excludes day where every gap field hit the attempts limit",
-      _bfb_result is not None and
-      _dt.date.fromisoformat(_bfb_limit_reached) not in _bfb_result)
-check("bulk_field_backfill: includes day where only one gap field is still below its limit",
-      _bfb_result is not None and
-      _dt.date.fromisoformat(_bfb_mixed) in _bfb_result)
-check("bulk_field_backfill: result sorted oldest first",
-      _bfb_result is None or _bfb_result == sorted(_bfb_result))
-check("panel_timer: _timer_run_bulk_field_backfill defined",
-      "def _timer_run_bulk_field_backfill(" in _timer_src_text)
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  24. K2 (v1.7.9.1) — retry window: one value, two readers
-# ══════════════════════════════════════════════════════════════════════════════
-section("24. K2 — retry window: garmin_config == controller")
-
-import garmin_config as _gcfg
-
-_K2_VAR = "GARMIN_INTRADAY_RETRY_WINDOW_DAYS"
-
-
-def _k2_reload_both():
-    importlib.reload(_gcfg)
-    importlib.reload(controller_mod)
-
-
-try:
-    with patch.dict(os.environ):
-        os.environ.pop(_K2_VAR, None)
-        _k2_reload_both()
-        _k2_default = (_gcfg.INTRADAY_RETRY_WINDOW_DAYS, controller_mod.INTRADAY_RETRY_WINDOW_DAYS)
-    with patch.dict(os.environ, {_K2_VAR: "77"}):
-        _k2_reload_both()
-        _k2_set = (_gcfg.INTRADAY_RETRY_WINDOW_DAYS, controller_mod.INTRADAY_RETRY_WINDOW_DAYS)
-    with patch.dict(os.environ, {_K2_VAR: "abc"}):
-        _k2_bad = []
-        for _k2_m in (_gcfg, controller_mod):
-            try:
-                importlib.reload(_k2_m)
-                _k2_bad.append(None)
-            except ValueError as _k2_e:
-                _k2_bad.append(type(_k2_e).__name__)
-finally:
-    # back to the real environment: no later section may inherit a patched module
-    _k2_reload_both()
-
-check("K2 equality, variable not set: garmin_config == controller == 130",
-      _k2_default == (130, 130))
-check("K2 equality, variable set to 77: both read the same variable and agree",
-      _k2_set == (77, 77))
-check("K2 a variable that is no whole number raises ValueError in both modules (same effect)",
-      _k2_bad == ["ValueError", "ValueError"])
-check("K2 after the reloads both values are back at the default (the real environment has no override)",
-      os.environ.get(_K2_VAR) is not None
-      or (_gcfg.INTRADAY_RETRY_WINDOW_DAYS == controller_mod.INTRADAY_RETRY_WINDOW_DAYS == 130))
-check("K2 the window is a plain int in both modules",
-      type(_gcfg.INTRADAY_RETRY_WINDOW_DAYS) is int and type(controller_mod.INTRADAY_RETRY_WINDOW_DAYS) is int)
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  25. K2 (v1.7.9.1) — the window edge in the controller: age 130 inside, 131 outside
-# ══════════════════════════════════════════════════════════════════════════════
-section("25. K2 — retry window edges (controller)")
-
-
-def _k2_day(age):
-    return _dt.date.today() - _dt.timedelta(days=age)
-
-
-def _k2_base(name, entries, source_ages=(), with_source=True):
-    base = _TMPDIR / name
-    (base / "garmin_data" / "log").mkdir(parents=True, exist_ok=True)
-    if with_source:
-        (base / "garmin_data" / "source").mkdir(parents=True, exist_ok=True)
-    (base / "garmin_data" / "log" / "quality_log.json").write_text(
-        json.dumps({"days": entries}), encoding="utf-8")
-    for _n in source_ages:
-        (base / "garmin_data" / "source" / f"garmin_source_{_k2_day(_n).isoformat()}.json").write_text(
-            "{}", encoding="utf-8")
-    return {"base_dir": str(base)}
-
-
-# literal ages on purpose: the tests must NOT follow the constant, or a window of 180 would pass them
-check("K2 the controller's window is 130", controller_mod.INTRADAY_RETRY_WINDOW_DAYS == 130)
-
-_k2_s = _k2_base("k2_edge_bulk", [
-    {"date": _k2_day(130).isoformat(), "source": "bulk", "quality": "standard", "recheck": True},
-    {"date": _k2_day(131).isoformat(), "source": "bulk", "quality": "standard", "recheck": True},
-])
-check("K2 timer_run_bulk_recheck: a day of age 130 is in, age 131 is out (d >= today - 130)",
-      controller_mod.timer_run_bulk_recheck(_k2_s) == [_k2_day(130)])
-
-_k2_s = _k2_base("k2_edge_quality", [
-    {"date": _k2_day(130).isoformat(), "source": "api", "quality": "standard", "recheck": True},
-    {"date": _k2_day(131).isoformat(), "source": "api", "quality": "standard", "recheck": True},
-])
-check("K2 timer_run_quality: a day of age 130 is in, age 131 is out",
-      controller_mod.timer_run_quality(_k2_s) == [_k2_day(130)])
-
-_k2_s = _k2_base("k2_edge_sbf", [
-    {"date": _k2_day(130).isoformat(), "source": "api", "quality": "high"},
-    {"date": _k2_day(131).isoformat(), "source": "api", "quality": "high"},
-])
-check("K2 timer_run_source_backfill: a day of age 130 is in, age 131 is out",
-      controller_mod.timer_run_source_backfill(_k2_s) == [_k2_day(130)])
-
-_k2_s = _k2_base("k2_edge_stats", [], source_ages=(5, 130, 131))
-check("K2 get_source_stats: source files of age 5 and 130 are present, age 131 only counts in total",
-      controller_mod.get_source_stats(_k2_s)["total"] == 3
-      and controller_mod.get_source_stats(_k2_s)["present"] == 2)
-
-# Ist-Stand: timer_run_repair has no window at all (failed days of any age are repair candidates)
-_k2_s = _k2_base("k2_edge_repair", [
-    {"date": _k2_day(500).isoformat(), "source": "api", "quality": "failed", "recheck": True},
-])
-check("K2 timer_run_repair has no age window (Ist-Stand): a failed day of age 500 is a candidate",
-      controller_mod.timer_run_repair(_k2_s) == [_k2_day(500)])
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  26. K2 (v1.7.9.1) — the timers use the give-up rule of the catch-up
-# ══════════════════════════════════════════════════════════════════════════════
-section("26. K2 — give-up limit and _gave_up (controller) against garmin_quality")
-
-import garmin_quality as _gq
-
-check("K2 equality: EMPTY_ANSWER_LIMIT garmin_config == controller == 2 (plain int)",
-      _gcfg.EMPTY_ANSWER_LIMIT == controller_mod.EMPTY_ANSWER_LIMIT == 2
-      and type(controller_mod.EMPTY_ANSWER_LIMIT) is int)
-
-_K2L = controller_mod.EMPTY_ANSWER_LIMIT
-# (label, entry, expected "given up" for limit 2) — the expected value is written out, not derived
-_k2_cases = [
-    ("key missing",        {},                           False),
-    ("None",               {"empty_answers": None},      False),
-    ("0",                  {"empty_answers": 0},         False),
-    ("1",                  {"empty_answers": 1},         False),
-    ("limit-1",            {"empty_answers": _K2L - 1},  False),
-    ("limit",              {"empty_answers": _K2L},      True),
-    ("limit+1",            {"empty_answers": _K2L + 1},  True),
-    ("True",               {"empty_answers": True},      False),
-    ("False",              {"empty_answers": False},     False),
-    ('"2"',                {"empty_answers": "2"},       False),
-    ("2.0",                {"empty_answers": 2.0},       False),
-    ("-1",                 {"empty_answers": -1},        False),
-    ("huge int",           {"empty_answers": 10 ** 30},  True),
-    ("list",               {"empty_answers": [2]},       False),
-    ("entry None",         None,                         False),
-    ("entry is a list",    [("empty_answers", 5)],       False),
-    ("entry is a string",  "empty_answers",              False),
-    ("entry is an int",    5,                            False),
-]
-check("K2 _gave_up: the written-out table (limit 2) holds for all %d cases" % len(_k2_cases),
-      [(lbl, controller_mod._gave_up(e)) for lbl, e, _w in _k2_cases] == [(lbl, w) for lbl, _e, w in _k2_cases])
-check("K2 _gave_up never raises and always answers a bool",
-      all(controller_mod._gave_up(e) is w for _l, e, w in _k2_cases))
-check("K2 _gave_up == not garmin_quality.should_catch_up(entry, limit) in every case",
-      all(controller_mod._gave_up(e) == (not _gq.should_catch_up(e, _K2L)) for _l, e, _w in _k2_cases))
-check("K2 _gave_up == (garmin_quality.empty_answer_count(entry) >= limit) in every case",
-      all(controller_mod._gave_up(e) == (_gq.empty_answer_count(e) >= _K2L) for _l, e, _w in _k2_cases))
-_k2_other = {}
-for _lim in (1, 3, 5):
-    with patch.object(controller_mod, "EMPTY_ANSWER_LIMIT", _lim):
-        _k2_other[_lim] = all(controller_mod._gave_up(e) == (not _gq.should_catch_up(e, _lim))
-                              for _l, e, _w in _k2_cases)
-check("K2 _gave_up follows the controller's limit and agrees with should_catch_up for limits 1, 3 and 5",
-      _k2_other == {1: True, 3: True, 5: True})
-
-_K2_AGES = {"none": 3, "below": 4, "at": 5, "above": 6, "bool": 7}
-
-
-def _k2_gu_entries(**base):
-    """One entry per counter situation: no counter, limit-1, limit, limit+1, bool True (reads as 0)."""
-    extra = {"none": {}, "below": {"empty_answers": _K2L - 1}, "at": {"empty_answers": _K2L},
-             "above": {"empty_answers": _K2L + 1}, "bool": {"empty_answers": True}}
-    return [{"date": _k2_day(_K2_AGES[k]).isoformat(), **base, **extra[k]} for k in _K2_AGES]
-
-
-_k2_kept = sorted(_k2_day(_K2_AGES[k]) for k in ("none", "below", "bool"))
-_k2_gone = {_k2_day(_K2_AGES[k]) for k in ("at", "above")}
-
-_k2_s = _k2_base("k2_gu_repair", _k2_gu_entries(source="api", quality="failed", recheck=True))
-_k2_r = controller_mod.timer_run_repair(_k2_s)
-check("K2 timer_run_repair: a given-up day is missing; limit-1, no counter and a bool counter stay in",
-      sorted(_k2_r or []) == _k2_kept and not (_k2_gone & set(_k2_r or [])))
-_k2_s = _k2_base("k2_gu_quality", _k2_gu_entries(source="api", quality="standard", recheck=True))
-_k2_r = controller_mod.timer_run_quality(_k2_s)
-check("K2 timer_run_quality: a given-up day is missing; limit-1, no counter and a bool counter stay in",
-      (_k2_r or []) == _k2_kept and not (_k2_gone & set(_k2_r or [])))
-_k2_s = _k2_base("k2_gu_bulk", _k2_gu_entries(source="bulk", quality="standard", recheck=True))
-_k2_r = controller_mod.timer_run_bulk_recheck(_k2_s)
-check("K2 timer_run_bulk_recheck: a given-up day is missing; limit-1, no counter and a bool counter stay in",
-      (_k2_r or []) == _k2_kept and not (_k2_gone & set(_k2_r or [])))
-_k2_s = _k2_base("k2_gu_all_gone", [
-    {"date": _k2_day(5).isoformat(), "source": "api", "quality": "failed", "recheck": True, "empty_answers": _K2L},
-    {"date": _k2_day(6).isoformat(), "source": "api", "quality": "failed", "recheck": True, "empty_answers": _K2L + 1}])
-check("K2 timer_run_repair: when every candidate is given up the answer is None (nothing left)",
-      controller_mod.timer_run_repair(_k2_s) is None)
-
-# Cosmic Ray (K2), the conditions next to the give-up filter: the survivors of the first run are pinned here.
-# timer_run_repair: `q == "failed"` read as `q <= "failed"` and `recheck` default True read as False survived
-_k2_s = _k2_base("k2_cr_repair", [
-    {"date": _k2_day(3).isoformat(), "source": "api", "quality": "failed"},                           # no recheck key: default True -> candidate
-    {"date": _k2_day(4).isoformat(), "source": "api", "recheck": True},                               # no quality, no category: not failed
-    {"date": _k2_day(5).isoformat(), "source": "api", "quality": "high", "recheck": True},             # not failed
-    {"date": _k2_day(6).isoformat(), "source": "api", "quality": "standard", "recheck": True}])        # not failed
-check("K2 timer_run_repair: a failed day without a recheck key is a candidate (default True); no label, high and standard are not",
-      controller_mod.timer_run_repair(_k2_s) == [_k2_day(3)])
-# timer_run_bulk_recheck: `source == "bulk"` read as <=, >= and `is not`, and the `recheck` default False read as True survived
-_k2_s = _k2_base("k2_cr_bulk", [
-    {"date": _k2_day(3).isoformat(), "source": "bulk", "quality": "standard", "recheck": True},        # candidate
-    {"date": _k2_day(4).isoformat(), "source": "api", "quality": "standard", "recheck": True},         # sorts before 'bulk'
-    {"date": _k2_day(5).isoformat(), "source": "personal", "quality": "standard", "recheck": True},    # sorts after 'bulk'
-    {"date": _k2_day(6).isoformat(), "source": "bulk", "quality": "standard"}])                        # no recheck key: default False
-check("K2 timer_run_bulk_recheck: only the bulk day with the flag; another source (before or after 'bulk') and a bulk day without the key are out",
-      controller_mod.timer_run_bulk_recheck(_k2_s) == [_k2_day(3)])
-# timer_run_quality: `source != "bulk"` read as <, <= and `is not` survived
-_k2_s = _k2_base("k2_cr_quality", [
-    {"date": _k2_day(3).isoformat(), "source": "api", "quality": "standard", "recheck": True},         # candidate
-    {"date": _k2_day(4).isoformat(), "source": "bulk", "quality": "standard", "recheck": True},        # bulk has its own timer
-    {"date": _k2_day(5).isoformat(), "source": "personal", "quality": "standard", "recheck": True}])   # sorts after 'bulk': candidate
-check("K2 timer_run_quality: the bulk day is out; the api day and a day of another source (one that sorts after 'bulk') are in",
-      controller_mod.timer_run_quality(_k2_s) == [_k2_day(5), _k2_day(3)])
-
-# No filter in the three field/source backfills (K2.3 decision): a day with a counter at the limit stays a candidate.
-# Their own mechanisms (source/ file present, field_backfill_attempts) end them.
-_k2_given = {"empty_answers": _K2L + 1}
-_k2_s = _k2_base("k2_nofilter_sbf", [
-    {"date": _k2_day(5).isoformat(), "source": "api", "quality": "high", **_k2_given}])
-check("K2 timer_run_source_backfill has NO give-up filter (day with counter above the limit stays)",
-      controller_mod.timer_run_source_backfill(_k2_s) == [_k2_day(5)])
-_k2_s = _k2_base("k2_nofilter_stb", [
-    {"date": _k2_day(5).isoformat(), "source": "api", "quality": "high", "fields": {"heart_rates": "high"}, **_k2_given}])
-check("K2 timer_run_steps_backfill has NO give-up filter",
-      controller_mod.timer_run_steps_backfill(_k2_s) == [_k2_day(5)])
-_k2_s = _k2_base("k2_nofilter_bfb", [
-    {"date": _k2_day(5).isoformat(), "source": "bulk", "quality": "standard", "fields": {"hrv": "failed"}, **_k2_given}])
-check("K2 timer_run_bulk_field_backfill has NO give-up filter",
-      controller_mod.timer_run_bulk_field_backfill(_k2_s) == [_k2_day(5)])
-
-# Ist-Stand pinned, nothing new: an entry in the log that is no dict already makes these timer functions answer None
-# (the .get() on it raises, the surrounding try returns None). The give-up filter changes nothing about that.
-_k2_nd = [None, {"date": _k2_day(5).isoformat(), "source": "bulk", "quality": "failed", "recheck": True}]
-_k2_s = _k2_base("k2_nodict", _k2_nd)
-check("K2 a log entry that is no dict: timer_run_repair / _quality / _bulk_recheck answer None as before (no new behaviour)",
-      controller_mod.timer_run_repair(_k2_s) is None and controller_mod.timer_run_quality(_k2_s) is None
-      and controller_mod.timer_run_bulk_recheck(_k2_s) is None)
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  27. K2 (v1.7.9.1) — get_source_stats: window and given_up (K2.6)
-# ══════════════════════════════════════════════════════════════════════════════
-section("27. K2 — get_source_stats: window and given_up")
-
-_K2W = controller_mod.INTRADAY_RETRY_WINDOW_DAYS
-
-
-def _k2_ent(age, n=None, quality="standard", **extra):
-    e = {"date": _k2_day(age).isoformat(), "source": "api", "quality": quality, "recheck": True, **extra}
-    if n is not None:
-        e["empty_answers"] = n
-    return e
-
-
-_k2_st = controller_mod.get_source_stats(_k2_base("k2_st_normal", [
-    _k2_ent(3, _K2L),                          # given up, standard         -> counts
-    _k2_ent(4, _K2L + 2, quality="failed"),    # given up, failed           -> counts
-    _k2_ent(5, _K2L, quality="high"),          # counter at the limit, but filled in later -> does NOT count
-    _k2_ent(6, _K2L - 1),                      # below the limit            -> does not count
-    _k2_ent(7),                                # no counter                 -> does not count
-    _k2_ent(8, True),                          # a bool is no counter       -> does not count
-    _k2_ent(400, _K2L),                        # given up, far OUTSIDE the window -> still counts (all days)
-    {"date": _k2_day(9).isoformat(), "category": "high", "empty_answers": _K2L},   # legacy key 'category': high -> does not count
-    {"date": _k2_day(10).isoformat(), "category": "standard", "empty_answers": _K2L},   # legacy key, not high -> counts
-], source_ages=(5, 20, 400)))
-check("K2 get_source_stats: all four keys, total/present as before, window = the constant",
-      set(_k2_st) == {"total", "present", "window", "given_up"} and _k2_st["total"] == 3
-      and _k2_st["present"] == 2 and _k2_st["window"] == _K2W == 130)
-check("K2 get_source_stats: given_up counts counter >= limit with quality not high, over ALL days (4: 3, 4, 400, legacy 10)",
-      _k2_st["given_up"] == 4)
-
-_k2_st = controller_mod.get_source_stats(_k2_base("k2_st_nosource", [_k2_ent(3, _K2L), _k2_ent(4)], with_source=False))
-check("K2 get_source_stats without source/ folder: total 0, present 0, window, and given_up still read from the log",
-      _k2_st == {"total": 0, "present": 0, "window": _K2W, "given_up": 1})
-
-_k2_bs = _k2_base("k2_st_badlog", [], source_ages=(5,))
-(_TMPDIR / "k2_st_badlog" / "garmin_data" / "log" / "quality_log.json").write_text("{not json", encoding="utf-8")
-check("K2 get_source_stats with a broken quality log: given_up 0, the source/ counts are still right",
-      controller_mod.get_source_stats(_k2_bs) == {"total": 1, "present": 1, "window": _K2W, "given_up": 0})
-check("K2 get_source_stats without a quality log: given_up 0",
-      controller_mod.get_source_stats({"base_dir": str(_TMPDIR / "k2_st_nolog_at_all")})
-      == {"total": 0, "present": 0, "window": _K2W, "given_up": 0})
-(_TMPDIR / "k2_st_listlog" / "garmin_data" / "log").mkdir(parents=True, exist_ok=True)
-(_TMPDIR / "k2_st_listlog" / "garmin_data" / "log" / "quality_log.json").write_text("[1, 2]", encoding="utf-8")
-check("K2 get_source_stats with a log that is a list (wrong shape): given_up 0, no exception",
-      controller_mod.get_source_stats({"base_dir": str(_TMPDIR / "k2_st_listlog")})["given_up"] == 0)
-check("K2 get_source_stats on the exception path (settings not a dict): zeros, window, given_up 0",
-      controller_mod.get_source_stats(None) == {"total": 0, "present": 0, "window": _K2W, "given_up": 0})
-
-# The text of the Archive Status line is built by panel_archive._source_status_text (tested in test_qt_app.py);
-# here only: no window number is written into the source of the panel any more (it comes from the stats)
-_k2_pa_src = Path(_ROOT / "app" / "panel_archive.py").read_text(encoding="utf-8")
-check("K2 panel_archive: the Source line has no literal window ('/180d' or '/130d')",
-      "/180d" not in _k2_pa_src and "/130d" not in _k2_pa_src and "def _source_status_text(" in _k2_pa_src)
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  28. P2b (v1.7.9.3) — the personal mark changes no timer's candidates
-# ══════════════════════════════════════════════════════════════════════════════
-section("28. P2b — record_personal_days leaves the candidate lists of all seven timers as they are")
-
-import copy as _copy_p2b
-
-_p2b_entries = [
-    {"date": _k2_day(20).isoformat(), "source": "api", "quality": "failed", "recheck": True},                 # repair, source_backfill
-    {"date": _k2_day(21).isoformat(), "source": "bulk", "quality": "standard", "recheck": True},               # bulk_recheck
-    {"date": _k2_day(22).isoformat(), "source": "api", "quality": "standard", "recheck": True},                # quality, source_backfill
-    {"date": _k2_day(23).isoformat(), "source": "api", "quality": "high", "fields": {"heart_rates": "high"}},  # source_backfill, steps_backfill
-    {"date": _k2_day(24).isoformat(), "source": "bulk", "quality": "standard", "fields": {}},                  # bulk_field_backfill
-    {"date": _k2_day(25).isoformat(), "source": "personal", "quality": "standard", "recheck": True},           # quality (K2 pins it)
-    {"date": _k2_day(26).isoformat(), "source": "legacy", "quality": "high", "write": False},                  # no timer
-]
-_p2b_timers = ("timer_run_repair", "timer_run_bulk_recheck", "timer_run_quality", "timer_run_source_backfill",
-               "timer_run_steps_backfill", "timer_run_bulk_field_backfill", "timer_run_fill")
-
-
-def _p2b_lists(name, entries):
-    s = _k2_base(name, entries)
-    return {t: getattr(controller_mod, t)(s) for t in _p2b_timers}
-
-
-_p2b_before = _p2b_lists("p2b_before", _p2b_entries)
-_p2b_log = {"days": _copy_p2b.deepcopy(_p2b_entries)}
-_p2b_ret = _gq.record_personal_days(_p2b_log, [e["date"] for e in _p2b_entries] + [_k2_day(40).isoformat()])
-_p2b_after = _p2b_lists("p2b_after", _p2b_log["days"])
-check("P2b the guard: every entry carries the mark and a mark of today, the extra day without an entry was counted and not created",
-      _p2b_ret == {"marked": 7, "no_entry": 1, "skipped": 0} and len(_p2b_log["days"]) == 7
-      and all(e["personal"] == {"fetched": _dt.date.today().isoformat()} for e in _p2b_log["days"]))
-check("P2b every timer had candidates before the mark (the comparison is not empty)",
-      all(_p2b_before[t] for t in _p2b_timers))
-check("P2b repair, bulk_recheck and quality: the written-out candidates",
-      _p2b_before["timer_run_repair"] == [_k2_day(20)] and _p2b_before["timer_run_bulk_recheck"] == [_k2_day(21)]
-      and _p2b_before["timer_run_quality"] == [_k2_day(25), _k2_day(22)])
-check("P2b the mark changes no candidate list of the seven timers (repair, bulk_recheck, quality, source_backfill, steps_backfill, bulk_field_backfill, fill)",
-      _p2b_after == _p2b_before)
 
 # ── Cleanup ────────────────────────────────────────────────────────────────────
 shutil.rmtree(_TMPDIR, ignore_errors=True)

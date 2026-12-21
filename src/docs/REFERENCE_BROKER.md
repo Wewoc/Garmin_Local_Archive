@@ -3,10 +3,7 @@
 Technical reference for the Broker Layer (`maps/`) — the routing interface
 between dashboard specialists and all data sources (Garmin, external
 context APIs, and future sources). For shared paths, constants, and project
-structure see `REFERENCE_GLOBAL.md`. For the MCP Server layer built on
-top of this broker (`clients/mcp_server.py`, `maps/mcp_map.py`), see
-`REFERENCE_MCP.md` — split out 2026-09-11 once that section grew past
-half this file's length.
+structure see `REFERENCE_GLOBAL.md`.
 
 ---
 
@@ -35,8 +32,7 @@ underlying rule ("Spezialisten lesen nie direkt aus dem Dateisystem").
 | `gateway_map.py` | Cross-domain routing for external/aggregate consumers | `health_map`, `fit_map` *(planned)*, `context_map` | `_DOMAIN_BROKERS = {"health": health_map, "fit": None, "context": context_map}` |
 | `metadata_map.py` *(v1.6.9.1)* | Archive-state introspection (not time-series) | — reads archive files directly, catch-all for data outside health/fit/context | routed via `gateway_map.get_metadata()`, not `_DOMAIN_BROKERS` — see below |
 | `fit_map.py` *(planned, v1.8)* | Activity data (Garmin FIT, later Strava) | `garmin_fit_map`, future `strava_fit_map` | see `ROADMAP.md` → v1.8 FIT Pipeline |
-| `mcp_map.py` *(v1.7)* | MCP protocol translation | `gateway_map` | pure delegation, no `_SOURCES`/`_DOMAIN_BROKERS` registry of its own — see `REFERENCE_MCP.md` for the full contract |
-| `diary_map.py` *(v1.7.8.1, removable)* | The diary (typed by hand: note, entries, field list) | `diary/diary_reader` — reads `diary_data/` through it | **not registered** in `gateway_map` or any `_SOURCES`; called directly with `base_dir`, read-only (`list_fields`, `list_days`, `get_day`, `get_presence`, `get_cache_feed`, see `REFERENCE_DIARY.md`); the MCP cache gets it through the internal metadata kind `diary_cache_feed` of `gateway_map` (opt-in, v1.7.8.1) — see `REFERENCE_MCP.md`, "Diary in the MCP cache" |
+| `mcp_map.py` *(v1.7)* | MCP protocol translation | `gateway_map` | pure delegation, no `_SOURCES`/`_DOMAIN_BROKERS` registry of its own — see `mcp_map.py` contract section below |
 
 Both `health_map.py` and `context_map.py` are structurally identical — same
 broker principle, different domain and source registry. Both register their
@@ -64,10 +60,7 @@ result = health_get(field, date_from, date_to, resolution="daily")
 {
     "values":            list,   # [{"date": str, "value": any}, ...]  — daily
                                  # [{"date": str, "series": list|None,
-                                 #   "dst_transition": bool,
-                                 #   "series_source": "api"|"bulk"|None}, ...]  — intraday (v1.7.6)
-                                 # [{"date": str, "series": list|None,
-                                 #   "dst_transition": bool}, ...]  — live
+                                 #   "dst_transition": bool}, ...]  — intraday/live
     "fallback":          bool,   # True if requested resolution was unavailable, downgraded
     "source_resolution": str,    # actual resolution used: "daily", "intraday", or "live"
 }
@@ -79,10 +72,6 @@ for intraday), never by omitting the day. An empty `values: []` is reserved
 for one specific case: `date_from` after `date_to` silently produces an
 empty range — no exception is raised, there is simply nothing to iterate
 over.
-
-**Second track for intraday series (v1.7.6).** For `resolution="intraday"` a field can have more than one source ("track"), listed in `garmin_health_map._SERIES_TRACKS`. Today only `heart_rate_series` has two: `("api", "bulk")` — the API series from `raw/` first, then, for a day the API has no non-empty series for, the series of the Garmin export from the bulk store (`garmin_data/bulk/raw/`). The first non-empty series of a day wins as a whole; a day is never mixed from two tracks. Every intraday entry carries `series_source`: `"api"`, `"bulk"`, or `None` when there is no non-empty series (`series` is `None` or `[]`). A bulk day is shifted with the start-of-day offset stored in it (`utc_offset_hours`, same rule as for API days); a bulk day that cannot be used (damaged, newer `schema_version`, no numeric offset, no samples section) is not used and logged once per day and process — never an exception, never a guessed offset. Callers of `get()` need no change: field name, `series` shape and `dst_transition` are the same on both tracks. `resolution="live"` and `"daily"` are not affected.
-
-**Daily values only the Garmin export has (v1.7.6.1).** A field with a `bulk_daily` descriptor — today the four `stress_*_duration` fields — has no API source: its value for a day is read from the day's aggregates file in the bulk store (`garmin_data/bulk/aggregates/`), `aggregates.<section>.<key>`. A request for `resolution="intraday"` is answered with the daily values and `fallback=True`, like any daily field. A day that cannot be used (no file, damaged, not an object, newer `schema_version`, no `aggregates` object) or a value that is not a number is `"value": None` (one warning per day and process, never an exception). The percentage fields `sleep_*_pct` (`raw_pct`) read `raw/` and, only for a day whose `raw/` has no usable sleep object (a day that exists only in the export, or a raw file that cannot be read), the same object from the aggregates file — one source per day, never mixed field by field. All other daily fields read `summary/`, which holds one resolved value per day (API data first, the export fills what is missing; see `REFERENCE_GARMIN.md`). `get_raw()` reads `raw/` only and gives no value for an export-only day.
 
 Raises `KeyError` if field is not registered in `garmin_health_map._FIELD_MAP`.
 Raises `ValueError` if resolution is not `"daily"`, `"intraday"`, or `"live"`.
@@ -110,8 +99,8 @@ result = health_get_raw(field, date_from, date_to, source="garmin")
 
 Separate from `get()`/`list_fields()` by design — see `REFERENCE_GARMIN.md`
 → "Raw-passthrough fields" for the rationale. Returns the archived `raw/`
-payload for a Capability-Scan endpoint as archived (no `"value"`
-extraction), the caller interprets the structure itself. `source` defaults
+payload for a Capability-Scan endpoint **unprocessed** — no `"value"`
+extraction, the caller interprets the structure itself. `source` defaults
 to `"garmin"`, the only source currently registered for raw-passthrough.
 
 `list_raw_fields(source="garmin")` returns the registered raw-field names
@@ -219,14 +208,6 @@ other domains degrade to `{"error": "domain has no raw-passthrough support"}`
 (or `[]` for `list_raw_fields()`) rather than hard-failing — same principle
 as the `"fit"`-not-yet-available case above.
 
-`list_fields(domain=None)` (v1.7.4 Export Layer) — same fan-out shape,
-returns registered field names per domain, flattened across each
-domain's sources (same shape as `list_raw_fields()`). Added for
-consumers that need to enumerate "all fields" for a domain rather than
-naming one field at a time. Internally, `get()`, `get_raw()`,
-`list_raw_fields()`, and `list_fields()` now share one `_fanout()`
-domain-validation/dispatch helper (v1.7.4 refactor, no behavior change).
-
 ### Building your own tool against a local archive
 
 `gateway_map.get()` is the recommended entry point if you're writing your
@@ -279,12 +260,7 @@ rule, kept for quick readability. When a field's unit changes or a field is
 added/removed, update both places. `list_fields()` in the corresponding
 `*_map.py` module remains the actual source of truth for which fields exist.
 
-**`health_map` → `garmin`** (59 fields — 32 pre-`v1.7.1.16` + 23 new;
-corrected `v1.7.1.17` — the previous "54 (31 pre)" header had
-undercounted the pre-`v1.7.1.16` total by one, out of sync with both
-`_FIELD_MAP` and this file's own field table below, see
-`NOTES_v1_7_1_17.md`; plus 4 stress-duration fields from the Garmin export,
-`v1.7.6.1`)
+**`health_map` → `garmin`** (25 fields)
 
 | Field | Value | Description |
 |---|---|---|
@@ -295,18 +271,13 @@ undercounted the pre-`v1.7.1.16` total by one, out of sync with both
 | `body_battery_max` | 0–100 | Peak Body Battery energy level for the day |
 | `stress_avg` | 0–100 | Average stress level for the day |
 | `vo2max` | — | VO2max estimate — no fixed unit, device-calculated index |
-| `sleep_score` | 0–100 | Overall sleep score (v1.7.1.6 — previously retrievable via `health_map.get()`/`get_raw()`'s `live_nested` and `daily` routes but missing its own table row here, a pre-existing gap noted in `REFERENCE_GARMIN.md`, closed this session; value range confirmed against `tests/test_dashboard.py`'s live-route fixture) |
 | `sleep_score_feedback` | text | Categorical sleep feedback, e.g. `POSITIVE_DEEP` |
 | `sleep_score_qualifier` | text | Categorical sleep quality label, e.g. `FAIR`, `EXCELLENT` |
-| `sleep_deep_pct` | % | Share of deep sleep, calculated from raw seconds; for a day without usable API sleep data, from the Garmin export in the bulk store (one source per day, v1.7.6.1) |
-| `sleep_light_pct` | % | Share of light sleep, calculated from raw seconds; same second source (v1.7.6.1) |
-| `sleep_rem_pct` | % | Share of REM sleep, calculated from raw seconds; same second source (v1.7.6.1) |
-| `sleep_awake_pct` | % | Share of time awake during the sleep window; same second source (v1.7.6.1) |
-| `stress_rest_duration` | seconds | Time in the rest zone of the stress measurement per day — only in the Garmin export, from the bulk store (v1.7.6.1) |
-| `stress_low_duration` | seconds | Time in the low stress zone per day, same source (v1.7.6.1) |
-| `stress_medium_duration` | seconds | Time in the medium stress zone per day, same source (v1.7.6.1) |
-| `stress_high_duration` | seconds | Time in the high stress zone per day, same source (v1.7.6.1) |
-| `heart_rate_series` | bpm per timestamp | Intraday heart rate readings; for days without an API series, the series of the Garmin export from the bulk store (`series_source`, v1.7.6) |
+| `sleep_deep_pct` | % | Share of deep sleep, calculated from raw seconds |
+| `sleep_light_pct` | % | Share of light sleep, calculated from raw seconds |
+| `sleep_rem_pct` | % | Share of REM sleep, calculated from raw seconds |
+| `sleep_awake_pct` | % | Share of time awake during the sleep window |
+| `heart_rate_series` | bpm per timestamp | Intraday heart rate readings |
 | `stress_series` | 0–100 per timestamp | Intraday stress level readings |
 | `spo2_series` | % per timestamp | Intraday blood oxygen readings, hourly averages |
 | `body_battery_series` | 0–100 per timestamp | Intraday Body Battery readings |
@@ -318,71 +289,19 @@ undercounted the pre-`v1.7.1.16` total by one, out of sync with both
 | `endurance_score` | index | Endurance Score, from API-Capability-Scan candidate `get_endurance_score` — device-calculated index, checked against `vo2max` for redundancy, none found (v1.6.8 Session 4) |
 | `hill_score` | index | Hill Score, from API-Capability-Scan candidate `get_hill_score` — not to be confused with that same endpoint's own internal `enduranceScore` sub-field (v1.6.8 Session 4) |
 | `fitness_age` | years | Fitness Age, from API-Capability-Scan candidate `get_fitnessage_data` — only `fitnessAge` adopted (v1.6.8 Session 4) |
-| `bp_high_systolic` | mmHg | Highest systolic reading of the day, from API-Capability-Scan candidate `get_blood_pressure` — pulled 1:1 from Garmin's own daily aggregate (v1.7.1.14, Issue #7) |
-| `bp_high_diastolic` | mmHg | Highest diastolic reading of the day, same source and rollup as above (v1.7.1.14, Issue #7) |
-| `bp_low_systolic` | mmHg | Lowest systolic reading of the day, same source and rollup as above (v1.7.1.14, Issue #7) |
-| `bp_low_diastolic` | mmHg | Lowest diastolic reading of the day, same source and rollup as above (v1.7.1.14, Issue #7) |
-| `bp_num_measurements` | count | Number of blood pressure measurements logged that day (v1.7.1.14, Issue #7) |
-| `bp_category` | text | Garmin's day-level category (e.g. `STAGE_2_HIGH`, `NORMAL`) — reflects the worst individual reading of the day, not an average (v1.7.1.14, Issue #7) |
-| `hrv_weekly_avg` | ms | 7-day rolling HRV average — sibling of `hrv_last_night`, previously computed but unregistered (v1.7.1.16) |
-| `hrv_status` | text | Categorical HRV status, e.g. `BALANCED` (v1.7.1.16) |
-| `hrv_feedback` | text | HRV status feedback phrase (v1.7.1.16) |
-| `stress_max` | 0–100 | Peak stress level for the day — sibling of `stress_avg` (v1.7.1.16) |
-| `body_battery_min` | 0–100 | Lowest Body Battery level for the day — sibling of `body_battery_max` (v1.7.1.16) |
-| `body_battery_end` | 0–100 | Body Battery level at the last reading of the day (v1.7.1.16) |
-| `heart_rate_max` | bpm | Maximum heart rate for the day — sibling of `resting_heart_rate` (v1.7.1.16) |
-| `heart_rate_min` | bpm | Minimum heart rate for the day (v1.7.1.16) |
-| `heart_rate_avg` | bpm | Average heart rate for the day, computed from intraday readings (v1.7.1.16) |
-| `steps_total` | steps | Total steps for the day — daily total, distinct from `steps_series` (intraday bins). Named `steps_total`, not `steps` — that name is already a `HEALTH_FIELD_ALIASES` entry resolving to `steps_series`, which runs before any `_FIELD_MAP` lookup (v1.7.1.16) |
-| `steps_goal` | steps | Daily step goal (v1.7.1.16) |
-| `floors_climbed` | floors | Floors climbed for the day — distinct from the still-unverified raw-passthrough candidate `floors`/`get_floors` (v1.7.1.16) |
-| `intensity_min_moderate` | minutes | Moderate-intensity minutes for the day (v1.7.1.16) |
-| `intensity_min_vigorous` | minutes | Vigorous-intensity minutes for the day (v1.7.1.16) |
-| `distance` | km | Total distance covered for the day (v1.7.1.16) |
-| `calories_active` | kcal | Active calories for the day, from the same `get_calories_daily` candidate as `calories_resting`, previously left unadopted (v1.7.1.16) |
-| `calories_total` | kcal | Total calories for the day, same source (v1.7.1.16) |
-| `readiness_score` | 0–100 | Training Readiness score for the day (v1.7.1.16) |
-| `readiness_level` | text | Categorical Training Readiness level, e.g. `MODERATE` (v1.7.1.16) |
-| `readiness_feedback` | text | Training Readiness feedback phrase (v1.7.1.16) |
-| `training_status` | text | Garmin's current training status label, e.g. `PRODUCTIVE` (v1.7.1.16) |
-| `training_load_7d` | — | 7-day training load balance — unit/scale not independently verified (v1.7.1.16) |
-| `respiration_avg` | breaths/min | Average overnight respiration rate — sibling of `spo2_avg`, previously only reachable via the ~70 KB/day `respiration_series` (v1.7.1.16) |
-| `hr_alert_count` | count | Pulse alerts of the day (`alerts.hr_alert_count`); on the measured archive the field exists only on days with an alert (v1.7.6.6) |
-| `breathing_disruption` | text | Breathing disruption of the night, e.g. `NONE`, `LOW` (`alerts.breathing_disruption`, v1.7.6.6) |
-| `acwr_status` | text | Acute-to-chronic load ratio status of the training status, e.g. `LOW`, `OPTIMAL`, `NONE` (`alerts.acwr_status`, v1.7.6.6) |
-| `body_battery_level` | text | Body battery level of the evening feedback event, `VERY_LOW` to `HIGH` — follows the body battery at the time of the event, observed, not a Garmin definition (`alerts.body_battery_level`, v1.7.6.6) |
-| `body_battery_level_end_of_day` | text | Same for the end-of-day event, later, near bedtime (`alerts.body_battery_level_end_of_day`, v1.7.6.6) |
-| `stress_qualifier` | text | Stress rating of the day, e.g. `BALANCED`, `STRESSFUL`, `UNKNOWN` (`alerts.stress_qualifier`, v1.7.6.6) |
 
-The six `alerts` fields (v1.7.6.6) read the `alerts` section of `summary/` (schema 5), are baseline fields without a capability gate and have no intraday track; a summary of the previous schema, or a day without an API day, gives `None`. The five text fields are left out of the daily dropdowns of the Explorer and the Custom Dashboard (`_EXCLUDE_FROM_DAILY`), `hr_alert_count` is not. `training.training_status_code` is deliberately not a broker field: a status number has no order, a baseline or anomaly flag over it would mean nothing.
-
-All six `bp_*` fields are gated in `_CAPABILITY_FIELDS` against
-`get_blood_pressure` — account-dependent (requires a compatible
-measurement device or manual entry), same gating pattern as
-`body_weight`/`hydration_ml` above. A seventh blood-pressure value,
-`worstReading` (`{systolic, diastolic, pulse, timestamp}` — the individual
-measurement that produced the day's `bp_category`), is deliberately NOT
-part of `_FIELD_MAP` — it has no single scalar value and doesn't fit
-either the daily-scalar or intraday-series shape every other registered
-field assumes. It lives as a plain nested object under the
-`blood_pressure` key in the summary JSON (`raw["get_blood_pressure"]` →
-`garmin_normalizer.summarize()`), read directly by any consumer that
-needs it, not routed through `get()`/`list_fields()` — same treatment as
-`sleep_score_feedback` (excluded from Explorer/Custom Dashboard's daily
-field iteration via `_EXCLUDE_FROM_DAILY`). See `CHANGELOG.md` v1.7.1.14
-for the Composite-field-type evaluation that led to this choice.
-
-**`health_map` → `garmin` raw-passthrough** (12 fields, v1.6.8 Session 4)
+**`health_map` → `garmin` raw-passthrough** (13 fields, v1.6.8 Session 4)
 
 Not part of `list_fields()`/`get()` — a deliberately separate access path,
 see `health_map.get_raw()` above and `REFERENCE_GARMIN.md` →
 "Raw-passthrough fields" for the rationale. No unit/description column —
-these are Garmin payloads as archived in `raw/` (no value extraction), structure varies per endpoint, the
+these are unprocessed Garmin payloads, structure varies per endpoint, the
 caller interprets them.
 
 | Field | Source endpoint |
 |---|---|
 | `daily_weigh_ins` | `get_daily_weigh_ins` |
+| `blood_pressure` | `get_blood_pressure` |
 | `menstrual_calendar_data` | `get_menstrual_calendar_data` |
 | `pregnancy_summary` | `get_pregnancy_summary` |
 | `lifestyle_logging_data` | `get_lifestyle_logging_data` |
@@ -406,7 +325,7 @@ caller interprets them.
 | `uv_index_max` | index | Daily maximum UV index |
 | `sunshine_duration` | seconds | Daily sunshine duration |
 
-**`context_map` → `pollen`** (12 fields — 6 daily + 6 `_series`, v1.7.1.11)
+**`context_map` → `pollen`** (6 fields)
 
 | Field | Value | Description |
 |---|---|---|
@@ -416,14 +335,8 @@ caller interprets them.
 | `pollen_mugwort` | grains/m³ | Daily max mugwort pollen concentration |
 | `pollen_olive` | grains/m³ | Daily max olive pollen concentration |
 | `pollen_ragweed` | grains/m³ | Daily max ragweed pollen concentration |
-| `pollen_birch_series` | grains/m³ | Hourly birch pollen readings, timestamped (raw/, v1.7.1.11) |
-| `pollen_grass_series` | grains/m³ | Hourly grass pollen readings, timestamped (raw/, v1.7.1.11) |
-| `pollen_alder_series` | grains/m³ | Hourly alder pollen readings, timestamped (raw/, v1.7.1.11) |
-| `pollen_mugwort_series` | grains/m³ | Hourly mugwort pollen readings, timestamped (raw/, v1.7.1.11) |
-| `pollen_olive_series` | grains/m³ | Hourly olive pollen readings, timestamped (raw/, v1.7.1.11) |
-| `pollen_ragweed_series` | grains/m³ | Hourly ragweed pollen readings, timestamped (raw/, v1.7.1.11) |
 
-**`context_map` → `brightsky`** (18 fields — 9 daily + 9 `_series`, v1.7.1.11)
+**`context_map` → `brightsky`** (9 fields)
 
 | Field | Value | Description |
 |---|---|---|
@@ -436,17 +349,8 @@ caller interprets them.
 | `cloud_cover_avg` | % | Daily mean cloud cover |
 | `pressure_avg` | hPa | Daily mean sea-level pressure |
 | `condition` | text | Daily dominant weather condition (mode of hourly values) |
-| `temperature_avg_series` | °C | Hourly temperature readings, timestamped (raw/, v1.7.1.11) |
-| `humidity_avg_series` | % | Hourly relative humidity readings, timestamped (raw/, v1.7.1.11) |
-| `precipitation_sum_series` | mm | Hourly precipitation readings, timestamped (raw/, v1.7.1.11) |
-| `sunshine_sum_series` | min | Hourly sunshine readings, timestamped (raw/, v1.7.1.11) |
-| `wind_speed_max_series` | km/h | Hourly wind speed readings, timestamped (raw/, v1.7.1.11) |
-| `wind_gust_max_series` | km/h | Hourly wind gust readings, timestamped (raw/, v1.7.1.11) |
-| `cloud_cover_avg_series` | % | Hourly cloud cover readings, timestamped (raw/, v1.7.1.11) |
-| `pressure_avg_series` | hPa | Hourly pressure readings, timestamped (raw/, v1.7.1.11) |
-| `condition_series` | text | Hourly condition readings, timestamped (raw/, v1.7.1.11) |
 
-**`context_map` → `airquality`** (10 fields — 5 daily + 5 `_series`, v1.7.1.11)
+**`context_map` → `airquality`** (5 fields)
 
 | Field | Value | Description |
 |---|---|---|
@@ -455,17 +359,6 @@ caller interprets them.
 | `airquality_european_aqi` | index | Daily mean European Air Quality Index |
 | `airquality_nitrogen_dioxide` | μg/m³ | Daily mean nitrogen dioxide concentration |
 | `airquality_ozone` | μg/m³ | Daily mean ozone concentration |
-| `airquality_pm2_5_series` | μg/m³ | Hourly PM2.5 readings, timestamped (raw/, v1.7.1.11) |
-| `airquality_pm10_series` | μg/m³ | Hourly PM10 readings, timestamped (raw/, v1.7.1.11) |
-| `airquality_european_aqi_series` | index | Hourly European AQI readings, timestamped (raw/, v1.7.1.11) |
-| `airquality_nitrogen_dioxide_series` | μg/m³ | Hourly nitrogen dioxide readings, timestamped (raw/, v1.7.1.11) |
-| `airquality_ozone_series` | μg/m³ | Hourly ozone readings, timestamped (raw/, v1.7.1.11) |
-
-**`_series` fields, general note (v1.7.1.11):** each `_series` entry is an
-independently registered `_FIELD_MAP` line, not a resolution branch of its
-daily counterpart — see `REFERENCE_CONTEXT.md`'s "Fallback behaviour"
-section for the full read-path and `fallback` contract. `weather` has no
-`_series` variants — Open-Meteo Weather delivers no intraday data.
 
 **Naming collision, deliberate:** `weather` and `brightsky` both register a
 field called `wind_speed_max` — same generic name, independently defined in
@@ -475,50 +368,6 @@ time — `context_map.get()` queries every registered source that recognizes
 the field and returns all of them under separate source keys in the same
 response dict. The consumer distinguishes between them only afterwards, by
 reading the keys of the returned dict, not by choosing one in advance.
-
-This broker-layer contract is unchanged by `v1.7.1.16` — the brightsky/DWD-
-vs-weather/Open-Meteo priority merge lives one layer up, in
-`clients/mcp_context.py`'s `query_context()` wrapper (`_fetch_context_field()`
-helper, moved out of `mcp_server.py` in v1.7.2.1), not in `context_map.get()`
-itself. See `REFERENCE_MCP.md`'s
-`(v1.7.1.16)` entry for the merge's own contract and which resolution
-paths it now covers.
-
-**Known limitation, applies to any future `_FIELD_MAP` addition (not
-just `v1.7.1.16`'s 23 fields):** registering a new field does not
-retroactively make it available for already-archived days. The SQLite
-health-day cache (`mcp_health_days`) only rebuilds a day's cached
-payload when that day's quality-log `compare_value` changes — the field
-registry itself is not part of that comparison, so `refresh_cache()`
-silently leaves untouched days on their old, field-incomplete cached
-payload. No `_FIELD_MAP` change needs a normalizer/schema-version change
-to fix this (the underlying `summary/*.json` files already carry
-whatever `summarize()` computes, independently of the broker
-registration) — but the SQLite cache does need a full rebuild (delete
-`garmin_data/sqlite/mcp_cache.db`, restart) to reflect a newly
-registered field for historical days. See `NOTES_v1_7_1_16.md` for the
-verification trail (confirmed working back to 2019-10-13).
-
-**Known limitation — `mcp_health_baselines` staleness window (v1.7.5
-Block A).** The rolling 90-day baseline/anomaly cache
-(`mcp_sql.mcp_health_baselines`, see `REFERENCE_MCP.md`'s
-`clients/mcp_stats.py` entry) is recomputed pauschal for the last
-`BASELINE_RECOMPUTE_DAYS=140` days on every sync
-(`mcp_update.py::_sync_health_baselines()`), not via targeted
-invalidation — a correction landing on day D affects the baseline of
-every day from D+1 to D+90, and 140 days comfortably covers that for
-any correction within the last 140 days.
-A correction to a day older than that is **not** automatically
-detected or repaired (maintainer decision, 2026-10-07: automatic
-detection of such an old correction was judged not worth the added
-complexity/error surface for a correction pattern that is, in
-practice, near-term — see `ROADMAP.md`'s v1.7.5 entry and
-`PROTOKOLL.md`'s matching 2026-10-07 section for the full reasoning).
-Manual repair for that rare case: `mcp_sql.reset_health_sync_state()`
-forces a full resync (and therefore a full baseline recompute) on the
-next sync pass — the same effect an end user gets more simply by
-deleting `sqlite/mcp_cache.db` and restarting the server (see
-`USER_GUIDE.txt`, "Local cache").
 
 ---
 
@@ -532,9 +381,9 @@ result = get_metadata("stats")
 
 result = get_metadata("quality_log", date_from="2026-08-01", date_to="2026-08-27")
 # result == {"data": {...filtered...}, "error": None}
-# (v1.7.0.4) date_from/date_to only affect five of the fourteen kinds —
-# see REFERENCE_MCP.md's mcp_map.py's get_archive_metadata() entry for
-# the full list and the 30-day default behaviour when neither is given.
+# (v1.7.0.4) date_from/date_to only affect five of the thirteen kinds —
+# see mcp_map.py's get_archive_metadata() below for the full list and
+# the 30-day default behaviour when neither is given.
 
 # v1.7.1 — three filename-only kinds, internal sync use only, never
 # exposed as their own MCP tool: "daily_log_filenames",
@@ -546,7 +395,7 @@ result = get_metadata("quality_log", date_from="2026-08-01", date_to="2026-08-27
 # clients/mcp_update.py's SQLite proxy sync to learn which log files
 # exist without reading them. Reachable via mcp_map.py's own
 # list_daily_log_filenames()/list_fail_log_filenames()/
-# list_recent_log_filenames() wrappers (see REFERENCE_MCP.md),
+# list_recent_log_filenames() wrappers (see mcp_map.py section below),
 # not through get_archive_metadata() — that MCP tool intentionally still
 # only exposes the original nine kinds to the LLM.
 
@@ -561,10 +410,10 @@ result = get_metadata("quality_log", date_from="2026-08-01", date_to="2026-08-27
 # 30-day default, no "note" field; a caller must always know the exact
 # range it needs (see metadata_map.get_raw_file_hashes()'s own
 # docstring). Used exclusively by clients/mcp_update.py's raw-
-# passthrough sync (see REFERENCE_MCP.md's get_raw_file_hashes()
-# wrapper entry) to detect content changes — including data delivered
-# after a day's recheck window had already closed — without re-reading
-# every raw-passthrough field value on every sync pass.
+# passthrough sync (see mcp_map.py's get_raw_file_hashes() wrapper
+# below) to detect content changes — including data delivered after a
+# day's recheck window had already closed — without re-reading every
+# raw-passthrough field value on every sync pass.
 #
 # result = get_metadata("raw_file_hashes", date_from="2026-08-01", date_to="2026-08-02")
 # result == {"data": {"2026-08-01": "<sha256 hex>", "2026-08-02": None},
@@ -572,45 +421,6 @@ result = get_metadata("quality_log", date_from="2026-08-01", date_to="2026-08-27
 # hash is None for a day whose raw/ file does not exist yet — not an
 # error, same "day genuinely not written yet" principle every other
 # metadata_map function already uses.
-
-# v1.7.2.3 — a fourteenth kind, "context_resync_pending", internal sync
-# use only, also never exposed via get_archive_metadata(). No arguments
-# beyond kind itself — date_from/date_to are not accepted (not one of
-# the five date-filterable kinds). Returns the full contents of
-# context/context_silo_repair.py's pending-resync marker file
-# (garmin_config.CONTEXT_RESYNC_PENDING_FILE), read via
-# metadata_map.get_context_resync_pending(). Missing file is not an
-# error — returns an empty list, same "nothing pending" meaning as any
-# other missing-marker-file read in this project.
-#
-# result = get_metadata("context_resync_pending")
-# result == {"data": [{"date": "2026-09-19", "source": "weather",
-#                       "marked_at": "2026-09-19T18:03:11.482193+00:00"}, ...],
-#            "error": None}
-#
-# Used exclusively by clients/mcp_update.py's
-# _apply_pending_context_resync() to invalidate stale SQLite-cache
-# entries for repaired context days — see REFERENCE_CONTEXT.md/
-# REFERENCE_MCP.md for the full mechanism.
-
-# v1.7.6.6 — a fifteenth kind, "summary_schema_state", internal sync use
-# only, also never exposed via get_archive_metadata() (it is in
-# _INTERNAL_ONLY_KINDS). No arguments beyond kind itself. Which schema
-# numbers the files in summary/ carry, read by
-# metadata_map.get_summary_schema_state(): every garmin_YYYY-MM-DD.json
-# counts by its schema_version (missing or not a whole number: 0); a file
-# that cannot be read, or is no JSON object, is only counted as
-# unreadable and left out of min/max. Never raises.
-#
-# result = get_metadata("summary_schema_state")
-# result == {"data": {"files": 2870, "min": 5, "max": 5, "unreadable": 0},
-#            "error": None}
-#
-# Used exclusively by clients/mcp_update.py's _reconcile_summary_schema():
-# the SQLite cache re-reads a day only when the quality log's last_checked
-# changed, and a schema migration rewrites summary/ without touching it —
-# so the cache sets the health days to be read again once all summaries
-# carry one new number (REFERENCE_MCP.md).
 ```
 
 `fit_map.py` (v1.8) is planned as a peer to `health_map.py` and
@@ -632,3 +442,274 @@ protocol instead of file/chart).
 
 ---
 
+## `mcp_map.py` — MCP protocol translation (v1.7)
+
+```python
+from maps.mcp_map import query_health, query_context, query_fit_activities, \
+    query_raw, get_archive_metadata, list_available_fields
+```
+
+Thin delegation to `gateway_map.get()`/`get_raw()`/`get_metadata()` —
+`mcp_map.py` owns no data, no state, no MCP-SDK dependency, and is fully
+testable without a running MCP server (`tests/test_mcp.py`). Tool
+granularity is domain-named, not a 1:1 wrapper around `gateway_map`
+parameters — one function per domain (`query_health`/`query_context`/
+`query_fit_activities`) rather than a single generic `query(domain=...)`,
+so a domain typo is a Python-level caller error (wrong function name)
+instead of a silent runtime string mismatch.
+
+```python
+query_health(field, date_from, date_to, resolution="daily") -> dict
+# {"health": <gateway_map.get(..., domain="health")["health"]>, "_meta": {...}}
+
+query_context(field, date_from, date_to, resolution="daily") -> dict
+# {"context": <gateway_map.get(..., domain="context")["context"]>, "_meta": {...}}
+
+query_fit_activities(field, date_from, date_to, resolution="daily") -> dict
+# {"fit": <gateway_map.get(..., domain="fit")["fit"]>, "_meta": {...}}
+# until garmin_fit_map.py lands (v1.8): {"fit": {"error": "domain not yet
+# available"}, "_meta": {...}} — gateway_map's existing unregistered-domain
+# handling, no FIT-specific code path here (see
+# KONZEPT_mcp_sqlite_proxy_V2.md, "FIT-Anbindung: Stöpsel statt
+# Vollintegration")
+
+query_raw(field, date_from, date_to, domain=None) -> dict
+# gateway_map.get_raw() result + "_meta" key added
+
+get_archive_metadata(kind, date_from=None, date_to=None) -> dict
+# gateway_map.get_metadata(kind, date_from, date_to) result, unchanged —
+# no "_meta" weekday block here either way, that concept is specific to
+# the time-series query_*() functions above. date_from/date_to (v1.7.0.4)
+# are a plain date-RANGE FILTER, not the same thing as a time-series
+# "resolution" — only five of the nine LLM-facing kinds honor them
+# ("quality_log", "source_api_log", "daily_logs", "fail_logs",
+# "recent_logs"); the other four ("stats", "device_table", "token_log",
+# "capability_config") silently ignore both arguments. Omitting both on
+# a filterable kind returns the last 30 days (anchored on the latest
+# available date, not on today) plus a "note" field in the result
+# explaining that, rather than the previous unfiltered full-archive
+# dump. get_archive_metadata() itself only ever exposes these original
+# nine kinds to the LLM — the four internal-sync-only kinds below
+# (three filename-only kinds + raw_file_hashes) are reachable only
+# through mcp_map.py's own dedicated wrapper functions, never through
+# get_archive_metadata() itself.
+
+list_available_fields(domain=None) -> dict
+# {"domains": [...], "metadata_kinds": [...],
+#  "fields": {"health": {...}, "context": {...}, "fit": []}}
+
+# v1.7.1 — internal sync use only, NOT registered as MCP tools in
+# clients/mcp_server.py (deliberately — clients/mcp_update.py is the
+# only intended caller, an LLM has no use for a raw filename list). Same
+# thin-delegation, no-"_meta"-block pattern as get_archive_metadata()
+# above.
+list_daily_log_filenames(date_from=None, date_to=None) -> dict
+# gateway_map.get_metadata("daily_log_filenames", date_from, date_to)
+
+list_fail_log_filenames(date_from=None, date_to=None) -> dict
+# gateway_map.get_metadata("fail_log_filenames", date_from, date_to)
+
+list_recent_log_filenames(date_from=None, date_to=None) -> dict
+# gateway_map.get_metadata("recent_log_filenames", date_from, date_to)
+
+# v1.7.1.1 — same internal-sync-only rationale, raw-passthrough cache
+# side (Ziel 4). Both required, no optional-range default — see
+# get_metadata()'s own "raw_file_hashes" section above for why.
+get_raw_file_hashes(date_from, date_to) -> dict
+# gateway_map.get_metadata("raw_file_hashes", date_from, date_to)
+
+# v1.7.1.1 — closes a gap discovered mid-session: no existing mcp_map.py
+# function exposed gateway_map.list_raw_fields() to clients/mcp_update.py,
+# which clients/mcp_update.py::_sync_raw_fields() needs to read the live
+# raw-passthrough field registry on every sync pass rather than
+# hard-coding a field count (the registry is documented as "open for
+# community feedback" and can grow or shrink — see REFERENCE_GARMIN.md,
+# "Raw-passthrough fields"). Distinct from list_available_fields()
+# above: that function's "fields" key never included raw-passthrough
+# fields at all (see its own docstring — "fit" always an empty list,
+# raw-passthrough is a structurally separate registry).
+list_raw_fields(domain=None) -> dict
+# gateway_map.list_raw_fields(domain) — same shape as that function's
+# own contract (see gateway_map.get_raw() section above), passed through
+# unchanged.
+```
+
+**`_meta` block** — attached to every date-ranged query response
+(`query_health`/`query_context`/`query_fit_activities`/`query_raw`), built
+by `_build_meta(date_from, date_to)`:
+
+```python
+{
+    "date_from_iso":      str,   # "2026-08-01"
+    "date_from_readable": str,   # "August 01, 2026"
+    "date_to_iso":         str,
+    "date_to_readable":    str,
+    "weekdays": {                # one entry per calendar day in range
+        "2026-08-01": "Saturday",
+        "2026-08-02": "Sunday",
+        # ...
+    },
+}
+```
+
+Deliberately one entry per calendar day, not per data point — at intraday
+resolution the latter would repeat the same weekday string thousands of
+times. Addresses a documented LLM failure mode (miscalculating weekdays
+from a bare ISO date) found during reference analysis ahead of the v1.7
+build (`NOTES_v1.7-vorbereitung.md`).
+
+**Error behaviour** — identical principle to `gateway_map.py`, never
+raises for data-availability reasons:
+- Degraded `{"error": ...}` results from `gateway_map` are passed through
+  unchanged, nested under the domain/result key — a normal successful
+  return with an `error` field in the payload, not an exception.
+- `gateway_map.get()`'s `ValueError` for a genuinely unknown domain string
+  cannot occur via `query_health`/`query_context`/`query_fit_activities` —
+  domain is fixed per function, not caller-supplied.
+- `query_raw()` raises `ValueError` if `domain` is set to an unknown
+  string — passed through unchanged from `gateway_map.get_raw()`.
+- `get_archive_metadata()` raises `ValueError` if `kind` is not a known
+  metadata kind — passed through unchanged from `gateway_map.get_metadata()`.
+
+**Consumer:** `clients/mcp_server.py` (v1.7 Teilbauauftrag b, extended
+v1.7.1/v1.7.1.1) — standalone MCP server process, streamable-http
+transport (`mcp>=1.28,<2`, v1.7.0.1 — replaces the earlier stdio
+transport). Registers the original six functions above as MCP tools via
+`@mcp.tool()`, same names, same signatures, plus a seventh,
+`refresh_cache()` (v1.7.1, manual SQLite-proxy sync trigger — see
+`KONZEPT_mcp_sqlite_proxy_V2.md`), which does not live in `mcp_map.py`
+at all — it delegates directly to `clients/mcp_update.py::sync_all()`.
+The three `list_*_log_filenames()` functions plus `get_raw_file_hashes()`/
+`list_raw_fields()` (v1.7.1.1) above are **not** part of either group —
+`mcp_map.py` exposes them for `clients/mcp_update.py`'s own internal
+use, but `mcp_server.py` deliberately does not register them as MCP
+tools (eleven `mcp_map.py` functions total; seven MCP tools total). No
+error-translation code in `mcp_server.py` itself — the MCP SDK
+automatically converts any uncaught exception raised inside a
+`@mcp.tool()`-decorated function into `CallToolResult(isError=True, ...)`
+with `str(exception)` as the message, so the two `ValueError` cases
+above reach the MCP client without `mcp_map.py` or `mcp_server.py`
+doing any translation work. Degraded `{"error": ...}` results are
+ordinary tool payloads — `isError` stays `False`.
+
+**Routing weiche (v1.7.1.1, `_route_query()`):** `clients/mcp_server.py`
+gained an internal routing decision point that all six query tools
+(`query_health`/`query_context`/`query_fit_activities`/`query_raw`/
+`get_archive_metadata`/`list_available_fields`) now call before
+delegating — placeholder today, always returns `"sqlite"`, `TODO
+v1.7.x` for a real cost/staleness heuristic. `refresh_cache()`
+deliberately does not route (a sync trigger, not a data query — see
+`KONZEPT_mcp_sqlite_proxy_V2.md`). The `"sqlite"` branch calls the
+matching `clients/mcp_sql.py` cache-read function
+(`get_health_range()`/`get_context_range()`/`get_raw_range()`/
+`get_metadata_range()`) instead of the `mcp_map.py` functions
+documented above; `query_fit_activities`/`list_available_fields` route
+through the same decision point but both branches currently call the
+identical `mcp_map.py` function (no `mcp_sql.get_fit_range()` until
+`fit_map.py` lands, v1.8; no cache benefit at all for a code-registry
+read in the latter case) — this file's `mcp_map.py` contract above
+remains the authoritative description of what each tool *returns*; the
+weiche only changes *which module supplies it*, never the per-field
+shape. **(v1.7.1.2)** `get_health_range()` now accepts the same `field`
+its caller was given and returns only that field, rather than every
+health field regardless of request — a `v1.7.1.1` defect (`field` was
+silently dropped at the `mcp_server.py` call site) that this file did
+not previously document, since the weiche's own routing logic was
+unaffected and the gap sat one layer below it. Per-field shape
+(`{"values": [...], "fallback": bool, "source_resolution": str}`)
+itself is unchanged. **(v1.7.1.3)** `get_context_range()` likewise now
+accepts and honors `field` — a distinct, longer-lived defect than
+`get_health_range()`'s: the function's own signature never accepted a
+`field` argument at all before this fix, so `v1.7.1.1`'s partial
+`query_health()` fix had nothing to build on here. Filtering keeps
+every source carrying the requested field (a field can be registered
+by more than one source, see `context_map.py`'s documented
+`wind_speed_max` naming collision) rather than collapsing to a single
+source. Per-source, per-field shape
+(`{source: {field: {"values": [...], "fallback": bool,
+"source_resolution": str}}}`) itself is unchanged.
+
+**(v1.7.1.4)** `query_context()` gained unknown-field detection,
+checked in `clients/mcp_server.py` before the `_route_query()` switch
+above — applies regardless of which branch ends up serving the
+request, since the field registry itself
+(`mcp_map.list_available_fields`) is unrelated to that routing
+decision. `v1.7.1.3`'s field-filter fix made `field` reach
+`get_context_range()` correctly, but left the caller unable to tell
+"field does not exist" apart from "field exists, no data in this
+range" — both previously returned an identical `{"context": {}}`.
+Three unknown-field outcomes, checked in this order:
+1. **Unambiguous near-match** against the live context field registry
+   (`difflib.get_close_matches`, `cutoff=0.8`, exactly one candidate)
+   — auto-resolved transparently: the resolved field is queried
+   instead, and the result gains `_meta.field_resolved_from` (the
+   caller's original input) and `_meta.field_used` (the resolved
+   field) — never a silent, unmarked substitution.
+2. **Domain confusion** — the field IS registered, but under
+   `query_health`'s field registry, not `query_context`'s (e.g. a
+   Garmin sleep field mistakenly sent to `query_context`) — returns
+   `{"context": {}, "error": "field '<field>' belongs to query_health,
+   not query_context", "_meta": {...}}`, no `did_you_mean` (a
+   context-domain suggestion would be actively wrong here).
+3. **Neither of the above** (a category/source name like `"weather"`,
+   or no close match at all) — returns `{"context": {}, "error":
+   "unknown field '<field>'", "_meta": {...}}`, with an additional
+   `did_you_mean` list when `difflib` found any candidates, omitted
+   when it found none.
+
+A valid field's result (with or without data in the requested range)
+is unaffected — none of the above runs unless `field` is unrecognized
+against the registry queried at request time. `query_health`/
+`get_health_range()` have the same underlying gap (an unregistered
+health field returns the same silent empty result as a data-free valid
+one) — deliberately not addressed here, tracked as a known,
+not-yet-scheduled follow-up rather than pulled into this fix.
+
+**(v1.7.1.5)** `query_context()` gained category-bundle resolution,
+checked BEFORE the three unknown-field outcomes above (a bundle name
+is never itself a registered field, so without this check it would
+always fall into outcome 3) but still routed through the same
+`_route_query()` sqlite/live switch per bundle field — no bypass
+data-access path. `_CONTEXT_CATEGORY_BUNDLES` in `clients/mcp_server.py`
+maps `"weather"`/`"pollen"`/`"air"` to a PRIORITY-ORDERED list of
+`context_map` source names (`"weather": ["brightsky", "weather"]`,
+`"pollen": ["pollen"]`, `"air": ["airquality"]`) — not a field list;
+field names per source are resolved at call time via
+`mcp_map.list_available_fields(domain="context")`, so a source's own
+field additions need no change here. See
+`KONZEPT_query_context_kategorie_aufloesung.md` for the full
+architecture decision (server-side register chosen over relying on
+model-driven multi-field selection, given the project's Ollama
+model-diversity requirement).
+
+A bundle's result is flattened to one value per field name — the
+normal per-source grouping (`{source: {field: {...}}}`) collapses to
+`{field: {...}}` directly under `"context"`. The sole real naming
+collision in the current registry, `wind_speed_max` (registered by
+both `weather` and `brightsky` under different internal keys and
+different values — Modell vs. Messstation, see `context_map.py`'s
+naming-collision note above), is resolved PER DAY, not per whole
+field: for each date in range, the first source in the bundle's
+priority list with a non-`None` value for that specific day wins — a
+field's final `values` array can therefore be stitched together from
+more than one source across a range (e.g. brightsky for most days,
+weather filling in a day brightsky has no data for). The winning
+source per collision-day is recorded in `_meta.field_sources` (e.g.
+`{"wind_speed_max": {"2026-03-01": "brightsky", "2026-03-02":
+"weather"}}`) — only for fields that actually had more than one
+candidate source in the bundle; a field copied through from a single
+source (the normal case for `pollen`/`air`, and most `weather` fields)
+gets no `field_sources` entry.
+
+Deliberately out of scope for this fix (see concept document's closing
+section): `_meta.aqi_category` for `airquality_european_aqi`, a
+GUI-panel disclaimer, and a `"bundles"` key in
+`list_available_fields()` reporting the register's contents back to
+callers — all tracked as follow-ups, not pulled into this session.
+`mcp_sql.py`/`mcp_map.py`/`context_map.py` untouched — the bundle
+register and flattening logic live entirely in the `mcp_server.py`
+wrapper; `mcp_sql.py` remains a pure SQLite access layer with no
+validation/bundle logic, per the `v1.7.1.4` precedent. `clients/` still
+has no direct `maps.context_map` import — field names per source are
+obtained via `mcp_map.list_available_fields()`, the same broker-facing
+surface already used for the `v1.7.1.4` unknown-field registry lookup.

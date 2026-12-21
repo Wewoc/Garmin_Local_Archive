@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 mcp_map.py
@@ -321,7 +321,7 @@ def list_available_fields(domain: str | None = None) -> dict:
     Returns:
         {
             "domains": [...],            # gateway_map.list_domains()
-            "metadata_kinds": [...],     # gateway_map.list_metadata_kinds(include_internal=False)
+            "metadata_kinds": [...],     # gateway_map.list_metadata_kinds()
             "fields": {
                 "health": {"garmin": [...]},
                 "context": {"weather": [...], "pollen": [...], ...},
@@ -349,6 +349,6 @@ def list_available_fields(domain: str | None = None) -> dict:
 
     return {
         "domains": domains,
-        "metadata_kinds": gateway_map.list_metadata_kinds(include_internal=False),
+        "metadata_kinds": gateway_map.list_metadata_kinds(),
         "fields": fields,
     }

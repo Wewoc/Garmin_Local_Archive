@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 garmin_app_base.py
@@ -26,11 +26,7 @@ v1.5.4 — PyQt6 migration
   Shared state remains on GarminApp with Owner-Matrix (D-4).
 """
 
-import os
-import subprocess
-import sys
 import threading
-import time
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
@@ -46,18 +42,15 @@ from PyQt6.QtWebEngineWidgets import QWebEngineView
 import garmin_app_settings as _settings
 import garmin_app_controller as _controller
 import garmin_redact as _redact
-import qwebengine_hardening
-import theme
 
 from app.panel_settings   import PanelSettings
-from app.panel_mcp        import PanelMcp, _resolve_mcp_server_launch_command
+from app.panel_mcp        import PanelMcp
 from app.panel_connection import PanelConnection
 from app.panel_archive    import PanelArchive
 from app.panel_timer      import PanelTimer
 from app.panel_outputs    import PanelOutputs
 from app.panel_home       import PanelHome
 from app.panel_chat       import PanelChat
-from app.panel_diary      import PanelDiary   # DIARY v1.7.8 — REMOVABLE
 
 # ── Settings — re-exported for garmin_app.py / garmin_app_standalone.py ───────
 SETTINGS_FILE    = _settings.SETTINGS_FILE
@@ -68,10 +61,7 @@ load_password    = _settings.load_password
 delete_password  = _settings.delete_password
 _open_url        = _settings._open_url
 
-from version import APP_VERSION, is_newer
-import frozen_paths
-import process_status
-import updater
+from version import APP_VERSION
 
 
 
@@ -96,19 +86,15 @@ class GarminApp(QMainWindow):
     """
 
     # ── Colors (class attributes — available to all panels via self._app.*) ────
-    # Werte kommen aus theme.py (Single Source of Truth) — hier nur Aliase,
-    # damit bestehende self._app.BG / self._app.ACCENT usw. im ganzen
-    # Projekt unveraendert funktionieren.
-    BG      = theme.BG
-    BG2     = theme.BG2
-    BG3     = theme.BG3
-    ACCENT  = theme.ACCENT
-    ACCENT2 = theme.ACCENT2
-    TEXT    = theme.TEXT
-    TEXT2   = theme.TEXT2
-    GREEN   = theme.GREEN
-    YELLOW  = theme.YELLOW
-    RED     = theme.RED
+    BG      = "#12101f"
+    BG2     = "#1a1729"
+    BG3     = "#231f38"
+    ACCENT  = "#a259f7"
+    ACCENT2 = "#6e3fcf"
+    TEXT    = "#eaeaea"
+    TEXT2   = "#a0a0b0"
+    GREEN   = "#4ecca3"
+    YELLOW  = "#f5a623"
 
     # ── Thread-safe dispatch signal (D-2) ──────────────────────────────────────
     # Defined at class level — emitting from any thread queues execution
@@ -118,11 +104,6 @@ class GarminApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.settings = load_settings()
-
-        # v1.7.2.4 — lock file so daily_update.exe's own auto-update path
-        # can tell whether the GUI is currently open before a self-update
-        # swap (mirrors the daily_update lock in scheduler/daily_update.py).
-        process_status.write_lock("gui")
 
         # Connect dispatch signal to slot — Qt routes cross-thread emissions
         # via queued connection automatically.
@@ -178,6 +159,9 @@ class GarminApp(QMainWindow):
         threading.Thread(
             target=self._panel_archive._startup_integrity_check,
             daemon=True).start()
+        threading.Thread(
+            target=self._panel_archive._startup_mirror_check,
+            daemon=True).start()
 
     def _ensure_mobile_landing(self):
         """Write index.html into dashboards/ if not yet present. Main Thread."""
@@ -187,7 +171,7 @@ class GarminApp(QMainWindow):
             if not base_dir:
                 return
             import garmin_mobile_landing as _landing
-            _landing.ensure_index_html(base_dir)
+            _landing.write_index_html(base_dir)
         except Exception:
             pass
 
@@ -223,13 +207,13 @@ class GarminApp(QMainWindow):
         tagline.setFont(QFont("Segoe UI", 9))
         tagline.setStyleSheet(f"color: {self.TEXT}; background: transparent;")
 
-        link = QLabel("wewoc.github.io/Garmin_Local_Archive")
+        link = QLabel("www.github.com/Wewoc/Garmin_Local_Archive")
         link.setFont(QFont("Segoe UI", 8))
         link.setStyleSheet(
             "color: #6ab0f5; text-decoration: underline; background: transparent;")
         link.setCursor(Qt.CursorShape.PointingHandCursor)
         link.mousePressEvent = lambda e: _open_url(
-            "https://wewoc.github.io/Garmin_Local_Archive/")
+            "https://www.github.com/Wewoc/Garmin_Local_Archive")
 
         gpl = QLabel("GNU GPL v3")
         gpl.setFont(QFont("Segoe UI", 8))
@@ -252,7 +236,6 @@ class GarminApp(QMainWindow):
         self._panel_home       = PanelHome(self)
         self._panel_chat       = PanelChat(self)
         self._panel_mcp        = PanelMcp(self)
-        self._panel_diary      = PanelDiary(self)   # DIARY v1.7.8 — REMOVABLE
 
         # ── Fixed top (Connection & Archive Status + Daily Actions) ───────────
         root_lay.addWidget(self._panel_home)
@@ -340,7 +323,6 @@ class GarminApp(QMainWindow):
         tab3_lay.addLayout(xlsx_combo_row)
 
         self._xlsx_view = QWebEngineView()
-        qwebengine_hardening.harden(self._xlsx_view)
         self._xlsx_view.setSizePolicy(QSizePolicy.Policy.Expanding,
                                       QSizePolicy.Policy.Expanding)
         self._xlsx_view.setStyleSheet(f"background: {self.BG};")
@@ -393,7 +375,7 @@ class GarminApp(QMainWindow):
         right_tabs.addTab(settings_tab, "Settings")
 
         # ── Tab 3: Chat ───────────────────────────────────────────────────────
-        right_tabs.addTab(self._panel_chat, "Chat")
+        right_tabs.addTab(self._panel_chat, "Ollama-Chat")
 
         # ── Tab 4: MCP Server ────────────────────────────────────────────────
         # Korrektur: panel_mcp.py has no QScrollArea wrapper of its own
@@ -412,19 +394,6 @@ class GarminApp(QMainWindow):
         mcp_scroll.setStyleSheet(f"background: {self.BG};")
         mcp_scroll.setWidget(self._panel_mcp)
         right_tabs.addTab(mcp_scroll, "MCP Server")
-
-        # ── Tab 5: Diary (DIARY v1.7.8 — REMOVABLE) ───────────────────────────
-        # Same wrapper as the MCP tab: the panel keeps its natural height, a
-        # scrollbar appears only when the window is lower than that. Added last,
-        # so no index of the tabs above (and of _on_tab_changed) moves.
-        diary_scroll = QScrollArea()
-        diary_scroll.setWidgetResizable(True)
-        diary_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        diary_scroll.setStyleSheet(f"background: {self.BG};")
-        diary_scroll.setWidget(self._panel_diary)
-        right_tabs.addTab(diary_scroll, "Diary")
-        # The panel asks before the tab is left with an unsaved note.
-        self._panel_diary.attach_to_tabs(right_tabs, right_tabs.indexOf(diary_scroll))
 
         right_tabs.currentChanged.connect(self._on_tab_changed)
 
@@ -462,7 +431,7 @@ class GarminApp(QMainWindow):
         self.log.setReadOnly(True)
         self.log.setFont(QFont("Consolas", 8))
         self.log.setStyleSheet(
-            f"QPlainTextEdit {{ background: {theme.BG0}; color: {self.GREEN}; "
+            f"QPlainTextEdit {{ background: #0a0a1a; color: {self.GREEN}; "
             f"border: none; padding: 4px; }}")
         self.log.setFixedHeight(90)
         log_lay.addWidget(self.log)
@@ -499,23 +468,10 @@ class GarminApp(QMainWindow):
     def _collect_settings(self) -> dict:
         """Central settings reader — delegates to PanelSettings.
         Timer fields are merged from PanelTimer, MCP fields from PanelMcp.
-        active_theme is not bound to any Settings-panel widget, so it is
-        carried over from self.settings directly (set by PanelOutputs'
-        Design section on Apply — see _on_theme_apply()).
         Called by Controller and panels."""
         s = self._panel_settings._collect_settings()
         s.update(self._panel_timer.get_timer_settings())
         s.update(self._panel_mcp.get_mcp_settings())
-        s["active_theme"] = self.settings.get("active_theme", 1)
-        # v1.7.2.4 — same reasoning as active_theme above: not bound to any
-        # Settings-panel widget, carried over directly so closeEvent()'s
-        # _collect_settings() call doesn't silently drop it on every save.
-        s["daily_update_auto_update"] = self.settings.get(
-            "daily_update_auto_update", False)
-        # v1.7.6.4 — same reasoning: opt-in for the schema migration in the
-        # Daily Sync, set by the PanelOutputs checkbox, no Settings-panel widget.
-        s["daily_update_auto_migrate"] = self.settings.get(
-            "daily_update_auto_migrate", False)
         return s
 
     def _safe_save(self, s: dict = None):
@@ -600,12 +556,12 @@ class GarminApp(QMainWindow):
                 data = _json.loads(resp.read().decode())
             latest = data.get("tag_name", "").strip()
             title  = data.get("name", "").strip() or latest
-            if latest and is_newer(latest, APP_VERSION):
-                self._dispatch(self._show_update_popup, latest, title, data)
+            if latest and latest.lstrip("vV") != APP_VERSION.lstrip("vV"):
+                self._dispatch(self._show_update_popup, latest, title)
         except Exception:
             pass
 
-    def _show_update_popup(self, latest: str, title: str, release_json: dict):
+    def _show_update_popup(self, latest: str, title: str):
         import webbrowser
         dlg = QMessageBox(self)
         dlg.setWindowTitle("Update Available")
@@ -614,146 +570,16 @@ class GarminApp(QMainWindow):
             f"You are running: {APP_VERSION}"
         )
         dlg.setStyleSheet(f"background: {self.BG}; color: {self.TEXT};")
-        # Third button (self-update, v1.7.2.4 T3, v1.7.2.4-Nacherweiterung
-        # auch T2) ist T2/T3 — T1 (Dev) behält das ursprüngliche
-        # Zwei-Button-Notify-only-Popup.
-        update_btn = None
-        if frozen_paths.is_t3_standalone() or frozen_paths.is_t2_standard():
-            update_btn = dlg.addButton("Update",
-                                        QMessageBox.ButtonRole.AcceptRole)
         open_btn  = dlg.addButton("Open GitHub",
                                    QMessageBox.ButtonRole.AcceptRole)
         dlg.addButton("Dismiss", QMessageBox.ButtonRole.RejectRole)
         dlg.exec()
         try:
-            clicked = dlg.clickedButton()
-            if update_btn is not None and clicked == update_btn:
-                self._start_update(latest, release_json)
-            elif clicked == open_btn:
+            if dlg.clickedButton() == open_btn:
                 webbrowser.open(
                     "https://github.com/Wewoc/Garmin_Local_Archive/releases/latest")
         except RuntimeError:
             pass
-
-    def _start_update(self, latest: str, release_json: dict):
-        """Kicks off the self-update flow (v1.7.2.4 T3, v1.7.2.4-
-        Nacherweiterung auch T2). Download+verify+extract (network I/O)
-        runs in a background thread so the GUI doesn't freeze; the actual
-        file-swap runs afterward in a separate, detached PowerShell
-        process (updater_helper.ps1) — this process can't overwrite its
-        own running files, so it has to hand off and close itself once
-        the helper is started.
-
-        v1.7.2.4.1, Variante A (2026-09-25): T3 gets the full automatic
-        restart + startup handshake + auto-rollback. T2 (--onefile) only
-        gets the file swap — no automatic restart, no handshake, no
-        auto-rollback — after an intermittent, externally caused onefile
-        extraction failure kept crashing T2's automatic restart even with
-        retries and a tested Defender exclusion (T2 is only ~10% of
-        downloads, not worth risking T3's reliability to chase further).
-        """
-        is_t3 = frozen_paths.is_t3_standalone()
-        if is_t3:
-            zip_asset_name, checksum_asset_name, gui_exe_name = (
-                updater.T3_ZIP_ASSET_NAME, updater.T3_ZIP_CHECKSUM_ASSET_NAME,
-                "Garmin_Local_Archive_Standalone.exe")
-        else:
-            zip_asset_name, checksum_asset_name, gui_exe_name = (
-                updater.T2_ZIP_ASSET_NAME, updater.T2_ZIP_CHECKSUM_ASSET_NAME,
-                "Garmin_Local_Archive.exe")
-
-        def worker():
-            zip_url = updater.resolve_release_asset(
-                release_json, zip_asset_name)
-            checksum_url = updater.resolve_release_asset(
-                release_json, checksum_asset_name)
-            if not zip_url:
-                self._dispatch(self._log,
-                    f"✗ Update failed: release has no "
-                    f"{'T3' if is_t3 else 'T2'} ZIP asset.")
-                return
-
-            exe_dir = Path(sys.executable).parent
-            try:
-                updater.prepare_update(exe_dir, zip_url, checksum_url)
-            except RuntimeError as exc:
-                self._dispatch(self._log, f"✗ Update failed: {exc}")
-                return
-
-            # MCP holds its own EXE open while running — must be stopped
-            # before the helper can replace it (same lock issue the whole
-            # v1.7.2.4 concept is built around, Baustein 5).
-            mcp_was_running = process_status.is_mcp_running()
-            if mcp_was_running:
-                root = frozen_paths.scripts_root()
-                frozen_paths.add_to_path(root, "clients")
-                import mcp_process
-                mcp_process.stop()
-
-            wait_pids = [str(os.getpid())]
-            if not is_t3:
-                # T2's GUI is built --onefile: a bootloader process
-                # extracts to a temp folder and launches this process as
-                # its child - os.getpid() is the child, never the
-                # bootloader. Confirmed via testing that the bootloader
-                # can still be alive for a brief window (~0.5s) after
-                # this child process exits, which raced the file-swap
-                # below on a real machine (T2-only failure, 2026-09-24).
-                # T3's GUI is --onedir (no bootloader/child split), so
-                # this doesn't apply there.
-                wait_pids.append(str(os.getppid()))
-            daily_update_pid = process_status.get_pid("daily_update")
-            if daily_update_pid:
-                wait_pids.append(str(daily_update_pid))
-
-            helper_script = exe_dir / "updater_helper.ps1"
-            args = [
-                "powershell.exe", "-ExecutionPolicy", "Bypass",
-                "-File", str(helper_script),
-                "-ExeDir", str(exe_dir),
-                "-PendingDir", str(exe_dir / updater.UPDATE_PENDING_DIRNAME),
-                "-WaitPids", ",".join(wait_pids),
-                "-GuiExeName", gui_exe_name,
-            ]
-            if is_t3:
-                args.append("-RestartGui")
-            # v1.7.2.4.1, Variante A (2026-09-25): T2's GUI is --onefile and
-            # self-extracts on every launch - an intermittent, externally
-            # caused extraction failure (see updater_helper.ps1's own
-            # docstring) kept crashing the automatic restart even with
-            # retries and a tested Defender exclusion. T2 is only ~10% of
-            # downloads (T3 ~73%, v1.7.2.4 concept data) - not worth risking
-            # T3's reliability to chase this further. T2 now applies the
-            # swap without -RestartGui: no automatic restart, no handshake,
-            # no auto-rollback - the same as any update always could, the
-            # user just restarts the app themselves (see _finish() below).
-            if mcp_was_running:
-                # Wiederverwendet die bereits bestehende T2-vs-T3.3-
-                # Unterscheidung statt sie hier zu duplizieren (v1.7.2.4-
-                # Nacherweiterung, Baustein 30) — mcp_server.exe für T3,
-                # Starte_MCP_Server.bat für T2.
-                mcp_cmd = _resolve_mcp_server_launch_command()
-                if mcp_cmd:
-                    args += ["-RestartMcpCmd", mcp_cmd[0]]
-
-            subprocess.Popen(
-                args,
-                creationflags=(subprocess.CREATE_NEW_CONSOLE
-                               | subprocess.CREATE_NEW_PROCESS_GROUP),
-            )
-
-            def _finish():
-                if not is_t3:
-                    QMessageBox.information(
-                        self, "Update",
-                        "Update applied. Please restart Garmin Local "
-                        "Archive manually to use the new version.")
-                self.close()
-
-            self._dispatch(_finish)
-
-        self._log(f"⏳ Update to {latest}: downloading and verifying ...")
-        threading.Thread(target=worker, daemon=True).start()
 
     # ── Extended Analysis (Easter Egg) ─────────────────────────────────────────
 
@@ -1002,26 +828,14 @@ class GarminApp(QMainWindow):
     # ── Close ──────────────────────────────────────────────────────────────────
 
     def closeEvent(self, event):
-        """D-9: set all stop events, join threads with shared timeout budget, save settings."""
-        # DIARY v1.7.8 — REMOVABLE: an unsaved diary note keeps the window open until the user
-        # decides. First, before any timer is stopped or the lock is cleared.
-        if not self._panel_diary.confirm_close():
-            event.ignore()
-            return
-        process_status.clear_lock("gui")
+        """D-9: set all stop events, join threads with timeout, save settings."""
         self._timer_generation += 1
         self._timer_stop.set()
         self._context_stop_event.set()
 
-        # Shared 2.0s budget across all daemon threads instead of up to
-        # 2.0s per thread — avoids stacking timeouts when several threads
-        # are still running at shutdown (K5, v1.7.1.10).
-        _deadline = time.monotonic() + 2.0
         for t in threading.enumerate():
             if t.daemon and t != threading.main_thread():
-                _remaining = _deadline - time.monotonic()
-                if _remaining > 0:
-                    t.join(timeout=_remaining)
+                t.join(timeout=2.0)
 
         try:
             # Guard: widgets may already be deleted during pytest-qt teardown.

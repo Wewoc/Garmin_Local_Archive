@@ -6,159 +6,126 @@
 
 ---
 
-**Currently stable — v1.7.9.1**
+**Currently stable — v1.7.1.5**
 
 ---
 
-## Planned — v1.7.9
+### v1.7.2 — Ollama Chat Tool-Calling Integration
 
-An optional second access path through Garmin's official Personal API. Every
-step is its own release; the order below is the build order.
+Connects the existing in-app Ollama chat panel (`app/panel_chat.py`, v1.6.6)
+to the Proxy, replacing the current daily-aggregate-only context export.
 
-### v1.7.9.2 — Personal API access
+**Current limitation:** `panel_chat.py` currently reads `health_garmin.json`/
+`health_garmin_prompt.md` — daily aggregates only, to avoid blowing the
+context window on a stateless `/api/chat` call that resends the full system
+message every turn. Intraday resolution (e.g. heart rate history for a
+specific night) is missing from the model's context as a result.
 
-- Access module for the Personal API (key exchange for a token, daily and
-  range calls), adapter into the existing raw shape, clear failure path
-  (401/404 end the run before the first day, 429 stops it).
-- Key stored encrypted like the login token, with its own entry and its own
-  encryption key; never in logs, mirror, backups, diagnostics or error texts;
-  expiry date stored, warning one week before.
-- Call budget per run configurable.
-
-*Pre-condition: none.*
-
----
-
-### v1.7.9.3 — Personal silo
-
-- `garmin_data/personal/` with `source/`, its own sole writer, quality-log
-  mark `entry["personal"]`, schema version, own thin orchestrator on shared
-  leaf modules.
-- A day held by the other access path gets only the mark and `last_checked`;
-  a day held only here carries `source: "personal"`.
-
-*Pre-condition: v1.7.9.2.*
+**What changes:** instead of a second, larger static export file, the model
+queries on demand via the Proxy when the chat history actually requires
+intraday detail — the same single entry point external MCP clients (Ollama,
+Open WebUI) use. The routing switch (v1.7.1) means most in-app chat queries
+are point queries and get answered directly via `mcp_map.py`, with no SQLite
+detour — `panel_chat.py` doesn't need to know or care. Requires
+`panel_chat.py` to gain a tool/function-calling
+interface against Ollama — a real extension beyond the current sync
+request/response pattern, not a config change.
 
 ---
 
-### v1.7.9.4 — Broker and day summary resolution
+### v1.7.3 — Export Layer
+ 
+A new output layer parallel to `dashboards/` — reads via the Broker Layer,
+writes to external formats and databases. GLA becomes local data infrastructure
+for the broader Garmin ecosystem: other tools consume GLA's archive instead of
+fetching from the Garmin API themselves, gaining access to intraday data that
+would otherwise be lost after ~135 days.
+ 
+**Architecture**
+ 
+The Export Layer sits at the same level as the Dashboard Layer. Both consume
+the Broker Layer — neither has knowledge of pipeline internals.
+ 
+```
+Broker Layer  (health_map / fit_map / context_map)
+        ↓                          ↓
+Dashboard Layer              Export Layer
+dashboards/                  exports/
+layouts/                     export_adapters/
+```
+ 
+Export adapters are planned to read via `gateway_map.py` rather than
+querying individual domain brokers directly (decided in the v1.6.7
+`gateway_map` session) — one cross-domain entry point instead of each
+adapter importing `health_map`/`fit_map`/`context_map` separately. Not yet
+built; noted here for when this layer is implemented.
+ 
+**Design principles**
+ 
+- One adapter per target format — no shared state between adapters
+- Adapters are read-only consumers of the Broker Layer
+- No write access to any pipeline component or archive directory
+- Sole-Write-Authority of existing pipeline modules is not affected
 
-- Between the Personal silo and `raw/` the field with more content wins, a tie
-  goes to `garminconnect`; the existing order API before bulk and all existing
-  summaries stay unchanged.
-- Reading paths (`get_raw()`, series tracks) learn the Personal silo.
+**Candidate adapter formats**
+ 
+- InfluxDB Line Protocol — enables garmin-grafana and similar tools to consume
+  GLA data without fetching from the Garmin API
+- CSV — generic export for Python analysis, Excel, or LLM input
+- Prometheus exposition format — for monitoring / alerting stacks
 
-*Pre-condition: v1.7.9.3.*
+No adapter is a commitment. Each is evaluated independently when development begins.
+ 
+**What changes:**
+- `exports/` — new top-level directory, parallel to `dashboards/`
+- `exports/export_runner.py` — orchestration; analogous to `dash_runner.py`
+- `exports/export_adapters/` — one module per target format
 
----
-
-### v1.7.9.5 — Backup, mirror and silo check for the Personal silo
-
-- Backup, mirror sections `personal` and `personal_source`, silo check and
-  repair; schema-version equality test.
-- Real-archive runs of the Personal path only on a copy until this step is done.
-
-*Pre-condition: v1.7.9.3.*
-
----
-
-### v1.7.9.6 — Force Refetch for the Personal silo
-
-- Per-silo snapshot, field list for the comparison, display of the winner
-  after the commit.
-
-*Pre-condition: v1.7.9.4 and v1.7.9.5.*
-
----
-
-### v1.7.9.7 — Build B, source only
-
-- Second requirements profile, variant constant written by a selection script,
-  key entry in the Connection panel, daily run through the Personal path.
-- Missing metrics (sleep movement, stress and respiration curves, 15-minute
-  steps, training status, readiness, race predictions) documented openly in
-  the README, the app and the dashboard.
-- Steps backfill, race-prediction catch-up, capability scan and live fetch are
-  off in this build.
-
-*Pre-condition: v1.7.9.6.*
-
----
-
-### v1.7.9.8 — Tests and mutation round for the new modules
-
-Property tests and a Cosmic Ray round over the modules built in v1.7.9.x; last
-step of the line.
-
-*Pre-condition: v1.7.9.7.*
-
----
-
-**Not in this line:** installer assets for build B, a combined build with both
-access paths, and a Personal API path for the steps backfill, race-prediction
-catch-up, capability scan and live fetch.
-
-**Candidates (not scheduled):** the day label for steps treats a skeleton array
-as data; the steps backfill has no age window. Both are pinned by tests first,
-changed only as their own step. Two more: a retry window for a second access
-path (the `garminconnect` path has 130 days), and one source for the window and
-the give-up limit instead of the controller's equal copies.
+**What does not change:**
+- Broker Layer — `health_map`, `fit_map`, `context_map`, `gateway_map` unchanged
+- Dashboard Layer — unaffected
+- Pipeline — no access below the Broker Layer
+- Sole owner principle — adapters read via brokers only
 
 ---
 
 ## Planned — v1.8
 
-### v1.8.0 — FIT Pipeline
+### v1.8 — FIT Pipeline
 
-Standalone pipeline for Garmin activity data (.fit files). The existing
+Standalone plugin pipeline for Garmin activity data (.fit files). The existing
 Health pipeline is not modified — the FIT pipeline runs as an independent,
-parallel pipeline alongside it.
+parallel pipeline alongside it. Full concept in `docs/KONZEPT_fit_pipeline_V2.md`.
+
+**Reordering note (2026-08-16):** Originally planned as v1.7, moved behind
+MCP Server / SQLite Proxy / Export Layer. Four gate decisions from the FIT
+concept (activity ID, orchestrator, config ownership, backup scope) are not
+cheaply reversible once made — deliberately not rushed ahead of a
+lower-risk, immediately useful MCP/Proxy build. See
+`NOTES_v1.9-eval_mcp-proxy-reihenfolge.md`.
 
 **Architecture:**
-- `garmin/fit/` — `fit_master.py` (plugin interface, `get_paths()` only),
-  `fit_collector.py` (orchestrator, same shape as `garmin_collector.py`:
-  `main()` for sync, `run_import()` for import), `fit_api.py`,
-  `fit_import.py`, `fit_parser.py` (stable shell, one adapter: the project's own reader),
-  `fit_normalizer.py`, `fit_quality.py`, `fit_writer.py`
-- `garmin_data/fit/` — `source/` (.fit originals, unchanged, plus Garmin's
-  activity metadata as `…connect.json`; GPX/TCX from the export stored
-  unparsed in `source/other/`), `summary/` (one JSON per activity), `log/`.
-  No `raw/`, no `tracks/` — both are generated from `source/` on demand.
-- File name `YYYY-MM-DD_<fit_id>`: UTC start date plus an ID derived from
-  the file itself (`manufacturer-serial-time_created`, fallbacks if the
-  serial is missing) — identical for import and sync. Queries use
-  `local_date` from the summary (activity offset → Garmin's
-  `startTimeLocal` → configured time zone).
-- Paths and ENV constants in `garmin_config.py`; `fit_master.get_paths()`
-  passes them through.
-- `fit_map.py` — peer broker alongside `health_map.py` and `context_map.py`,
-  `garmin_fit_map.py` beneath it. Two query shapes: activity list and daily
-  aggregate. Replaces `None` in `gateway_map._DOMAIN_BROKERS["fit"]`.
-- Two entry points, both through `fit_collector`: Import (folder or GDPR
-  export ZIP; history) and Sync (Garmin Connect API; new activities only,
-  matched against the archive by start time). No background-timer mode.
-- Import keeps only activity files (`file_id.type`); other FIT types in the
-  export (monitoring, sleep, HRV) are out of scope here, see v1.7.6.
+- `garmin/fit/` — isolated pipeline: `fit_master.py`, `fit_api.py`, `fit_import.py`,
+  `fit_parser.py` (stable shell + adapter layer), `fit_normalizer.py`,
+  `fit_quality.py`, `fit_writer.py`
+- `garmin_data/fit/` — own directory: `raw/` (.fit originals), `summary/` (JSON),
+  `tracks/` (GeoJSON, GPS only on demand), `log/`
+- `fit_map.py` — peer broker alongside `health_map.py` and `context_map.py`;
+  already reachable via `gateway_map.py`'s degraded-domain path since v1.7 —
+  `garmin_fit_map.py` registered beneath it
+- Two entry points: Bulk Import (manual .fit files) + Sync (Garmin Connect API)
+- Both paths merge at `fit_parser.py` — identical pipeline from there onward
 
 **Quality model:** matrix per activity — `file_integrity`, `session`, `gps`,
-`fields`, `duplicate`, plus provenance (`origin`, `original`, `id_rule`,
-`tz_source`, `meta_origin`). An existing `source/` file is never
-overwritten. No merge candidates or extreme-event flags in v1.8.0.
+`fields`, `duplicate`, `merge_candidate`, `extreme_event`, `event_type`.
+Merge candidates flagged silently at import; lazy hint shown when user opens
+the activity. No auto-merge — user decides always.
 
-**Not in v1.8.0:** backup, mirror and silo check for `garmin_data/fit/` —
-see v1.8.5. Activities without an original file (manual entries) are only
-logged.
+**Documentation:** `docs/MAINTENANCE_FIT.md` and `docs/REFERENCE_FIT.md`
+created with first module and maintained in every session that touches FIT modules.
 
-**Build order:** .0.0 skeleton + offline import spine · .0.1 quality matrix
-+ fixtures · .0.2 sync · .0.3 broker.
-
-**Documentation and tests:** `docs/MAINTENANCE_FIT.md`,
-`docs/REFERENCE_FIT.md` and `tests/test_fit.py` created with the first
-module and maintained in every session that touches FIT modules. No new
-dependency; new modules go into
-`compiler/build_manifest.py`'s `SHARED_SCRIPTS` as they are created.
-
-*Pre-condition: none.*
+*Pre-condition: PyQt6 migration (v1.5.4) complete for GUI control elements
+(Import/Sync buttons in `panel_outputs.py`). Pipeline itself has no blocker.*
 
 ---
 
@@ -166,7 +133,7 @@ dependency; new modules go into
 
 Import and Sync control elements for the FIT pipeline added to `panel_outputs.py`.
 Steuerungslogik only — no activity view, no dashboards, no map display.
-Those follow once the pipeline is proven.
+Those follow after PyQt6 migration is stable and the pipeline is proven.
 
 **What changes:**
 - `app/panel_outputs.py` — FIT Import button (Bulk), FIT Sync button;
@@ -174,8 +141,7 @@ Those follow once the pipeline is proven.
 - `REFERENCE_GLOBAL.md` — two new ENV variables:
   `GARMIN_FIT_IMPORT_PATH` (Bulk Import source folder),
   `GARMIN_FIT_SYNC_ENABLED` (FIT Sync on/off, separate from Health Sync)
-  FIT sync runs together with the daily Health sync; the import folder is
-  chosen per run via dialog, like the Health bulk import.
+- `compiler/build_manifest.py` — all new FIT modules added to `SHARED_SCRIPTS`
 
 **What does not change:**
 - Health pipeline controls — unchanged
@@ -183,7 +149,7 @@ Those follow once the pipeline is proven.
 - `scheduler/daily_update.py` — FIT Sync path must be fully headless;
   no GUI dependency allowed
 
-*Pre-condition: v1.8.0 FIT Pipeline stable.*
+*Pre-condition: v1.8 FIT Pipeline stable.*
 
 ---
 
@@ -193,9 +159,7 @@ Location-aware context collection extended with GPS data from FIT activities
 and a formal state tracking layer (`quality_context.json`).
 
 **Fallback chain (coordinates per day):**
-1. GPS start point from the activity summary (only when the activity has GPS
-   and its bounding box is < 50 km). Several GPS activities on one day: the
-   longest one counts; start points more than 50 km apart → step 2 instead.
+1. GPS start point from .fit (only when GPS track present and bounding box < 50 km)
 2. `quality_context.json` (travel block or home)
 3. `local_config.csv` (manual)
 4. GUI default (home location)
@@ -221,90 +185,30 @@ not into `context_data/`. Implemented via `activity_context_plugin.py`
 (same APIs as context pipeline, output only differs).
 Historical data available without time limit (Open-Meteo) — no urgency.
 
-*Pre-condition: v1.8.1 stable. FIT summaries delivering GPS start points and
-bounding boxes reliably.*
+*Pre-condition: v1.8.1 stable. FIT pipeline delivering GPS tracks reliably.*
 
 ---
 
-### v1.8.3 — FIT MCP Integration
-
-Wires FIT data into the MCP SQLite proxy and hardens MCP field resolution
-for the FIT domain — two distinct pieces of work, not one.
-
-**1. Sync plumbing (small)**
-FIT gets its own cache file `BASE_DIR/sqlite/fit_cache.db` with its own
-module next to `mcp_sql.py`: activity rows keyed by `fit_id`, plus a daily
-aggregate. Same consumer invariant as `mcp_cache.db` — rebuildable from the
-archive at any time. The placeholder `mcp_fit_days` and the `fit` column of
-`mcp_day_status` in `mcp_cache.db` stay unused and are documented as
-superseded. Cross-domain queries use SQLite `ATTACH`.
-`query_fit_activities` gets the list shape; its current field signature
-becomes the daily-aggregate form.
-
-**2. MCP field-resolution hardening for FIT (large, empirical)**
-Health and Context each went through their own multi-session hardening
-cycle (`mcp_field_registry.py`'s `HEALTH_FIELD_ALIASES`/`_AMBIGUOUS` and
-`CONTEXT_FIELD_ALIASES`/`_AMBIGUOUS`, plus dedicated resolver modules
-`mcp_health.py`/`mcp_context.py`) — every alias entry and difflib cutoff
-value came from real multi-model test runs against `mcp_test/`, not from
-analysis alone. FIT needs the same treatment from scratch: a new
-`mcp_fit.py` resolver mirroring the existing two, its own
-`FIT_FIELD_ALIASES`/`FIT_FIELD_AMBIGUOUS` tables, and a new `mcp_test/`
-question catalog run against multiple Ollama models to find silent
-field-name mis-resolutions (pace vs. speed, distance vs. elevation gain,
-sport-specific fields, etc.) before the cutoff/alias tables can be trusted.
-
-*Pre-condition: v1.8.0 FIT Pipeline stable, v1.8.2 Context Integration in
-place — FIT data needs to actually exist and be trustworthy before its MCP
-exposure is worth hardening.*
-
----
-
-### v1.8.4 — PDF Report
+### v1.8.3 — PDF Report
 
 A standalone workflow for generating a formatted health report as PDF — separate from the Create Reports pipeline. Triggered via a dedicated **PDF Report** button in the Outputs section of the GUI (not via the Create Reports dialog, to avoid collision with Daily Update and the existing report workflow).
 
-**Workflow (updated — LLM step now goes through the in-app pipeline, not manual copy-paste):**
+**Workflow:**
 
 1. User clicks **PDF Report** — a separate console/dialog opens
 2. User selects sections (HRV, Sleep, Activity, ...) and date range
 3. App generates `/dashboards/pdf-report/yyyy-mm-dd/report_data.json` and a prompt file with output structure instructions for the LLM
-4. **Default:** app calls the local LLM directly through the existing MCP/Ollama pipeline (`ollama_client.py`/`mcp_tool_chat.py`, the same one `panel_chat.py` uses — hardened for health/context since v1.7.2, extended to FIT by v1.8.3) and writes `LLM-Output.md` itself, no manual step.
-   **Fallback:** manual path stays available for anyone who wants a different/cloud LLM (Open WebUI, ChatGPT, anything) — same "drop `LLM-Output.md` into the folder yourself" flow as before, still needed for any model outside the local Ollama setup.
-5. App checks whether `LLM-Output.md` exists → renders PDF with or without LLM analysis
+4. Console displays: instructions for the LLM step — user runs their local LLM externally and saves the response as `LLM-Output.md` in the same folder
+5. User confirms → app checks whether `LLM-Output.md` exists → renders PDF with or without LLM analysis
 
 **Output folder:** `/dashboards/pdf-report/yyyy-mm-dd/`
 - `report_data.json` — section data for LLM input
-- `LLM-Output.md` — LLM response, either auto-generated (default path) or user-provided (fallback path); still optional either way
+- `LLM-Output.md` — optional, user-provided LLM response
 - `report_yyyy-mm-dd.pdf` — final report
 
 **Page 1:** mandatory disclaimer — no medical product, no diagnosis, no therapy recommendation.
 
-**LLM step is fully optional** — report renders completely without it. No cloud dependency, no model lock-in on the default path (local Ollama only); the manual fallback path is what opens the door to cloud models, by the user's own explicit choice.
-
-*Pre-condition: v1.8.3 FIT MCP Integration in place — the automatic LLM
-step reuses that hardened field resolution, so report sections drawing on
-FIT data should not go live before FIT itself is reliable through MCP.*
-
----
-
-### v1.8.5 — FIT archive protection (mandatory)
-
-Adds `garmin_data/fit/` to backup, mirror and silo check.
-
-- Backup, mirror and silo check read their paths from the plugin interface
-  (`fit_master.get_paths()` with path classes: must back up / rebuildable /
-  state), never from a FIT special case.
-- `garmin/health_master.py` as a pure adapter returning the existing
-  `garmin_config` paths — no rename, no move of Health modules.
-- Mirror container: new section for FIT (or a generic mapping via the path
-  classes) in `garmin_container._classify_file()`; `garmin_import_mirror.py`
-  restores it and keeps reading older containers without it.
-- Plugin registry as a static list in code (listed in `build_manifest.py`).
-- Decided before building: whether a plugin is a source (Garmin) or a
-  source × domain (Garmin Health, Garmin FIT).
-
-*Pre-condition: v1.8.0 stable.*
+**LLM step is fully optional** — report renders completely without it. No API calls, no cloud dependency, no model lock-in. User chooses their own LLM (Open WebUI, ChatGPT, anything).
 
 ---
 
@@ -316,7 +220,7 @@ Full integration test suite against the built EXE using synthetic fixture data.
 Four suites parallel to the pipeline structure:
 
 - Health — `garmin_raw` / quality / backup / integrity
-- FIT — `fit_source` / fit_quality / fit_writer
+- FIT — `fit_raw` / fit_quality / fit_writer
 - Context — weather / pollen / brightsky
 - Output — dashboard build / export / archive stats
 
@@ -448,28 +352,6 @@ required before any architecture work. Not before v1.10.
 
 These are ideas, not commitments. Some may never get built.
 
-**Health status and pulse alert events for queries and dashboards**
-
-The import stores both (v1.7.6.7). Reading them through the broker (AI queries,
-dashboards, exports) is a separate step.
-
-**Open mHealth / IEEE 1752.1 export format**
-
-Researched during v1.7.4 (see
-`changelog/anchor_delivery_exportlayer19-open-mhealth-recherche.md`).
-Most of GLA's actual metrics (HRV, Stress series, Body Battery, Sleep
-Score/Qualifier/Feedback, Intensity Minutes) have no schema in either
-standard — a mapped export would be largely incomplete, and no
-concrete consuming tool exists yet. Revisit if one appears, or once
-IEEE P1752.2 (in progress) is published.
-
-**Parquet export adapter**
-
-Deferred after JSON/CSV/InfluxDB shipped in v1.7.4 — its main advantage
-(compression, columnar, faster large-table reads) only pays off at
-archive sizes CSV can't handle, and no consuming tool needs it the way
-InfluxDB does. Revisit with a real need, via its own interface analysis.
-
 **`context_validator.py` — Context Pipeline Validation**
 
 Structural validation of context archive files at read time — analogous to
@@ -502,8 +384,6 @@ Extension to support multiple data sources (Strava, Komoot, ...) alongside Garmi
 
 **Translation layer:** `health_map.py` is the single point of truth for mapping fields between sources and the common schema. Dashboard and export scripts have no knowledge of source details — they only query `health_map`. Adding a new source means extending `health_map` — all scripts work automatically.
 
-**Dashboards on `gateway_map`:** dashboards currently import `health_map`/`fit_map`/`context_map` directly — a deliberate v1.6.7 decision (see `gateway_map.py`'s own docstring) to keep them coupled only to what they actually use. Revisit once a second source (e.g. Strava) actually exists: bundling all domains behind `gateway_map` then avoids re-wiring every dashboard specialist for each new source. Not worth the extra indirection before that point — confirmed in the v1.7.2.2 planning session (2026-09-19).
-
 ---
 
 **Multiple User accounts**
@@ -530,6 +410,9 @@ Local overview of archive health built from session logs — days synced vs fail
 **Activities dashboard**
 Training load, activity volume and sport-specific metrics (swim/bike/run) visualised over time. Activity data is already collected — it just isn't used beyond the summary.
 
+**Test suite & CI/CD**
+Core pipeline is covered by five test suites (218 + 134 + 211 + 80 checks + 8 sections for build output). Build integrity is covered by `validate_scripts()` in both build scripts and `test_build_output.py` as post-build gate. Full CI/CD with GitHub Actions for automated builds and release packaging is intentionally deferred — no timeline, no commitment, but the intention is there.
+
 **Device-time vs. viewer-time display mode**
 v1.6.5.6 chose device-local time (from `startTimestampGMT`/`Local`, archived every day) as the intraday display basis — reisetreu by construction, but it means a day recorded while traveling shows in the device's time zone, not the viewer's current one. A toggle to show viewer-clock time instead (system clock, DST-correct year-round, loses device-time fidelity for travel days) would be a small, independent add-on if it's ever wanted. GPS-derived time zone (from FIT activities) would only close the remaining gap — a travel day that also happens to be a DST transition day — and isn't worth building ahead of the FIT pipeline. Natural anchor point: the travel block already planned for `quality_context.json` (v1.8.2).
 
@@ -545,127 +428,14 @@ Several modules stamp "when this record was written" two different ways — some
 **`garmin_utils.py` deprecation**
 `parse_device_date()` uses `datetime.utcfromtimestamp()`, deprecated since Python 3.12. Currently harmless (project targets 3.10+), but worth a one-line swap to `datetime.fromtimestamp(ts, tz=timezone.utc)` before the deprecation becomes a removal.
 
-The same function treats the text `"0"` and the number `0` differently:
-`parse_device_date("0")` returns `1970-01-01`, `parse_device_date(0)` returns
-`None` (pinned by tests since v1.7.4.0.3). Probably both should be `None`; decide
-when the function is touched for the deprecation anyway.
-
-**Credential masking — password inside the e-mail address**
-`garmin_redact.redact()` replaces the password first and the e-mail address
-second. If the password is a substring of the e-mail address (for example
-password `geheim`, address `geheim@example.org`), the address is no longer found as
-a whole and the rest of it (`@example.org`) stays readable in the log. Pinned by tests since
-v1.7.4.0.3. A one-line fix: replace the longer value first (e-mail, then
-password).
-
 **Disclaimer shadow-copy in `dash_prompt_templates.py`**
 This module holds its own copy of the disclaimer text instead of calling `dash_layout.get_disclaimer()` — a second, un-flagged M-2 pattern found during the v1.6.5.6 sibling-sweep, next to the duplicate intraday chart code above. Same fix shape: collapse to the shared getter.
-
-**`resolve_health_field()` / `resolve_context_field()` — move onto the shared `_match_field()`**
-Since v1.7.5.4 the near-match step (`difflib`, cutoff 0.65, auto-resolve on
-exactly one hit, otherwise error + `did_you_mean`) exists once in
-`clients/mcp_query_common.py::_match_field()`, used by `query_raw`. The tails
-of `resolve_health_field()` (`mcp_health.py`) and `resolve_context_field()`
-(`mcp_context.py`) are still near-verbatim copies of it — an M-2 pattern, not
-a bug. The helper is pinned to the health resolver's behaviour by parity
-tests, so the swap is small and low-risk; do it when those files are touched
-anyway, or fold it into the v1.8.3 FIT resolver (`mcp_fit.py`), which would
-otherwise become a fourth copy.
-
-**Raw-field pointers — the two remaining directions**
-Since v1.7.5.5 `query_health` answers an exact raw-passthrough field name with
-a pointer to `query_raw`, and `query_raw` answers the three paired fields with
-a hint naming the processed counterpart (`RAW_FIELD_COUNTERPARTS` in
-`clients/mcp_field_registry.py`). Not covered yet: a misspelled raw name at
-`query_health` (`floor`, `daily_weigh_in`) is still the generic `unknown field`
-— a check against the raw names would close it, natural to do together with the
-resolver move above — and a processed name at `query_raw` (`floors_climbed`,
-`body_weight`) returns `unknown field` without a pointer to `query_health`, which
-the counterpart table could answer in reverse. `intensity_min_moderate` is
-resolved to `intensity_minutes_data` there by the near-match step.
 
 **`clients/mcp_server_gui.py` color-theme parity**
 v1.7.0.2 added a GLA-branded text header (`"🦄  GARMIN LOCAL ARCHIVE"`) but deliberately stopped there — the window still runs Tkinter's native "vista" theme, which mostly ignores custom widget colors for `ttk` controls (Checkbutton, Entry, Button). Real color parity with the PyQt6 app's dark/purple palette would need `ttk.Style().theme_use("clam")` first, which also changes the whole widget look away from native Windows rendering — a bigger, separate change, deferred by choice ("just the unicorn" this session).
 
 **MCP server window/taskbar icon**
 No icon asset exists anywhere in this codebase yet — the titlebar "feather" seen on `clients/mcp_server_gui.py`'s window is Tkinter's own stock default, not a GLA icon gone missing. A real icon would need an asset created (or sourced under a free license, e.g. Twemoji/OpenMoji), wired in via `root.iconphoto()`, and — for the standalone build — a `build_manifest.py`/PyInstaller bundling entry so `mcp_server.exe` ships it too.
-
-**`repair_silos()` Kategorie 7 — `date: null` in the written summary**
-
-Found by an independent GLA-Netz-2 diagnostic run (2026-10-06), not by the
-project's own test suite — not yet pinned by a test. When `repair_silos()`
-rebuilds a missing `summary/` file from an existing `raw/` file whose
-content has no `date` key, the written summary file's *content* carries
-`"date": null` — the filename itself is still correct (it comes from
-`check_silos()`, not from the content). Root cause: `summarize()`
-(`garmin_normalizer.py`) takes the date from the content dict unchanged
-(`raw.get("date")`), and `repair_silos()`'s Kategorie-7 branch
-(`garmin_silo_repair.py`) passes `raw` through unmodified. The repair
-itself still succeeds; only matters if a downstream consumer reads the
-`date` field from inside the summary file instead of from its filename.
-
-**Monthly backup ZIPs written through a temporary file**
-
-Appending to a monthly backup ZIP would write a new ZIP next to the old one
-and swap it in, as the replace of an entry already does, so that an interrupted
-run never leaves a half-written ZIP.
-
-**Backup problems visible in the app**
-
-A damaged monthly backup ZIP and the error count of the backup refresh would
-show as a warning of the sync and in the archive check instead of only in the
-log; a damaged monthly ZIP could be rebuilt from the daily files by a step in
-the app.
-
-**Activities from the export in the daily summary**
-
-The activities of the Garmin export would reach `summary/` with duration and
-distance in the right units. Until then the daily summary of a day that comes
-from the export holds no activities.
-
-**Days of the earlier import without a Garmin original in the migration**
-
-Days that only hold the earlier import form, without the archived Garmin
-original, would be turned into days of the export by a step in the app
-(preview and backup first). Until then they are reported by the migration and
-stay as they are.
-
-**Remove the bulk upgrade mechanism**
-
-The two background timer modes for days of the export (bulk recheck and bulk
-field backfill) and the matching steps of the sync would be removed once no
-archive depends on them any more.
-
-**Same days in the schema check and in the schema migration**
-
-The check that offers the schema migration (popup, daily update) and the
-migration itself would work on the same days. Today the check counts every
-summary file with an outdated schema, the migration only the days of the
-quality log.
-
-**Damaged summary files**
-
-A summary file that cannot be read would be found by the archive check and
-made again from the raw file or the export data by a step in the app. Today
-the schema migration skips it and it stays as it is.
-
-**Training load in the daily summary**
-
-The field `training_load_7d` of the daily summary would be filled from the
-training load values of Garmin's answer. Until then it stays empty.
-
-**Text fields in the dropdowns of the dashboards**
-
-The older text fields (`hrv_status`, `hrv_feedback`, `bp_category`,
-`readiness_level`, `readiness_feedback`, `training_status`) would be left out
-of the daily dropdowns of the Explorer and the Custom Dashboard, like the
-sleep score texts and the new alert texts.
-
-**Pictures in the documentation viewer**
-
-The repository README, with its screenshots, would open in the documentation
-viewer of the app. The pictures would be shipped with the app or loaded from
-GitHub when a network is there.
 
 **MCP transport_security — `allowed_origins` extension**
 v1.7.0.2's Docker-reachability fix (`MCP_EXTRA_ALLOWED_HOSTS`) deliberately left `allowed_origins` at the SDK's own three defaults — a server-to-server HTTP client typically sends no `Origin` header at all, and the SDK's own validator passes automatically when it's absent. Revisit only if a real `Invalid Origin header` rejection shows up in the log for some other MCP client.
@@ -680,62 +450,10 @@ v1.7.0.2's Docker-reachability fix (`MCP_EXTRA_ALLOWED_HOSTS`) deliberately left
 - Mobile app
 - Automatic data sharing, cloud sync, or social comparison features
 - GUI and EXE are Windows-only and will remain so. The collector scripts work on Linux and macOS but are untested and unsupported — use at your own risk.
-- Code signing of the EXEs. The EXEs are unsigned, so Windows SmartScreen may warn on first run (see `README_APP.md`); `updater_helper.ps1` strips Mark-of-the-Web after extraction as a partial mitigation, and automatic updates verify a SHA-256 checksum (see `SECURITY.md`, "Self-Update"). Not planned for now; will be revisited if the warning turns out to be a real barrier for users.
+- Code signing or automatic updates (see `TODO_HARDENING.md` D1 — decision-gated on commercial scope)
 - Generated SBOM + hash-locked dependency lockfile (`TODO_HARDENING.md` D2 — dossier value only, no urgency for a hobby tool)
 - Formal documented vulnerability-handling process beyond the existing `SECURITY.md` disclosure channel (`TODO_HARDENING.md` D3)
 - Removing the Sync Garmin / Sync Context / Create Reports buttons — discussed and analysed twice (v1.6.0), decided against: the Stop button for both sync paths hangs off the same widgets, so removal would take Stop functionality with it, and the CSV button belongs to the Context section thematically. Low benefit, real risk of silent side effects. Recorded here as a decision taken, not as a pending item — it sat on a parking list without a target version and was never one.
-- Streaming for the Ollama+MCP tool-calling path (v1.7.2) — Ollama's own
-  streaming + tool-calling combination is currently unreliable upstream:
-  confirmed against a High-severity open Ollama issue — with `stream: true`
-  and `tools` both set, the tool call arrives as one complete block with no
-  accompanying explanatory text, even when the model would normally produce
-  some. Established client libraries work around this by forcing
-  `stream: false` whenever tools are involved, which is what this project's
-  Ollama+MCP path already does. Cloud+MCP (Anthropic/OpenAI) streams
-  normally — this exclusion is Ollama-specific, not a general limitation of
-  the tool-calling architecture. Revisit only if Ollama's own upstream
-  support changes.
-- qwen3/qwen2.5-coder enforcement for the Chat tab's `mcp` source (v1.7.2) —
-  stays an advisory hint (`_mcp_model_hint`), not an enforced restriction;
-  any installed Ollama model remains technically selectable. Decision taken
-  during the v1.7.2 build, not a gap.
-- `garmin_extended_anaysis.py` (Easter Egg) on T3 (v1.7.2.2) — investigated,
-  not fixed. The file is already bundled on both T2 and T3
-  (`build_manifest.py`'s `SHARED_SCRIPTS`), so it's not a bundling gap as
-  originally suspected. The actual issue: the hidden trigger (a click on the
-  header unicorn) calls `_run_extended_analysis()`, which `garmin_app_base.py`
-  defines as a no-op stub ("Subclass (garmin_app.py) overrides with
-  `_find_python()` access") — `garmin_app.py` (T1/T2) overrides it with a real
-  `subprocess.Popen([_find_python(), script], ...)` call, but
-  `garmin_app_standalone.py` (T3) never does, so on T3 the click silently does
-  nothing. A real fix would need either a fourth standalone PyInstaller exe
-  (next to the GUI, `daily_update.exe`, `mcp_server.exe`) or an in-process
-  rewrite (e.g. `runpy` instead of a subprocess'd new console window) — both
-  disproportionate effort for a hidden Easter Egg with no functional role
-  (`MAINTENANCE_GLOBAL.md`/`MINDSET.md`: intentionally excluded from the
-  regular reference docs, project-humor module, separately CC-BY-licensed).
-  Left as a silent no-op on T3, decided against fixing.
-- `write_summary_only()` (v1.7.4.0.4) used by `garmin_import_mirror.py`'s
-  schema-match fast path too — considered and decided against during the
-  v1.7.4.0.4 build: that fast path always needs a real `raw/` write (it is
-  importing a day that doesn't exist locally yet, not recomputing a
-  summary for an already-archived day), so the schema-migration case
-  isn't actually analogous. Revisit only if a genuinely summary-only
-  mirror-import case turns up.
-- `dash_runner.py` `html_complex` filename bug (found v1.7.3.3) — `scan()`
-  normalizes the `"html_complex"` format key to `"html"` for GUI display,
-  but `build()`'s output-filename lookup uses that normalized key instead
-  of the original, so every `html_complex` specialist (Sleep Dashboard,
-  Sleep & Recovery, Explorer, Heatmap, Live Tracking) writes its file
-  under `{module_name}.html` instead of the name declared in its own
-  `META["formats"]`. In practice harmless for the GUI dashboard viewer
-  (scans the `dashboards/` folder generically, no fixed filename
-  expected) — only `garmin_mobile_landing.py`'s hardcoded Sleep Dashboard
-  lookup broke, worked around locally there (v1.7.3.3). Root cause not
-  fixed — real fix is `build()` using the already-computed `plotter_key`
-  instead of `fmt` for the filename lookup ([dash_runner.py:247]). Left
-  open, not a committed timeline — revisit if another fixed-filename
-  consumer of an `html_complex` specialist is ever added.
 
 ---
 

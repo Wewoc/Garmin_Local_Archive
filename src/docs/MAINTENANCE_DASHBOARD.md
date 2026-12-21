@@ -29,9 +29,6 @@ garmin_app.py (GUI)
 | `dash_layout_html.py` | Passive: HTML CSS, Plotly CDN, template builders |
 | `reference_ranges.py` | Passive: age/sex/fitness reference range calculations |
 | `dash_autosize.py` | Passive: auto-size boundary calculation (v1.6.5.10) — used by all 8 specialists (v1.6.5.11) |
-| `dash_intraday.py` | Passive: the four intraday series of the day view and which days are kept (v1.7.8.1) — used by the Sleep, Explorer and Sleep & Recovery specialists |
-| `dash_diary.py` | Passive: the text of a diary day, the presence rows and the payload for a page (v1.7.8.1, removable); the broker is handed in by the specialist |
-| `render/intraday_block.py` | Passive: the day view of the intraday series with an optional diary box; ids and function names carry a prefix (`sleep`, `explorer`) (v1.7.8.1) |
 | `dash_encryptor.py` | Sole Owner: HTML encryption for Encrypted Dashboard Export (v1.6.1+) |
 
 ### Invariants
@@ -40,8 +37,6 @@ garmin_app.py (GUI)
 - Plotters import only from `dash_layout` and `dash_layout_html` — never from specialists or brokers
 - `reference_ranges.py` has no imports beyond stdlib — safe to import anywhere
 - `dash_autosize.py` has no imports beyond stdlib — safe to import anywhere (v1.6.5.10)
-- `dash_intraday.py` and `dash_diary.py` import nothing, `render/intraday_block.py` only `json` (v1.7.8.1); a specialist reaches the diary only through `maps/diary_map.py`, never through `diary_reader` or `diary_writer`
-- The Sleep page without a diary is byte for byte the page from before `intraday_block.py` was taken out of `render/sleep.py` (tested in `tests/test_dash_diary.py`); the Sleep & Recovery view (`render/recovery_context.py`, Tab 2) keeps its own rendering on purpose (two axes, temperature and pollen lines) and shares only the data side
 - `maps/` modules: no writes, no API calls, routing only
 
 ---
@@ -147,8 +142,6 @@ python tests/test_dashboard.py
 
 Check and section totals are tracked in `docs/METRICS.md` (`test_dashboard.py`) — not restated here to avoid drift (same convention as `MAINTENANCE_GARMIN.md`).
 
-The shared day view and the diary parts of the pages (shaping, text, presence rows, payload, escaping, the Sleep page unchanged, the Explorer strip) are covered by `tests/test_dash_diary.py` (script test, v1.7.8.1); `build()` of the Sleep and Explorer specialists with a diary is in `test_dashboard.py`.
-
 | Section | Coverage |
 |---|---|
 | 1 | `garmin_health_map` intraday normalization — incl. device-offset shift and DST-transition detection (v1.6.5.6): offset applied to both the epoch-ms and GMT-string extraction paths, `dst_transition` flag on a real transition day (2026-03-29), safe `dst_transition=False` fallback with no offset metadata present |
@@ -167,7 +160,7 @@ The shared day view and the diary parts of the pages (shaping, text, presence ro
 | 15 | `garmin_health_map` broker contract — incl. `live`/`live_pct`/`live_nested` routes (v1.6.5): percentage math, nested lookup + HRV fallback chain + divisor, missing-file behaviour for both types, field-without-live-route negative case. `dst_transition` key present and boolean in the intraday contract (v1.6.5.6) |
 | 15b | `layouts/render/live.py` — Live Tracking renderer (v1.6.5): structure (DOCTYPE, title, disclaimer, footer), no-Plotly check, integer formatting (no stray `.0`), qualifier badge, feedback label, phase-bar legend, dark-theme token, archive-fallback note, `ValueError` on missing `today`/`last_night` |
 | 16 | Specialist return contract — alle 7 specialists |
-| 17 | `dash_encryptor` — `encrypt_html()` output structure, ValueError guards, keyword-only theme color parameters (custom colors appear in output, default call keeps the old fixed palette — v1.7.2.2) |
+| 17 | `dash_encryptor` — `encrypt_html()` output structure, ValueError guards |
 | 18 | `heatmap_garmin` specialist + complex plotter — six metrics pivoted to date×hour matrices, tab navigation, ValueError guard (v1.6.3.1) |
 | 19 | `custom_dash_builder` — `list_available_fields()` exclusions, ad-hoc module contract (`.META`/`.build`/`.__name__`), integration with `dash_runner.build()` using no file on disk (v1.6.4) |
 | 20 | `garmin_dashboard_presets` — `load_presets()`/`save_preset()`/`delete_preset()` round-trip, missing-file default, no-op delete (v1.6.4) |

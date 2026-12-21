@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 layouts/render/heatmap.py
@@ -94,7 +94,6 @@ function showComplexTab(elementId) {
   });
   document.getElementById(elementId).style.display = 'block';
   document.getElementById('btn-' + elementId).classList.add('active');
-  Plotly.Plots.resize(elementId.replace('chart-', 'heatmap-'));
 }
 """
 

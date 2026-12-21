@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 dash_prompt_templates.py
@@ -170,3 +170,8 @@ def get(template_key: str) -> callable:
     if template_key not in TEMPLATES:
         raise KeyError(f"dash_prompt_templates: unknown template '{template_key}'")
     return TEMPLATES[template_key]
+
+
+def list_templates() -> list[str]:
+    """Return all registered template keys."""
+    return list(TEMPLATES.keys())

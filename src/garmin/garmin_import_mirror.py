@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 garmin_import_mirror.py
@@ -34,27 +34,11 @@ Conflict resolution:
   context/ — source wins: missing files are imported, existing files are
               overwritten. Context data is an API snapshot without quality
               hierarchy — source is always authoritative.
-  bulk/    — (v1.7.6.2) the bulk store of the other archive: day files (intraday
-              series, daily values) are handed to garmin_bulk_writer.import_day_file(),
-              which keeps the fuller of the two stands; originals are copied when
-              the name is missing locally. A day that exists only as export data
-              (quality log: write False, no raw file in the container) gets its
-              summary made again (writer.rebuild_summary) and its quality-log entry
-              — it is not an error that it has no raw file.
-  diary/   — (v1.7.8) nothing readable is ever replaced: the diary is typed by hand and has no quality
-              hierarchy. A day that is missing or damaged here is restored from the container
-              (diary_writer.restore_day) when its field keys fit the field list of this archive (same
-              definition, the name may differ; no list here: the one of the container is the reference);
-              a day that does not fit is counted as a conflict and left out, a readable day is kept. The
-              field list is restored (diary_writer.restore_master) only when there is none here or it is
-              damaged. Two archives that made fields on their own cannot be merged: that is told, not guessed.
 
 Sole-owner invariant:
   garmin_writer   — sole write authority for raw/ and summary/
-  garmin_bulk_writer — sole write authority for the bulk store
   garmin_quality  — sole write authority for quality_log.json
   context_writer  — sole write authority for context_data/
-  diary_writer    — sole write authority for diary_data/
   This module orchestrates — it never writes files directly.
 
 Called by:
@@ -65,14 +49,6 @@ Returns (run_import_mirror):
       "raw_copied":     int,   # days imported
       "raw_skipped":    int,   # days skipped (downgrade protection or equal)
       "context_copied": int,   # context files imported
-      "bulk_copied":    int,   # bulk day files written (container only, v1.7.6.2)
-      "bulk_skipped":   int,   # bulk day files already there or fuller locally
-      "originals_copied": int, # originals taken over from the container
-      "diary_days_copied": int, # (only when the container has a diary) days restored from the diary section
-      "diary_days_skipped": int, # (diary) days that are readable here, or of a newer version, and were kept
-      "diary_conflicts": int,  # (diary) days whose field keys do not fit the field list here, left out
-      "diary_master":   str,   # (diary) "restored", "kept" or "refused:<reason>" for the field list
-      "export_days":    int,   # days that exist only as export data, entry made
       "errors":         int,   # errors encountered
       "ok":             bool,  # True if errors == 0
       "error":          str,   # present only on early hard-stop failures
@@ -89,10 +65,6 @@ Dry-run mode returns:
   {
       "raw_to_copy":      int,
       "context_to_copy":  int,
-      "bulk_to_copy":     int,   # bulk day files missing locally (container only)
-      "originals_to_copy": int,  # originals missing locally (container only)
-      "diary_to_copy":    int,   # (only when the container has a diary) days missing or damaged here, plus the
-                                 # field list when there is none here: an upper bound, the fit is checked at import
       "version_warning":  str,   # empty string if versions match
       "ok":               bool,
       "error":            str,   # present only on early hard-stop failures — see above
@@ -101,10 +73,16 @@ Dry-run mode returns:
 
 import json
 import logging
-import re
 from pathlib import Path
 
 log = logging.getLogger(__name__)
+
+# Quality rank for downgrade protection — intentional local copy of quality._maint.QUALITY_RANK.
+# Not imported from quality._maint directly: this module must not depend on the quality
+# sub-package internals. garmin_quality (the facade) is the only permitted entry point
+# for quality operations; _maint is an internal implementation detail.
+# Keep in sync with quality/_maint.py :: QUALITY_RANK if labels change. (v1.5.7)
+_QUALITY_RANK = {"high": 2, "standard": 1, "failed": 0}
 
 # Context subdirectories to scan (relative to context_data/) — folder fallback
 _CONTEXT_SUBDIRS = ["weather/raw", "pollen/raw", "brightsky/raw", "airquality/raw"]
@@ -140,7 +118,6 @@ def run_import_mirror(
     base_dir: Path,
     password: str = "",
     dry_run: bool = False,
-    progress=None,
 ) -> dict:
     """
     Import data from a GLA container or folder into the local archive at base_dir.
@@ -151,10 +128,6 @@ def run_import_mirror(
     base_dir    : Path — local archive root (BASE_DIR)
     password    : str  — container password (required for container source)
     dry_run     : bool — if True, analyse only, no writes
-    progress    : callable(text) | None — (v1.7.6.2) gets a line for every section that is
-                  decrypted and for every tenth of the days, day files and originals imported;
-                  None = no lines. A callback that raises never fails the import. The folder
-                  fallback gives no lines.
 
     Returns
     -------
@@ -181,7 +154,7 @@ def run_import_mirror(
         return _run_import_folder(mirror_path, base_dir, dry_run)
 
     # ── Container path ─────────────────────────────────────────────────────────
-    return _run_import_container(mirror_path, base_dir, password, dry_run, progress)
+    return _run_import_container(mirror_path, base_dir, password, dry_run)
 
 
 def _run_import_container(
@@ -189,7 +162,6 @@ def _run_import_container(
     base_dir: Path,
     password: str,
     dry_run: bool,
-    progress=None,
 ) -> dict:
     import garmin_container as _container
     import garmin_quality as quality
@@ -212,53 +184,26 @@ def _run_import_container(
     # ── 2. File lists from header — no decrypt required ───────────────────────
     ctx_files_in_container = _container.list_files(container_path, "context")
     src_files_in_container = _container.list_files(container_path, "source")
-    raw_files_in_container = _container.list_files(container_path, "raw")
-    bulk_files_in_container = _container.list_files(container_path, "bulk")
-    bulk_src_files_in_container = _container.list_files(container_path, "bulk_source")
-    diary_files_in_container = _container.list_files(container_path, "diary")
 
     # ── 3. Delta analysis ─────────────────────────────────────────────────────
     with quality.QUALITY_LOCK:
         quality_dst = quality._load_quality_log()
         raw_order, raw_skip = _analyse_raw_delta(quality_src, quality_dst)
-        # v1.7.6.2 (F-8): a day that exists only as export data has no raw file in the container
-        raw_order, export_only = _split_export_only(raw_order, raw_files_in_container)
-        day_order, orig_order = _analyse_bulk_delta(bulk_files_in_container, bulk_src_files_in_container)
-        try:
-            ctx_order = _analyse_context_delta_container(
-                ctx_files_in_container, base_dir
-            )
-            src_order = _analyse_source_delta_container(
-                src_files_in_container, base_dir
-            )
-            diary_order, diary_kept = _analyse_diary_delta_container(
-                diary_files_in_container, base_dir
-            )
-        except _PathTraversalError as e:
-            # Fall 1 (ROADMAP v1.7.4.3): abort the whole import, nothing is
-            # written — caught here, before fulfill_order()/any write.
-            error_msg = f"rejected container path (escapes base_dir or names a device): {e.rel_path}"
-            log.error(f"  import_mirror: {error_msg}")
-            if dry_run:
-                return {"raw_to_copy": 0, "context_to_copy": 0,
-                        "version_warning": version_warning, "ok": False,
-                        "error": error_msg}
-            return {"raw_copied": 0, "raw_skipped": 0, "context_copied": 0,
-                    "errors": 1, "ok": False, "error": error_msg}
+        ctx_order = _analyse_context_delta_container(
+            ctx_files_in_container, base_dir
+        )
+        src_order = _analyse_source_delta_container(
+            src_files_in_container, base_dir
+        )
 
         if dry_run:
-            dry = {
-                "raw_to_copy":       len(raw_order),
-                "context_to_copy":   len(ctx_order),
-                "source_to_copy":    len(src_order),
-                "bulk_to_copy":      _count_missing_day_files(day_order),
-                "originals_to_copy": len(orig_order),
-                "version_warning":   version_warning,
-                "ok":                True,
+            return {
+                "raw_to_copy":     len(raw_order),
+                "context_to_copy": len(ctx_order),
+                "source_to_copy":  len(src_order),
+                "version_warning": version_warning,
+                "ok":              True,
             }
-            if diary_files_in_container:
-                dry["diary_to_copy"] = len(diary_order)
-            return dry
 
         # ── 4. Build order and fulfill ────────────────────────────────────────
         src_schema = container_meta.get("schema_version")
@@ -288,44 +233,16 @@ def _run_import_container(
             order["context"] = ctx_order
         if src_order:
             order["source"] = src_order
-        if day_order:
-            order["bulk"] = [rel for rel, _kind, _day in day_order]
-        if orig_order:
-            order["bulk_source"] = [rel for rel, _hash, _suffix in orig_order]
-        if diary_order:
-            order["diary"] = diary_order
         order["quality_log"] = ["garmin_data/log/device_table.json"]
 
-        if progress is None:
-            fulfilled = _container.fulfill_order(container_path, password, order)
-        else:
-            fulfilled = _container.fulfill_order(container_path, password, order, progress=progress)
-
-        # ── 4b. Import the bulk store (before raw: write_day() resolves with the daily values)
-        bulk_copied, bulk_skipped, originals_copied, errors, agg_written = _import_bulk_from_bytes(
-            fulfilled, day_order, orig_order, progress,
-        )
+        fulfilled = _container.fulfill_order(container_path, password, order)
 
         # ── 5. Import raw (+ optional summary fast-path) ──────────────────────
-        raw_done = set()
-        raw_copied, raw_skipped, raw_errors = _import_raw_from_bytes(
+        raw_copied, raw_skipped, errors = _import_raw_from_bytes(
             fulfilled, raw_order, raw_skip,
             quality_dst, quality,
             schema_match=schema_match,
-            done_days=raw_done, progress=progress,
         )
-        errors += raw_errors
-
-        # ── 5b. Days that exist only as export data (F-8) ─────────────────────
-        export_days, export_errors = _import_export_days(
-            export_only, [d for d in agg_written if d not in raw_done], quality_dst, quality,
-        )
-        errors += export_errors
-        if bulk_copied or export_days:
-            # a mark that is missing for a day of the store (the importer is the writer of the files now)
-            import garmin_bulk_writer as _bw
-            quality.catch_up_bulk_intraday(quality_dst, _bw.list_days())
-            quality.catch_up_bulk_aggregates(quality_dst, _bw.list_aggregate_days())
 
         # ── 6. Import context ─────────────────────────────────────────────────
         ctx_copied, ctx_errors = _import_context_from_bytes(
@@ -339,11 +256,6 @@ def _run_import_container(
         )
         errors += src_errors
 
-        # ── 6c. Import the diary (v1.7.8) ─────────────────────────────────────
-        diary_result = _import_diary_from_bytes(fulfilled, diary_order, base_dir)
-        diary_result["days_skipped"] += diary_kept
-        errors += diary_result["errors"]
-
         # ── 7. Save quality log ───────────────────────────────────────────────
         quality._save_quality_log(quality_dst)
 
@@ -353,32 +265,16 @@ def _run_import_container(
     log.info(
         f"  import_mirror done: {raw_copied} raw copied, "
         f"{raw_skipped} raw skipped, {ctx_copied} context copied, "
-        f"{src_copied} source copied, {bulk_copied} bulk day files, "
-        f"{originals_copied} originals, {export_days} export-only days, {errors} errors"
+        f"{src_copied} source copied, {errors} errors"
     )
-    result = {
-        "raw_copied":       raw_copied,
-        "raw_skipped":      raw_skipped,
-        "context_copied":   ctx_copied,
-        "source_copied":    src_copied,
-        "bulk_copied":      bulk_copied,
-        "bulk_skipped":     bulk_skipped,
-        "originals_copied": originals_copied,
-        "export_days":      export_days,
-        "errors":           errors,
-        "ok":               errors == 0,
+    return {
+        "raw_copied":     raw_copied,
+        "raw_skipped":    raw_skipped,
+        "context_copied": ctx_copied,
+        "source_copied":  src_copied,
+        "errors":         errors,
+        "ok":             errors == 0,
     }
-    if diary_files_in_container:
-        result["diary_days_copied"] = diary_result["days_copied"]
-        result["diary_days_skipped"] = diary_result["days_skipped"]
-        result["diary_conflicts"] = diary_result["conflicts"]
-        result["diary_master"] = diary_result["master"]
-        log.info(
-            f"  import_mirror diary: {diary_result['days_copied']} day(s) restored, "
-            f"{diary_result['days_skipped']} kept, {diary_result['conflicts']} conflict(s), "
-            f"field list {diary_result['master']}"
-        )
-    return result
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -400,48 +296,6 @@ def _build_version_warning(container_meta: dict) -> str:
     return ""
 
 
-class _PathTraversalError(Exception):
-    """A container-supplied relative path resolves outside base_dir."""
-    def __init__(self, rel_path: str):
-        self.rel_path = rel_path
-        super().__init__(f"container path escapes base_dir or names a device: {rel_path}")
-
-
-# Names Windows treats as devices, whatever the extension and the case ("NUL", "nul.txt", "COM1.json"):
-# a file written under such a name goes to the device and would be counted as copied (F-23, v1.7.6.11.1).
-# Checked on every platform: the container is an archive that may be restored on Windows, and the
-# answer should not depend on the system that happens to run the import.
-_RESERVED_DEVICE_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
-    | {f"COM{i}" for i in "123456789¹²³"}
-    | {f"LPT{i}" for i in "123456789¹²³"}
-)
-
-
-def _is_reserved_name(segment: str) -> bool:
-    """True if a path segment names a Windows device: the part before the first dot, trailing blanks removed."""
-    return segment.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_DEVICE_NAMES
-
-
-def _safe_container_path(base_dir: Path, rel_path: str) -> Path | None:
-    """
-    Resolves base_dir / rel_path and returns it only if the result stays
-    inside base_dir and no segment names a Windows device (NUL, CON, COM1, ...).
-    Returns None (reject) for any path that climbs out, e.g. via '../'
-    segments (ROADMAP v1.7.4.3, Fall 1), and for a reserved device name
-    (F-23, v1.7.6.11.1) — the caller aborts the whole import in both cases.
-    """
-    if any(_is_reserved_name(s) for s in re.split(r"[\\/]", rel_path)):
-        return None
-    try:
-        base_resolved = base_dir.resolve()
-        candidate = (base_dir / rel_path).resolve()
-        candidate.relative_to(base_resolved)
-        return base_dir / rel_path
-    except (ValueError, OSError):
-        return None
-
-
 # ══════════════════════════════════════════════════════════════════════════════
 #  Internal — delta analysis
 # ══════════════════════════════════════════════════════════════════════════════
@@ -452,8 +306,6 @@ def _analyse_raw_delta(quality_src: dict, quality_dst: dict) -> tuple[list, int]
     Returns (to_copy: list[dict], skipped: int).
     Each entry in to_copy is a quality_log day dict from source.
     """
-    import garmin_quality as quality
-
     dst_by_date = {
         e["date"]: e
         for e in quality_dst.get("days", [])
@@ -469,14 +321,14 @@ def _analyse_raw_delta(quality_src: dict, quality_dst: dict) -> tuple[list, int]
             continue
 
         src_label = entry.get("quality", "failed")
-        src_rank  = quality.QUALITY_RANK.get(src_label, 0)
+        src_rank  = _QUALITY_RANK.get(src_label, 0)
 
         dst_entry = dst_by_date.get(date_str)
         if dst_entry is None:
             to_copy.append(entry)
         else:
             dst_label = dst_entry.get("quality", "failed")
-            dst_rank  = quality.QUALITY_RANK.get(dst_label, 0)
+            dst_rank  = _QUALITY_RANK.get(dst_label, 0)
             if src_rank > dst_rank:
                 to_copy.append(entry)
             else:
@@ -489,69 +341,6 @@ def _analyse_raw_delta(quality_src: dict, quality_dst: dict) -> tuple[list, int]
     return to_copy, skipped
 
 
-def _split_export_only(raw_order: list, raw_files_in_container: list) -> tuple[list, list]:
-    """
-    Splits the days of the raw delta (v1.7.6.2, F-8) into (to_import_as_raw, export_only).
-    export_only: the quality-log entry says write False (nothing written to raw/ — a day that
-    comes from the export) and the container holds no raw file for it. Such a day is no error:
-    its data are in the bulk section. An entry with write True, or without the key, whose raw
-    file is missing from the container stays in the first list (and is counted as an error when
-    the import finds no bytes); an entry with write False and a raw file in the container is
-    imported as a raw day as before.
-    """
-    present = set(raw_files_in_container)
-    raw_days, export_only = [], []
-    for entry in raw_order:
-        date_str = entry.get("date")
-        raw_rel = f"garmin_data/raw/garmin_raw_{date_str}.json"
-        if entry.get("write") is False and raw_rel not in present:
-            export_only.append(entry)
-        else:
-            raw_days.append(entry)
-    if export_only:
-        log.info(f"  import_mirror: {len(export_only)} day(s) exist only as export data (no raw file)")
-    return raw_days, export_only
-
-
-def _analyse_bulk_delta(bulk_files: list, bulk_source_files: list) -> tuple[list, list]:
-    """
-    Sorts the files of the container's bulk sections (v1.7.6.2) by what the bulk writer says
-    they are (garmin_bulk_writer.describe_container_path — from the name alone).
-
-    Returns (day_files, originals):
-      day_files  [(rel_path, kind, date)]        every day file ("intraday"/"aggregates") — the
-                                                 writer decides, a fuller stored file stays
-      originals  [(rel_path, hash, suffix)]      only those whose name is missing locally
-    A name that is none of these is logged and left out (never an error: a newer container may
-    hold things this version does not know).
-    """
-    import garmin_bulk_writer as _bw
-
-    day_files, originals = [], []
-    local_originals = _bw.list_originals()
-    for rel_path in list(bulk_files) + list(bulk_source_files):
-        info = _bw.describe_container_path(rel_path)
-        if info is None:
-            log.warning(f"  import_mirror: unknown file in the bulk section skipped: {rel_path}")
-        elif info[0] == "original":
-            if f"{info[1]}{info[2]}" not in local_originals:
-                originals.append((rel_path, info[1], info[2]))
-        else:
-            day_files.append((rel_path, info[0], info[1]))
-    log.info(
-        f"  import_mirror: bulk delta — {len(day_files)} day file(s) to hand over, "
-        f"{len(originals)} original(s) missing locally"
-    )
-    return day_files, originals
-
-
-def _count_missing_day_files(day_files: list) -> int:
-    """Dry run: how many of the day files have no file of that kind and day locally (by name)."""
-    import garmin_bulk_writer as _bw
-    local = {"intraday": set(_bw.list_days()), "aggregates": set(_bw.list_aggregate_days())}
-    return sum(1 for _rel, kind, day in day_files if day not in local[kind])
-
-
 def _analyse_context_delta_container(
     ctx_files_in_container: list[str],
     base_dir: Path,
@@ -560,17 +349,10 @@ def _analyse_context_delta_container(
     Container variant: compares container context file list against local disk.
     Source wins — all container context files are imported (overwrite allowed).
     Returns list of relative paths to request from fulfill_order().
-
-    Raises _PathTraversalError if any path resolves outside base_dir — the
-    caller aborts the whole import without writing anything (ROADMAP
-    v1.7.4.3, Fall 1: a rejected path is a security signal, not an ordinary
-    data error — fail closed, not skip-and-continue).
     """
     order = []
     for rel_path in ctx_files_in_container:
-        dst = _safe_container_path(base_dir, rel_path)
-        if dst is None:
-            raise _PathTraversalError(rel_path)
+        dst = base_dir / rel_path
         order.append(rel_path)
         if dst.exists():
             log.debug(f"  import_mirror: context overwrite — {rel_path}")
@@ -589,17 +371,9 @@ def _analyse_source_delta_container(
     garmin_source_writer.write_source() via the Conservative guard — existing
     high-resolution source files are never overwritten by degraded responses.
     Returns list of relative paths to request from fulfill_order().
-
-    Raises _PathTraversalError on the same rule as
-    _analyse_context_delta_container() (ROADMAP v1.7.4.3, Fall 1).
-    write_source() itself only ever uses the filename's date part, so this
-    is defense-in-depth here rather than today's actual exploit path — the
-    roadmap asks for the same check on every container path regardless.
     """
     order = []
     for rel_path in src_files_in_container:
-        if _safe_container_path(base_dir, rel_path) is None:
-            raise _PathTraversalError(rel_path)
         order.append(rel_path)
     log.info(f"  import_mirror: source delta — {len(order)} file(s) to process")
     return order
@@ -661,176 +435,6 @@ def _import_source_from_bytes(
     return copied, errors
 
 
-_DIARY_FIELDS_REL = "diary_data/fields.json"
-_DIARY_DAYS_PREFIX = "diary_data/days/"
-
-
-def _analyse_diary_delta_container(
-    diary_files_in_container: list[str],
-    base_dir: Path,
-) -> tuple[list[str], int]:
-    """
-    (order, kept): the files of the diary section to request from fulfill_order(), and the number of days
-    that are readable here (or of a newer version) and are therefore left as they are. Nothing readable is
-    ever replaced. A day is ordered when it is missing or damaged here; the field list when there is none here
-    or it is damaged. A field list here that is of a newer version stops the whole section (nothing can be
-    compared with it). Whether the field keys of a day fit is only known once the bytes are there: see
-    _import_diary_from_bytes().
-
-    Raises _PathTraversalError on the same rule as the other sections (ROADMAP v1.7.4.3, Fall 1). A name of
-    the section that is not the field list and not a day file of the diary is left out with a warning.
-    """
-    if not diary_files_in_container:
-        return [], 0
-    for rel_path in diary_files_in_container:
-        if _safe_container_path(base_dir, rel_path) is None:
-            raise _PathTraversalError(rel_path)
-    try:
-        from diary import diary_model as _dm
-        from diary import diary_reader as _rd
-    except Exception as e:
-        log.warning(
-            f"  import_mirror: the diary package is not available ({type(e).__name__}): "
-            f"the diary section of the container is not imported"
-        )
-        return [], 0
-
-    order = []
-    kept = 0
-    master_state, _master = _rd.read_master(base_dir)
-    if master_state == _rd.UNSUPPORTED:
-        log.warning("  import_mirror: the field list here is of a newer version: the diary section is not imported")
-        return [], 0
-    for rel_path in diary_files_in_container:
-        if rel_path == _DIARY_FIELDS_REL:
-            if master_state in (_rd.MISSING, _rd.DAMAGED):
-                order.append(rel_path)
-            continue
-        date_str = None
-        if rel_path.startswith(_DIARY_DAYS_PREFIX):
-            date_str = _dm.date_of_day_file_name(rel_path[len(_DIARY_DAYS_PREFIX):])
-        if date_str is None:
-            log.warning(f"  import_mirror: diary section: name not recognised, left out: {rel_path}")
-            continue
-        day_state, _day = _rd.read_day(base_dir, date_str)
-        if day_state in (_rd.MISSING, _rd.DAMAGED):
-            order.append(rel_path)
-        else:
-            kept += 1
-    log.info(f"  import_mirror: diary delta — {len(order)} file(s) to import, {kept} day(s) kept")
-    return order, kept
-
-
-def _diary_keys_fit(day: dict, reference: dict | None) -> bool:
-    """
-    True when every field key of a day (its snapshot) is in the reference field list with the same definition
-    (the display name may differ). With no reference list there is nothing to contradict.
-    """
-    if reference is None:
-        return True
-    from diary import diary_model as _dm
-    for key, defn in day["key_snapshot"].items():
-        field = reference["fields"].get(key)
-        if field is None:
-            return False
-        a = {k: v for k, v in _dm.definition_of(field).items() if k != "name"}
-        b = {k: v for k, v in defn.items() if k != "name"}
-        if a != b:
-            return False
-    return True
-
-
-def _import_diary_from_bytes(
-    fulfilled: dict,
-    diary_order: list[str],
-    base_dir: Path,
-) -> dict:
-    """
-    Restores the days and, when asked, the field list of the diary from fulfilled bytes, through
-    diary_writer (sole write authority for diary_data/): restore_day() and restore_master() check every file
-    again and never replace a readable one.
-
-    The days come first and are compared with a reference: the field list of this archive when it is readable,
-    otherwise the one of the container. A day whose keys do not fit is a conflict (counted, left out). The field
-    list follows, so that it finds all the days readable.
-
-    Returns {"days_copied", "days_skipped", "conflicts", "master": "restored" | "kept" | "refused:<reason>",
-    "errors"}. A file that is not in the bytes, or a copy that fails its checks, is an error; a conflict is not.
-    """
-    out = {"days_copied": 0, "days_skipped": 0, "conflicts": 0, "master": "kept", "errors": 0}
-    if not diary_order:
-        return out
-    try:
-        from diary import diary_model as _dm
-        from diary import diary_reader as _rd
-        from diary import diary_writer as _dw
-    except Exception as e:
-        log.error(f"  import_mirror: the diary package is not available ({type(e).__name__})")
-        out["errors"] += 1
-        return out
-
-    master_bytes = fulfilled.get(_DIARY_FIELDS_REL) if _DIARY_FIELDS_REL in diary_order else None
-    state, local_master = _rd.read_master(base_dir)
-    reference = local_master if state == _rd.OK else None
-    if reference is None and master_bytes is not None:
-        try:
-            candidate = json.loads(master_bytes.decode("utf-8"))
-            if not _dm.check_master(candidate):
-                reference = candidate
-        except Exception:
-            reference = None
-
-    for rel_path in diary_order:
-        if rel_path == _DIARY_FIELDS_REL:
-            continue
-        data_bytes = fulfilled.get(rel_path)
-        date_str = _dm.date_of_day_file_name(rel_path[len(_DIARY_DAYS_PREFIX):])
-        if data_bytes is None or date_str is None:
-            log.warning(f"  import_mirror: diary bytes not found: {rel_path}")
-            out["errors"] += 1
-            continue
-        try:
-            day = json.loads(data_bytes.decode("utf-8"))
-        except Exception as e:
-            log.error(f"  import_mirror: diary JSON decode error {rel_path}: {type(e).__name__}")
-            out["errors"] += 1
-            continue
-        if not isinstance(day, dict) or _dm.check_day(day, date_str):
-            log.error(f"  import_mirror: diary day {date_str} fails its checks")
-            out["errors"] += 1
-            continue
-        if not _diary_keys_fit(day, reference):
-            log.warning(f"  import_mirror: diary day {date_str}: its field keys do not fit the field list here, left out")
-            out["conflicts"] += 1
-            continue
-        res = _dw.restore_day(base_dir, date_str, data_bytes)
-        if res["status"] == _dw.WRITTEN:
-            out["days_copied"] += 1
-        elif res["status"] == _dw.REJECTED and res.get("reason") in ("day_exists", "day_unsupported"):
-            out["days_skipped"] += 1
-        else:
-            log.error(f"  import_mirror: diary day {date_str} could not be restored ({res.get('reason', res['status'])})")
-            out["errors"] += 1
-
-    if _DIARY_FIELDS_REL in diary_order:
-        if master_bytes is None:
-            log.warning(f"  import_mirror: diary bytes not found: {_DIARY_FIELDS_REL}")
-            out["errors"] += 1
-        else:
-            res = _dw.restore_master(base_dir, master_bytes)
-            if res["status"] == _dw.WRITTEN:
-                out["master"] = "restored"
-            elif res["status"] == _dw.REJECTED:
-                out["master"] = f"refused:{res.get('reason')}"
-                log.warning(f"  import_mirror: diary field list not restored ({res.get('reason')})")
-                if res.get("reason") == "copy_invalid":
-                    out["errors"] += 1          # the container holds a field list that fails its checks
-            else:
-                out["master"] = f"refused:{res.get('reason', res['status'])}"
-                out["errors"] += 1
-    return out
-
-
 def _extract_device(raw: dict) -> tuple[str | None, str]:
     """
     Extracts device_id and device_name from a raw dict.
@@ -886,16 +490,11 @@ def _import_raw_from_bytes(
     quality_dst: dict,
     quality,
     schema_match: bool,
-    *,
-    done_days=None,
-    progress=None,
 ) -> tuple[int, int, int]:
     """
     Imports raw days from fulfilled bytes dict into local archive.
     If schema_match: uses summary bytes from container (fast-path).
     Otherwise: calls summarize() fresh on target.
-    done_days (v1.7.6.2): a set that gets the date of every day written; progress: a callback
-    that gets a line for every tenth of the days.
     Returns (copied, skipped, errors).
     """
     import garmin_normalizer as normalizer
@@ -905,8 +504,7 @@ def _import_raw_from_bytes(
     copied = 0
     errors = 0
 
-    for i, entry in enumerate(raw_order, 1):
-        _report_tenth(progress, "raw days", i, len(raw_order))
+    for entry in raw_order:
         date_str = entry.get("date")
         if not date_str:
             errors += 1
@@ -923,13 +521,6 @@ def _import_raw_from_bytes(
             raw_data = json.loads(raw_bytes.decode("utf-8"))
         except Exception as e:
             log.error(f"  import_mirror: cannot parse raw {date_str}: {e}")
-            errors += 1
-            continue
-
-        try:
-            day = _date.fromisoformat(date_str)
-        except ValueError:
-            log.warning(f"  import_mirror: invalid date '{date_str}' — skipping")
             errors += 1
             continue
 
@@ -952,11 +543,15 @@ def _import_raw_from_bytes(
             label   = quality.assess_quality(raw_data)
             fields  = quality.assess_quality_fields(raw_data)
             written = writer.write_day(raw_data, summary, date_str)
-            if not written:
-                # v1.7.6.1 (F-6): False = nothing written (unreadable aggregates or disk error)
-                raise RuntimeError("raw/ and summary/ could not be written (see the log)")
 
             reason = f"Quality: {label} — mirror import"
+            try:
+                day = _date.fromisoformat(date_str)
+            except ValueError:
+                log.warning(f"  import_mirror: invalid date '{date_str}' — skipping")
+                errors += 1
+                continue
+
             device_id, device_name = _extract_device(raw_data)
             quality._upsert_quality(
                 quality_dst, day, label, reason,
@@ -974,8 +569,6 @@ def _import_raw_from_bytes(
             quality._save_quality_log(quality_dst, skip_backup=True)
 
             copied += 1
-            if done_days is not None:
-                done_days.add(date_str)
             log.debug(f"  import_mirror: raw {date_str} — {label}")
 
         except Exception as e:
@@ -987,137 +580,6 @@ def _import_raw_from_bytes(
         f"{copied} written, {raw_skip_count} skipped, {errors} errors"
     )
     return copied, raw_skip_count, errors
-
-
-def _report_tenth(progress, what: str, done: int, total: int) -> None:
-    """
-    Passes a progress line when item `done` of `total` is the first to reach a new tenth
-    (10 %, 20 %, … — not the last item, the summary line follows anyway). The line says what
-    has been done so far, so an hour-long import shows that it lives.
-    """
-    if progress is None or total <= 0 or done >= total:
-        return
-    if 100 * (done - 1) // total // 10 < 100 * done // total // 10:
-        import garmin_container as _container
-        _container.report_progress(
-            progress, f"  Import: {what} … {100 * done // total} % ({done} of {total})")
-
-
-def _import_bulk_from_bytes(
-    fulfilled: dict,
-    day_order: list,
-    orig_order: list,
-    progress=None,
-) -> tuple[int, int, int, int, list]:
-    """
-    Hands the bulk files of the container to the bulk writer (v1.7.6.2): originals first
-    (store_original checks the hash against the name), then the day files
-    (import_day_file: the writer decides — fuller wins, invalid is refused). Every file is
-    taken out of `fulfilled` once handled, so the memory of the originals is freed early.
-
-    Returns (day files written, day files skipped (unchanged or fuller locally), originals
-    written, errors, dates of the aggregates files written).
-    """
-    import garmin_bulk_writer as _bw
-
-    written = skipped = originals = errors = 0
-    agg_written = []
-
-    for i, (rel_path, file_hash, suffix) in enumerate(orig_order, 1):
-        _report_tenth(progress, "originals", i, len(orig_order))
-        data = fulfilled.pop(rel_path, None)
-        if data is None:
-            log.warning(f"  import_mirror: bulk original bytes not found: {rel_path}")
-            errors += 1
-            continue
-        result = _bw.store_original(file_hash, data, suffix)
-        if result == "written":
-            originals += 1
-        elif result != "present":
-            errors += 1
-
-    for i, (rel_path, kind, day) in enumerate(day_order, 1):
-        _report_tenth(progress, "bulk day files", i, len(day_order))
-        data = fulfilled.pop(rel_path, None)
-        if data is None:
-            log.warning(f"  import_mirror: bulk bytes not found: {rel_path}")
-            errors += 1
-            continue
-        result = _bw.import_day_file(kind, day, data)
-        if result == "written":
-            written += 1
-            if kind == "aggregates":
-                agg_written.append(day)
-        elif result in ("unchanged", "kept"):
-            skipped += 1
-        else:
-            errors += 1
-
-    if day_order or orig_order:
-        log.info(
-            f"  import_mirror: bulk import done — {written} day files written, {skipped} skipped, "
-            f"{originals} originals written, {errors} errors"
-        )
-    return written, skipped, originals, errors, agg_written
-
-
-def _import_export_days(
-    export_only: list,
-    summary_days: list,
-    quality_dst: dict,
-    quality,
-) -> tuple[int, int]:
-    """
-    The part of the import that follows the bulk files (v1.7.6.2, F-8), under the quality lock:
-
-      * summary_days — days whose aggregates file was written in this import and that were not
-        imported as raw days: summary/ is made again from the stored data (writer.rebuild_summary,
-        which resolves a raw file of the day with the export's values). False -> an error.
-      * export_only — the days that exist only as export data: a quality-log entry (the label,
-        the fields and the source of the other archive's entry, written=False — there is no raw
-        file, so the start-up check must not call it missing), provided the day's aggregates
-        file is in the store now. An entry that stays without aggregates is left out (the local
-        sync finds the day again); a label this version does not know is an error.
-
-    Returns (entries made, errors). Does not save the quality log.
-    """
-    import garmin_bulk_writer as _bw
-    import garmin_writer     as writer
-    from datetime import date as _date
-
-    errors = 0
-    for day in summary_days:
-        if not writer.rebuild_summary(day):
-            log.warning(f"  import_mirror: {day} — the summary could not be made from the export data")
-            errors += 1
-
-    local_aggregates = set(_bw.list_aggregate_days()) if export_only else set()
-    made = 0
-    for entry in export_only:
-        date_str = entry.get("date")
-        label = entry.get("quality")
-        if label not in quality.QUALITY_RANK:
-            log.warning(f"  import_mirror: {date_str} — unknown quality label {label!r}, entry not made")
-            errors += 1
-            continue
-        if date_str not in local_aggregates:
-            log.info(f"  import_mirror: {date_str} — export day without daily values here, entry not made")
-            continue
-        try:
-            fields = entry.get("fields")
-            quality._upsert_quality(
-                quality_dst, _date.fromisoformat(date_str), label,
-                f"Quality: {label} — mirror import (export data)",
-                written=False, source=entry.get("source", "bulk"),
-                fields=dict(fields) if isinstance(fields, dict) else None,
-                device_id=entry.get("device_id"), device_name=entry.get("device_name"),
-                device_source=entry.get("device_source"),
-            )
-            made += 1
-        except Exception as e:
-            log.error(f"  import_mirror: {date_str} — quality entry for an export day failed: {e}")
-            errors += 1
-    return made, errors
 
 
 def _restore_device_table(fulfilled: dict, base_dir: Path) -> None:
@@ -1159,15 +621,9 @@ def _import_context_from_bytes(
             log.warning(f"  import_mirror: context bytes not found: {rel_path}")
             errors += 1
             continue
-        dst_path = _safe_container_path(base_dir, rel_path)
-        if dst_path is None:
-            # Should be unreachable — _analyse_context_delta_container()
-            # already aborts the whole import on this (Fall 1).
-            log.error(f"  import_mirror: rejected path at write time: {rel_path}")
-            errors += 1
-            continue
         try:
             data     = json.loads(data_bytes.decode("utf-8"))
+            dst_path = base_dir / rel_path
             success  = context_writer.write_file(dst_path, data)
             if success:
                 copied += 1
@@ -1301,22 +757,13 @@ def _import_raw_folder(
             errors += 1
             continue
         try:
-            day = _date.fromisoformat(date_str)
-        except ValueError:
-            log.warning(f"  import_mirror (folder): invalid date '{date_str}' — skipping")
-            errors += 1
-            continue
-
-        try:
             raw_data = json.loads(raw_file.read_text(encoding="utf-8"))
             summary  = normalizer.summarize(raw_data)
             label    = quality.assess_quality(raw_data)
             fields   = quality.assess_quality_fields(raw_data)
             written  = writer.write_day(raw_data, summary, date_str)
-            if not written:
-                # v1.7.6.1 (F-6): False = nothing written (unreadable aggregates or disk error)
-                raise RuntimeError("raw/ and summary/ could not be written (see the log)")
             reason   = f"Quality: {label} — mirror import (folder)"
+            day      = _date.fromisoformat(date_str)
             device_id, device_name = _extract_device(raw_data)
             quality._upsert_quality(
                 quality_dst, day, label, reason,

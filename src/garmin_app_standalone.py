@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Wewoc (github.com/wewoc)
+# Copyright (C) 2024 Wewoc (github.com/wewoc)
 
 """
 garmin_app_standalone.py
@@ -39,7 +39,7 @@ if getattr(sys, "frozen", False):
 else:
     # Dev: Unterordner liegen im Root neben garmin_app_standalone.py
     _root = Path(__file__).parent
-    for _sub in ("garmin", "maps", "dashboards", "layouts", "context", "diary"):  # diary: DIARY v1.7.8
+    for _sub in ("garmin", "maps", "dashboards", "layouts", "context"):
         sys.path.insert(0, str(_root / _sub))
     sys.path.insert(0, str(_root / "app"))
     sys.path.insert(0, str(_root / "clients"))
@@ -51,21 +51,6 @@ def _register_embedded_packages():
         return
     import types
     scripts   = Path(sys._MEIPASS) / "scripts"
-    # scripts root itself (garmin_collector-3_experiment, Baustein 28) —
-    # frozen_paths.py/version.py/build_manifest.py/garmin_app_base.py all
-    # live directly here, not in a subfolder. clients/cloud_llm_client.py
-    # does `import frozen_paths` at module level; app/panel_chat.py's own
-    # lazy loaders only ever call frozen_paths.add_to_path(root, "clients")
-    # (never add_to_path(root) alone) — the ONLY place in this repo that
-    # added the root itself was app/panel_outputs.py's dashboard-export
-    # code path, an unrelated accidental side effect Cloud-chat happened
-    # to depend on if it ran first. Confirmed missing the hard way in
-    # clients/mcp_server.py's own copy of this function (real T3.3 run,
-    # ModuleNotFoundError: No module named 'frozen_paths') — fixed there
-    # and mirrored here before the same gap gets hit in T3.1, since Cloud
-    # backend was never actually exercised in T3.1 either.
-    if str(scripts) not in sys.path:
-        sys.path.insert(0, str(scripts))
     garmin_dir = scripts / "garmin"
     if garmin_dir.exists():
         sys.path.insert(0, str(garmin_dir))
@@ -75,7 +60,7 @@ def _register_embedded_packages():
     clients_dir = scripts / "clients"
     if clients_dir.exists():
         sys.path.insert(0, str(clients_dir))
-    for pkg in ("context", "maps", "dashboards", "layouts", "diary"):  # diary: DIARY v1.7.8
+    for pkg in ("context", "maps", "dashboards", "layouts"):
         pkg_dir = scripts / pkg
         if pkg_dir.exists() and pkg not in sys.modules:
             mod = types.ModuleType(pkg)
@@ -199,8 +184,8 @@ def _run_self_test() -> int:
 
     def _import_family_submodule(rel_path: str):
         """
-        Imports a real submodule of app/, context/, diary/, maps/, dashboards/,
-        or layouts/ the way production code actually reaches it. Two import
+        Imports a real submodule of app/, context/, maps/, dashboards/, or
+        layouts/ the way production code actually reaches it. Two import
         conventions coexist for files in these folders: most are imported
         flat by garmin_app_base.py (e.g. 'import garmin_app_settings'),
         but the six panel_*.py modules and dialogs.py are imported
@@ -237,9 +222,9 @@ def _run_self_test() -> int:
         is_init = parts[-1] == "__init__"
         top     = parts[0]
         try:
-            if not is_init and top in ("app", "context", "maps", "dashboards", "layouts", "diary"):
+            if not is_init and top in ("app", "context", "maps", "dashboards", "layouts"):
                 # __init__.py stays on the file-path path deliberately —
-                # the virtual packages already have near-empty
+                # the four virtual packages already have near-empty
                 # stand-ins in sys.modules via _register_embedded_packages()
                 # above; importing them by name would only hit that cache
                 # and never execute their real file content.
@@ -476,13 +461,4 @@ if __name__ == "__main__":
 
     window = GarminApp()
     window.show()
-
-    if getattr(sys, "frozen", False):
-        # v1.7.2.4.1 — Startup-Handshake: signalisiert updater_helper.ps1
-        # nach einem Self-Update-Neustart, dass die GUI tatsächlich bis
-        # zum sichtbaren Fenster durchgelaufen ist. Kein Rollback-
-        # Mechanismus im Dev-Checkout, daher nur wenn frozen.
-        import updater
-        updater.write_success_flag(Path(sys.executable).parent)
-
     sys.exit(qapp.exec())
