@@ -1,95 +1,92 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 clients/mcp_server_gui.py
-Garmin Local Archive — MCP Server Window (v1.7.0.1)
+Garmin Local Archive — MCP Server Window
 
-Role (v1.7.0.1, corrected after an initial misreading of Eckpunkt 6 —
-see NOTES_v1.7.0.1vorbereitung.md): this window stays the default entry
-point, exactly as it was under v1.7 Teilbauauftrag f's "the window is
-the server" — Timo's explicit decision was to KEEP that coupling
-(window closed = process closed), not to make the server headless by
-default. What actually changes with the streamable-http transport is
-narrower: run_gui() (renamed from the transport-era-agnostic name this
-function has always had) starts mcp.run(transport="streamable-http")
-in a daemon thread instead of transport="stdio", and the Restart
-button's health-check switches from polling garmin_config.
-MCP_SERVER_LOCK_FILE for a new PID to a plain TCP-connect probe against
-garmin_config.MCP_HTTP_PORT (Eckpunkt 4a, Fall 2 — the lockfile itself
-is gone, see garmin_config.py).
+Role: this window is the default entry point, coupled to the server
+("the window is the server" — window closed = process closed), not
+headless by default (see NOTES_v1.7.0.1vorbereitung.md, Eckpunkt 6).
+run_gui() starts mcp.run(transport="streamable-http") in a daemon
+thread. The Restart button's health-check uses a plain TCP-connect
+probe against garmin_config.MCP_HTTP_PORT (no lockfile — see
+garmin_config.py).
 
-Headless mode (v1.7.0.1, new): garmin_config.MCP_HEADLESS, settable
-from a checkbox in THIS window (a "next start" setting — checking it
-here does not affect the already-running server this same window
-started, only a subsequent launch) and from app/panel_mcp.py's Port row
-for the GLA-integrated case. When set, clients/mcp_server.py::main()
-skips this window entirely and runs the server directly on the calling
-thread (see that module's _run_headless()) — analogous to
-scheduler/daily_update.py. This window is never required for the
-server to run; it is simply the default when MCP_HEADLESS is false.
+Headless mode: garmin_config.MCP_HEADLESS, settable from a checkbox in
+THIS window (a "next start" setting — checking it here does not affect
+the already-running server this same window started, only a subsequent
+launch) and from app/panel_mcp.py's Port row for the GLA-integrated
+case. When set, clients/mcp_server.py::main() skips this window
+entirely and runs the server directly on the calling thread (see that
+module's _run_headless()) — analogous to scheduler/daily_update.py.
+This window is never required for the server to run; it is simply the
+default when MCP_HEADLESS is false.
 
-Tkinter, not PyQt6 — deliberate (session decision, unchanged from v1.7):
-PyQt6 in GLA proper is tied to the WebEngine dashboard view, which this
-window has no need for. tkinter.filedialog/messagebox/ttk/scrolledtext
-are already in HIDDEN_IMPORTS_COMMON (compiler/build_manifest.py), so
-this adds no new bundling weight for T3.3.
+Tkinter, not PyQt6 — deliberate: PyQt6 in GLA proper is tied to the
+WebEngine dashboard view, which this window has no need for.
+tkinter.filedialog/messagebox/ttk/scrolledtext are already in
+HIDDEN_IMPORTS_COMMON (compiler/build_manifest.py), so this adds no new
+bundling weight for T3.3.
 
-Restart (v1.7.0.1, replacing the v1.7 Teilbauauftrag h button of the
-same intent): unlike the server start itself, which now happens
-automatically the moment this window opens (no separate "Start" click
-needed — Timo's corrected Eckpunkt 6), the "🔄 Restart Server" button
-still exists for the same reason it did before: a config change (port,
-archive path, backend, headless) needs a new process to take effect,
-and there is still no clean-stop API on a running mcp.run() call under
-either transport (Eckpunkt 4b, re-confirmed for streamable-http — an
-open FastMCP/uvicorn upstream issue tracks exactly this gap). Self-
-Relaunch via subprocess.Popen (Option C reasoning from Teilbauauftrag h
-retained): launches a new process with current on-disk settings
-(Save first, then Restart — same two-step as before), polls
-_is_server_reachable() against the (possibly changed) target port, and
-on success calls root.destroy() — which ends THIS process, and with it
-the daemon thread holding the old server, completing the handover. A
-timeout leaves the old server running untouched and re-enables the
-button. If the saved settings switched MCP_HEADLESS to true, the new
-process comes up without a window at all, but is still TCP-reachable on
-its port the same way — the restart flow does not need to special-case
-that transition.
+Restart: the server starts automatically the moment this window opens
+(no separate "Start" click needed). The "🔄 Restart Server" button
+exists because a config change (port, archive path, backend, headless)
+needs a new process to take effect, and there is no clean-stop API on a
+running mcp.run() call under either transport (an open FastMCP/uvicorn
+upstream issue tracks this gap). Self-Relaunch via subprocess.Popen:
+launches a new process with current on-disk settings (Save first, then
+Restart), polls _is_server_reachable() against the (possibly changed)
+target port, and on success calls root.destroy() — which ends THIS
+process, and with it the daemon thread holding the old server,
+completing the handover. A timeout leaves the old server running
+untouched and re-enables the button. If the saved settings switched
+MCP_HEADLESS to true, the new process comes up without a window at
+all, but is still TCP-reachable on its port the same way.
 
-Log display: unchanged in shape from v1.7 — since the server runs in
-this same process again (daemon thread), its log records reach this
-window's root logger exactly like this window's own log lines do, both
-via the single _QueueLogHandler + root.after(100, ...) poll loop
-(architectural port of garmin_app_standalone.py's PyQt6
-_QueueWriter/_QueueHandler/_poll_log_queue trio). No file-tailing, no
-cross-process log mechanism needed — that only existed in the
-(corrected-away) headless-by-default draft of this Bauauftrag.
+Log display: the server runs in this same process (daemon thread), so
+its log records reach this window's root logger exactly like this
+window's own log lines do, via a single _QueueLogHandler +
+root.after(100, ...) poll loop (architectural port of
+garmin_app_standalone.py's PyQt6 _QueueWriter/_QueueHandler/
+_poll_log_queue trio). No file-tailing, no cross-process log mechanism
+needed.
 
-Persistence — two separate files, unchanged in shape from v1.7:
+Persistence — two separate files:
   - garmin_config.MCP_SERVER_CONFIG_FILE (mcp_llm_backend, base_dir,
-    mcp_http_port, mcp_headless as of v1.7.0.1 — mcp_ollama_model
-    removed, see below) — this window is a second, independent writer
-    alongside panel_mcp.py's mirror-on-save (documented as a deliberate
-    Sole-Write-Authority exception in garmin_config.py's docstring: the
-    two writers serve mutually exclusive operating modes and never run
-    against the file at the same time in practice). base_dir here is a
-    real, user-editable field (no GLA instance to mirror from), unlike
-    panel_mcp.py's read-only mirror value.
-  - garmin_config.MCP_LLM_CONFIG_FILE (provider, api_key, model) — cloud
-    LLM credentials, same file panel_mcp.py's Cloud Config section
-    already owns; this window is simply a second writer with the same
-    read-merge-write shape (_save_cloud_config() below mirrors
-    panel_mcp.py::_mcp_save_cloud_config() field-for-field).
+    mcp_http_port, mcp_headless) — this window is a second, independent
+    writer alongside panel_mcp.py's mirror-on-save (documented as a
+    deliberate Sole-Write-Authority exception in garmin_config.py's
+    docstring: the two writers serve mutually exclusive operating modes
+    and never run against the file at the same time in practice).
+    base_dir here is a real, user-editable field (no GLA instance to
+    mirror from), unlike panel_mcp.py's read-only mirror value.
+  - garmin_config.MCP_LLM_CONFIG_FILE (provider, model — no longer
+    api_key, see below) — cloud LLM provider/model, same file
+    panel_mcp.py's Cloud Config section already owns; this window is
+    simply a second writer with the same read-merge-write shape
+    (_save_cloud_config() below mirrors
+    panel_mcp.py::_mcp_save_cloud_config() field-for-field). The API
+    key itself (Baustein 23, garmin_collector-3_experiment) lives in
+    Windows Credential Manager instead, one entry per provider —
+    clients/cloud_credential_store.py, same mechanism
+    garmin/garmin_security.py already uses for the Garmin token
+    encryption key. This window is a second, independent WCM writer
+    for that store too, same "mutually exclusive operating modes"
+    exception already documented for MCP_SERVER_CONFIG_FILE above.
 
-Ollama model selection removed (v1.7.0.1, Zusatzpunkt from
-NOTES_v1.7.0.1vorbereitung.md): MCP itself never calls an LLM — the MCP
-host (Ollama, Open WebUI, Claude Desktop, ...) decides which model runs
-and this server never sees that choice. mcp_ollama_model was architected
-into the wrong process; it is gone from this window, from
+Ollama model selection removed (see NOTES_v1.7.0.1vorbereitung.md,
+Zusatzpunkt): MCP itself never calls an LLM — the MCP host (Ollama,
+Open WebUI, Claude Desktop, ...) decides which model runs and this
+server never sees that choice. mcp_ollama_model was architected into
+the wrong process; it is gone from this window, from
 MCP_SERVER_CONFIG_FILE, and from garmin_config.py entirely. The
-mcp_llm_backend choice itself (ollama vs. cloud) is unrelated and stays
-— it still gates whether the cloud-credentials block below is shown.
+mcp_llm_backend choice itself (ollama vs. cloud) is unrelated and
+stays — it still gates whether the cloud-credentials block below is
+shown.
+
+Entstehungsgeschichte: siehe CHANGELOG.md v1.7.0 / v1.7.0.1.
 """
 
 import json
@@ -104,6 +101,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import garmin_config as cfg
+import cloud_llm_client
+import cloud_credential_store
 
 # ── Queue-based log forwarding ───────────────────────────────────────────
 # Architectural model: garmin_app_standalone.py's _QueueWriter/
@@ -155,6 +154,18 @@ def _is_server_reachable(port: int, timeout: float = 0.3) -> bool:
         return False
 
 
+# ── Diary opt-in texts (v1.7.8.1) — the same words as app/panel_mcp.py ──────
+DIARY_CONFIRM_TEXT = (
+    "Every client connected to the MCP server can read your diary (notes and entries), "
+    "including a cloud model when the cloud chat is on.\n\n"
+    "Chats that use the diary are saved in plain text in the archive folder 'chats'.\n\n"
+    "The cache is rebuilt at the next server start; this can take several minutes.\n\n"
+    "Turn on \"Diary in MCP\"?")
+DIARY_HINT_TEXT = (
+    "Off by default. The MCP server picks up a change at its next start. The first cache update "
+    "after switching \"Diary in MCP\" on or off (server start, refresh or export) rebuilds the "
+    "whole cache and can take several minutes.")
+
 # ── Server config persistence — direct read/write, standalone case ──────
 
 
@@ -186,6 +197,20 @@ def _save_server_config(data: dict, logger: logging.Logger) -> None:
         logger.warning("Server config save failed: %s", exc)
 
 
+def build_config_update(base_dir: str, loaded: dict, shown: dict, file_config: dict,
+                        diary_loaded: tuple, diary_shown: tuple) -> dict:
+    """The data _on_save hands to _save_server_config (v1.7.8.1): the archive path always, the five shared
+    values and the two diary switches only when the user changed them in this window since it was opened or
+    last saved (the five also when the file lacks the key). A box the other window changed meanwhile and
+    this one did not touch is left alone, so a stale window never writes it back. Pure; the window itself is
+    a closure and not testable, this is the part that decides what is written."""
+    return {
+        "base_dir": base_dir,
+        **cfg.mcp_config_changes(file_config, loaded, shown),
+        **cfg.diary_optin_changes(diary_loaded, diary_shown),
+    }
+
+
 # ── Cloud LLM credentials — same file/shape as
 # app/panel_mcp.py::_mcp_save_cloud_config() ─────────────────────────────
 
@@ -201,18 +226,25 @@ def _save_cloud_config(provider: str, model: str, new_key: str,
                         logger: logging.Logger) -> tuple[bool, str]:
     """Read-merge-write, field-for-field mirror of
     panel_mcp.py::_mcp_save_cloud_config() — an empty new_key keeps
-    whatever key is already on disk (same "leave empty to keep current
-    key" convention). Returns (ok, message) instead of showing a dialog
-    directly — the caller decides how to present it in this window."""
-    existing = _load_cloud_config()
-    existing_key = existing.get("api_key", "")
-    api_key = new_key if new_key else existing_key
+    whatever key is already stored for this provider (same "leave
+    empty to keep current key" convention). Returns (ok, message)
+    instead of showing a dialog directly — the caller decides how to
+    present it in this window.
+
+    Baustein 23: the API key goes to Windows Credential Manager
+    (cloud_credential_store.py, one entry per provider), not into
+    MCP_LLM_CONFIG_FILE — only provider/model are written there now."""
+    existing_key = cloud_credential_store.get_api_key(provider) if provider else None
+    api_key = new_key if new_key else (existing_key or "")
 
     if not provider or not api_key or not model:
         return False, ("Provider, API key and Model are all required — "
                         "leave API key empty only if a key is already saved.")
 
-    data = {"provider": provider, "api_key": api_key, "model": model}
+    if new_key and not cloud_credential_store.store_api_key(provider, new_key):
+        return False, "Could not save the API key to Windows Credential Manager."
+
+    data = {"provider": provider, "model": model}
     try:
         cfg.MCP_LLM_CONFIG_FILE.write_text(
             json.dumps(data, indent=2), encoding="utf-8")
@@ -279,7 +311,7 @@ def run_gui(mcp_instance, logger: logging.Logger,
             boot_handler: logging.FileHandler,
             start_operational_log) -> None:
     """Opens the MCP server window and starts the server together
-    (v1.7.0.1 default entry point — Timo decision, NOTES_
+    (v1.7.0.1 default entry point — maintainer decision, NOTES_
     v1.7.0.1vorbereitung.md Eckpunkt 6: the window stays coupled to the
     server exactly as under the stdio-era "the window is the server"
     model; only the transport and the restart-health-check mechanism
@@ -346,6 +378,7 @@ def run_gui(mcp_instance, logger: logging.Logger,
 
     saved = _load_server_config()
     saved_cloud = _load_cloud_config()
+    shared = cfg.mcp_server_values(saved, {})   # the five shared values as the file has them (or the defaults)
 
     # ── Config section ────────────────────────────────────────────────
     config_frame = ttk.Frame(root, padding=10)
@@ -353,7 +386,7 @@ def run_gui(mcp_instance, logger: logging.Logger,
 
     ttk.Label(config_frame, text="LLM backend:").grid(
         row=0, column=0, sticky="w")
-    backend_var = tk.StringVar(value=saved.get("mcp_llm_backend", "ollama"))
+    backend_var = tk.StringVar(value=shared["mcp_llm_backend"])
     backend_combo = ttk.Combobox(
         config_frame, textvariable=backend_var,
         values=["ollama", "cloud"], state="readonly", width=15,
@@ -378,8 +411,7 @@ def run_gui(mcp_instance, logger: logging.Logger,
 
     ttk.Label(config_frame, text="Port:").grid(
         row=2, column=0, sticky="w", pady=(6, 0))
-    port_var = tk.StringVar(
-        value=str(saved.get("mcp_http_port") or cfg.MCP_HTTP_PORT))
+    port_var = tk.StringVar(value=shared["mcp_http_port"])
     ttk.Entry(config_frame, textvariable=port_var, width=8).grid(
         row=2, column=1, sticky="w", pady=(6, 0))
     ttk.Label(
@@ -387,7 +419,7 @@ def run_gui(mcp_instance, logger: logging.Logger,
         text="127.0.0.1 only — not remotely reachable, by design.",
     ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
-    headless_var = tk.BooleanVar(value=bool(saved.get("mcp_headless", False)))
+    headless_var = tk.BooleanVar(value=shared["mcp_headless"])
     ttk.Checkbutton(
         config_frame, text="Start headless (no window)",
         variable=headless_var,
@@ -400,10 +432,8 @@ def run_gui(mcp_instance, logger: logging.Logger,
     # ── Extra allowed hosts (v1.7.0.2 — MCP transport_security) ─────────────
     # Same checkbox-gates-field model as app/panel_mcp.py — off by default,
     # content preserved when disabled (session decision).
-    extra_hosts_enabled_var = tk.BooleanVar(
-        value=bool(saved.get("mcp_extra_hosts_enabled", False)))
-    extra_hosts_var = tk.StringVar(
-        value=str(saved.get("mcp_extra_hosts") or cfg.MCP_EXTRA_ALLOWED_HOSTS_RAW))
+    extra_hosts_enabled_var = tk.BooleanVar(value=shared["mcp_extra_hosts_enabled"])
+    extra_hosts_var = tk.StringVar(value=shared["mcp_extra_hosts"])
     extra_hosts_preview_var = tk.StringVar(value="")
 
     def _refresh_extra_hosts_preview(*_args):
@@ -441,20 +471,64 @@ def run_gui(mcp_instance, logger: logging.Logger,
     extra_hosts_var.trace_add("write", _refresh_extra_hosts_preview)
     _on_extra_hosts_toggle()  # initial enabled/disabled state + preview text
 
+    # ── Diary opt-in (v1.7.8.1) — the same two keys as app/panel_mcp.py ─────
+    # Two switches, both off by default; the second only while the first is on. Read fresh from the file
+    # (not from the values this process took at import) and written back only when changed here, so a
+    # stale box never switches one on again that the app window turned off meanwhile.
+    diary_loaded = cfg.read_diary_optin()          # (MCP, export) as the file has them now
+    diary_state = {"loaded": diary_loaded}
+    diary_enabled_var = tk.BooleanVar(value=diary_loaded[0])
+    diary_export_var = tk.BooleanVar(value=diary_loaded[1])
+
+    def _on_diary_toggle():
+        if diary_enabled_var.get() and not messagebox.askyesno(
+                "Garmin Local Archive — MCP Server", DIARY_CONFIRM_TEXT, default="no"):
+            diary_enabled_var.set(False)
+        if not diary_enabled_var.get():
+            diary_export_var.set(False)
+        diary_export_check.configure(state="normal" if diary_enabled_var.get() else "disabled")
+
+    ttk.Checkbutton(
+        config_frame, text="Diary in MCP",
+        variable=diary_enabled_var, command=_on_diary_toggle,
+    ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(10, 0))
+    diary_export_check = ttk.Checkbutton(
+        config_frame, text="Diary in data export", variable=diary_export_var)
+    diary_export_check.grid(row=10, column=0, columnspan=2, sticky="w", padx=(24, 0), pady=(2, 0))
+    ttk.Label(
+        config_frame, text=DIARY_HINT_TEXT, wraplength=520, justify="left",
+    ).grid(row=11, column=0, columnspan=2, sticky="w", pady=(2, 0))
+    diary_export_check.configure(state="normal" if diary_enabled_var.get() else "disabled")
+
     config_frame.columnconfigure(1, weight=1)
 
     # ── Cloud backend fields — shown only when backend == "cloud" ──────
     cloud_frame = ttk.Frame(root, padding=(10, 4))
     ttk.Label(
         cloud_frame,
-        text="⚠ Saved as plaintext to ~/.garmin_mcp_llm_config.json — "
-             "not encrypted.",
+        text="🔒 API key stored in Windows Credential Manager, one entry "
+             "per provider — never written to disk in plaintext.",
     ).grid(row=0, column=0, columnspan=2, sticky="w")
 
     ttk.Label(cloud_frame, text="Provider:").grid(row=1, column=0, sticky="w", pady=(4, 0))
-    cloud_provider_var = tk.StringVar(value=saved_cloud.get("provider", ""))
-    ttk.Entry(cloud_frame, textvariable=cloud_provider_var, width=30).grid(
-        row=1, column=1, sticky="w", pady=(4, 0))
+    _saved_provider = saved_cloud.get("provider", "")
+    # Dropdown, not free text (session decision, garmin_collector-3_
+    # experiment — closes the silent-typo failure mode a plain Entry
+    # allowed). Options come from cloud_llm_client._PROVIDERS — the same
+    # dispatcher registry app/panel_chat.py's cloud branch actually
+    # consults — not a separately hand-kept list here, so a future
+    # third provider cannot drift out of sync between the two. A
+    # previously-saved value that predates this change (or a typo from
+    # the old free-text field) is appended as an extra option rather
+    # than silently dropped, so nothing already on disk is lost.
+    _provider_values = sorted(cloud_llm_client._PROVIDERS.keys())
+    if _saved_provider and _saved_provider not in _provider_values:
+        _provider_values.append(_saved_provider)
+    cloud_provider_var = tk.StringVar(value=_saved_provider)
+    cloud_provider_combo = ttk.Combobox(
+        cloud_frame, textvariable=cloud_provider_var, width=28,
+        values=_provider_values, state="readonly")
+    cloud_provider_combo.grid(row=1, column=1, sticky="w", pady=(4, 0))
 
     ttk.Label(cloud_frame, text="API key:").grid(row=2, column=0, sticky="w", pady=(4, 0))
     cloud_key_var = tk.StringVar(value="")
@@ -466,11 +540,33 @@ def run_gui(mcp_instance, logger: logging.Logger,
     ttk.Entry(cloud_frame, textvariable=cloud_model_var, width=30).grid(
         row=3, column=1, sticky="w", pady=(4, 0))
 
-    cloud_key_status_var = tk.StringVar(
-        value="API key is set on disk — leave the field empty to keep it."
-        if saved_cloud.get("api_key") else "No API key set.")
+    cloud_key_status_var = tk.StringVar(value="")
     ttk.Label(cloud_frame, textvariable=cloud_key_status_var).grid(
         row=4, column=0, columnspan=2, sticky="w", pady=(2, 0))
+
+    def _refresh_cloud_key_status_label(*_args):
+        """Shows whether the CURRENTLY SELECTED provider (dropdown, not
+        necessarily the one last saved) has an API key stored in
+        Windows Credential Manager (Baustein 23, one WCM entry per
+        provider — "schnell und einfach wechseln", maintainer decision, see
+        clients/cloud_credential_store.py's own docstring). Bound to
+        the dropdown's own <<ComboboxSelected>> event below, not just
+        called once at window setup, so switching providers updates
+        this immediately — same behavior app/panel_mcp.py's Qt
+        equivalent (_mcp_refresh_cloud_key_status_label()) has."""
+        provider = cloud_provider_var.get().strip()
+        if not provider:
+            cloud_key_status_var.set("")
+            return
+        has_key = bool(cloud_credential_store.get_api_key(provider))
+        cloud_key_status_var.set(
+            f"API key stored for {provider} in Windows Credential Manager "
+            "— leave the field empty to keep it." if has_key
+            else f"No API key stored for {provider}.")
+
+    cloud_provider_combo.bind(
+        "<<ComboboxSelected>>", _refresh_cloud_key_status_label)
+    _refresh_cloud_key_status_label()
 
     def _on_save_cloud_config():
         ok, message = _save_cloud_config(
@@ -483,10 +579,7 @@ def run_gui(mcp_instance, logger: logging.Logger,
             messagebox.showwarning("MCP Cloud Config", message)
             return
         cloud_key_var.set("")
-        refreshed = _load_cloud_config()
-        cloud_key_status_var.set(
-            "API key is set on disk — leave the field empty to keep it."
-            if refreshed.get("api_key") else "No API key set.")
+        _refresh_cloud_key_status_label()
 
     ttk.Button(cloud_frame, text="Save Cloud Credentials",
                command=_on_save_cloud_config).grid(
@@ -501,7 +594,19 @@ def run_gui(mcp_instance, logger: logging.Logger,
     backend_combo.bind("<<ComboboxSelected>>", _on_backend_changed)
     _on_backend_changed()
 
-    # ── Save (server config: backend, base_dir, port, headless) ────────
+    # ── Save (server config: backend, base_dir, port, headless, extra hosts, diary) ──
+    def _shared_now() -> dict:
+        """The five shared boxes as they show now (port as text, compared as text with the loaded state)."""
+        return {
+            "mcp_llm_backend": backend_var.get(),
+            "mcp_http_port": port_var.get().strip(),
+            "mcp_headless": headless_var.get(),
+            "mcp_extra_hosts_enabled": extra_hosts_enabled_var.get(),
+            "mcp_extra_hosts": extra_hosts_var.get().strip(),
+        }
+
+    shared_state = {"loaded": _shared_now()}   # what the boxes showed when opened or last saved
+
     def _on_save():
         port_text = port_var.get().strip()
         try:
@@ -514,15 +619,14 @@ def run_gui(mcp_instance, logger: logging.Logger,
                 f"'{port_text}' is not a valid port number (1-65535).")
             return
 
-        data = {
-            "mcp_llm_backend": backend_var.get(),
-            "base_dir":        base_dir_var.get().strip(),
-            "mcp_http_port":   port,
-            "mcp_headless":    headless_var.get(),
-            "mcp_extra_hosts_enabled": extra_hosts_enabled_var.get(),
-            "mcp_extra_hosts":         extra_hosts_var.get().strip(),
-        }
+        now = _shared_now()
+        data = build_config_update(
+            base_dir_var.get().strip(), shared_state["loaded"], {**now, "mcp_http_port": port},
+            _load_server_config(), diary_state["loaded"],
+            (diary_enabled_var.get(), diary_export_var.get()))
         _save_server_config(data, logger)
+        shared_state["loaded"] = now
+        diary_state["loaded"] = (diary_enabled_var.get(), diary_export_var.get())
         messagebox.showinfo(
             "Garmin Local Archive — MCP Server",
             "Config saved. Restart the server for a changed archive "

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 test_dashboard.py — Garmin Local Archive — Dashboard Pipeline Test
@@ -27,6 +27,15 @@ sys.path.insert(0, str(_ROOT / "garmin"))
 sys.path.insert(0, str(_ROOT))
 sys.path.insert(0, str(_ROOT / "layouts"))
 sys.path.insert(0, str(_ROOT / "dashboards"))
+# app/ needed since theme.py (imported transitively via dash_layout.py and
+# other layouts/ modules) reads active_theme via
+# `import garmin_app_settings as _settings` — added when the theme-GUI
+# switcher feature wired theme.py to the settings layer (previously a
+# fixed ACTIVE_THEME constant with no cross-package import). Without this
+# path entry, dash_layout's own import crashes the whole test file with
+# ModuleNotFoundError, aborting mid-Section-3 and leaving every later
+# section silently unexecuted.
+sys.path.insert(0, str(_ROOT / "app"))
 logging.disable(logging.CRITICAL)
 
 # ── Test runner ────────────────────────────────────────────────────────────────
@@ -307,6 +316,10 @@ check("metric_meta heart_rate_series",          layout.get_metric_meta("heart_ra
 check("metric_meta has label",                  "label" in layout.get_metric_meta("heart_rate_series"))
 check("metric_meta has color",                  "color" in layout.get_metric_meta("heart_rate_series"))
 check("metric_meta unknown returns {}",         layout.get_metric_meta("nonexistent") == {})
+_dur_meta = [layout.get_metric_meta(f) for f in ("stress_rest_duration", "stress_low_duration", "stress_medium_duration", "stress_high_duration")]
+check("metric_meta: the four stress durations (v1.7.6.1) have a label, the unit s and a hex color, each a different color",
+      all(m.get("label") and m.get("unit") == "s" and str(m.get("color", "")).startswith("#") and len(m["color"]) == 7 for m in _dur_meta)
+      and len({m["color"] for m in _dur_meta}) == 4)
 check("excel row color heart_rate",             layout.get_excel_row_color("heart_rate_series") != "")
 check("excel row color unknown = white",        layout.get_excel_row_color("nonexistent") == "FFFFFF")
 check("disclaimer is string",                   isinstance(layout.get_disclaimer(), str))
@@ -322,7 +335,17 @@ section("4. dash_layout_html — HTML assets")
 
 import dash_layout_html as layout_html
 
-check("CSS is string",                          isinstance(layout_html.get_css(), str))
+# A fresh checkout (CI) has no layouts/plotly.min.js — it is not in the repo,
+# build_all.py fetches it, and get_plotly_script() raises instead of falling
+# back to the CDN. Substitute a stub only when the real bundle is absent, so
+# local runs still render with the real file.
+if not (Path(layout_html.__file__).parent / layout_html.get_plotly_local_filename()).exists():
+    def _plotly_stub(layouts_dir):
+        return "<script>/* plotly stub (tests, no bundle in this checkout) */</script>"
+    layout_html.get_plotly_script = _plotly_stub
+    print("  (plotly.min.js not present — dashboards render with a test stub)")
+
+check("CSS is string",                         isinstance(layout_html.get_css(), str))
 check("CSS contains body",                      "body" in layout_html.get_css())
 check("plotly CDN is URL",                      layout_html.get_plotly_cdn().startswith("https://"))
 header = layout_html.build_header("Test Title", "Test Subtitle")
@@ -623,8 +646,7 @@ check("unknown template: graceful fallback",    "No prompt template" in _unk_pro
 
 # Template-Registry
 import dash_prompt_templates as prompt_tmpl
-check("templates list_templates not empty",     len(prompt_tmpl.list_templates()) > 0)
-check("templates health_analysis registered",   "health_analysis" in prompt_tmpl.list_templates())
+check("templates health_analysis registered",   "health_analysis" in prompt_tmpl.TEMPLATES)
 check("templates get returns callable",         callable(prompt_tmpl.get("health_analysis")))
 try:
     prompt_tmpl.get("nonexistent")
@@ -650,6 +672,20 @@ _SUMMARY = {
     "heartrate": {"resting_bpm": 52.0},
     "stress":    {"stress_avg": 28.0, "body_battery_max": 85.0},
     "training":  {"vo2max": 48.0},
+    "blood_pressure": {
+        "high_systolic":    154,
+        "high_diastolic":   101,
+        "low_systolic":     111,
+        "low_diastolic":    72,
+        "num_measurements": 3,
+        "category":         "STAGE_2_HIGH",
+        "worstReading": {
+            "systolic":  154,
+            "diastolic": 101,
+            "pulse":     70,
+            "timestamp": "2026-09-08T16:37:35.972",
+        },
+    },
 }
 
 _sum_dir = _TMPDIR / "garmin_data" / "summary"
@@ -1096,6 +1132,18 @@ check("broker: no fallback for daily→daily",     _bc["fallback"] is False)
 check("broker: source_resolution = daily",       _bc["source_resolution"] == "daily")
 check("broker: values entry has date key",       len(_bc["values"]) > 0 and "date" in _bc["values"][0])
 
+# v1.7.1.14, Issue #7 — bp_* scalars, same daily-field contract as
+# hrv_last_night above. One representative field checked here; the
+# other five (bp_high_diastolic, bp_low_systolic, bp_low_diastolic,
+# bp_num_measurements, bp_category) share the identical "daily"
+# descriptor shape in _FIELD_MAP, no separate contract to verify.
+_bc_bp = garmin_health_map.get("bp_high_systolic", _TEST_DATE, _TEST_DATE, resolution="daily")
+check("broker bp_high_systolic: values is list",       isinstance(_bc_bp["values"], list))
+check("broker bp_high_systolic: fallback = False",     _bc_bp["fallback"] is False)
+check("broker bp_high_systolic: source_resolution = daily", _bc_bp["source_resolution"] == "daily")
+check("broker bp_high_systolic: value matches fixture",
+      _bc_bp["values"][0]["value"] == 154)
+
 # raw_pct-Feld — gleicher Contract
 _bc_pct = garmin_health_map.get("sleep_deep_pct", _TEST_DATE, _TEST_DATE, resolution="daily")
 check("broker raw_pct: values is list",          isinstance(_bc_pct["values"], list))
@@ -1145,8 +1193,14 @@ import garmin_api_capability as capability
 capability.cfg.CAPABILITY_CONFIG_FILE.unlink(missing_ok=True)
 _lf_default_count   = len(_lf)
 _lf_active_default  = garmin_health_map.list_fields(active_only=True)
+# v1.7.1.14, Issue #7: six new bp_* capability fields added — disabled-by-
+# default delta grows from 6 (body_weight, calories_resting, hydration_ml,
+# endurance_score, hill_score, fitness_age) to 12 (+ the six bp_* fields).
+# v1.7.1.16: two more capability fields added (calories_active,
+# calories_total — same get_calories_daily gate as calories_resting,
+# see NOTES_v1.7.1.16.md) — delta grows from 12 to 14.
 check("list_fields active_only: excludes disabled capability fields by default",
-      len(_lf_active_default) == _lf_default_count - 6)
+      len(_lf_active_default) == _lf_default_count - 14)
 check("list_fields active_only: baseline field always present",
       "hrv_last_night" in _lf_active_default)
 check("list_fields active_only: disabled capability field excluded",
@@ -1169,7 +1223,7 @@ capability.cfg.CAPABILITY_CONFIG_FILE.unlink(missing_ok=True)
 # ── get_raw() / list_raw_fields() — garmin_health_map (v1.6.8 Session 4) ────
 
 _lrf = garmin_health_map.list_raw_fields()
-check("list_raw_fields: 13 fields",              len(_lrf) == 13)
+check("list_raw_fields: 12 fields",              len(_lrf) == 12)
 check("list_raw_fields: floors present",         "floors" in _lrf)
 check("list_raw_fields: all strings",            all(isinstance(f, str) for f in _lrf))
 
@@ -1219,7 +1273,10 @@ _LIVE_SNAPSHOT = {
         }
     },
     "hrv": {
-        "hrvSummary": {"lastNight": 45},
+        # v1.7.1.13, Issue #8: "lastNight" replaced by the actually-used
+        # primary key "lastNightAvg" — this fixture exercises the primary
+        # (non-fallback) candidate path.
+        "hrvSummary": {"lastNightAvg": 45},
     },
 }
 cfg.LIVE_DIR.mkdir(parents=True, exist_ok=True)
@@ -1272,6 +1329,11 @@ check("broker live_nested: sleep_duration source_resolution = live",
       _bc_live_duration["source_resolution"] == "live")
 
 # live_nested — hrv fallback chain: primary key absent, second candidate used
+# v1.7.1.13, Issue #8: fixture unchanged in shape — live_nested's fallback
+# to lastNight5MinHigh is deliberately kept (see garmin_health_map.py
+# comment), only the primary candidate above (test at line ~1231) moved
+# from "lastNight" to "lastNightAvg". This fixture still correctly omits
+# lastNightAvg to exercise the fallback path.
 _LIVE_SNAPSHOT_HRV_FALLBACK = dict(_LIVE_SNAPSHOT)
 _LIVE_SNAPSHOT_HRV_FALLBACK["hrv"] = {"hrvSummary": {"lastNight5MinHigh": 38}}
 cfg.LIVE_FILE.write_text(json.dumps(_LIVE_SNAPSHOT_HRV_FALLBACK), encoding="utf-8")
@@ -1360,7 +1422,12 @@ check("live render: body battery value present", ">40<" in _live_html)
 check("live render: qualifier badge present",    "FAIR" in _live_html)
 check("live render: feedback label present",     "Long but not enough deep" in _live_html)
 check("live render: phase bar segments present", "Deep 20%" in _live_html)
-check("live render: dark background token",      "#12101f" in _live_html)
+# NOTE: was hardcoded to "#12101f" (THEME_2/Violet's bg value) — broke on
+# any default-theme change since live.py deliberately reads the *active*
+# theme dynamically (`_BG = theme.BG`, see module docstring: "Single
+# Source of Truth"). Checking against live_render.theme.BG mirrors what
+# live.py actually does instead of duplicating one fixed color literal.
+check("live render: dark background token",      live_render.theme.BG in _live_html)
 
 # archive fallback note
 _live_data_archive = dict(_LIVE_RENDER_DATA)
@@ -1475,6 +1542,77 @@ check("contract explorer: daily has field_options","field_options" in _ev16["dai
 check("contract explorer: field_options is list", isinstance(_ev16["daily"]["field_options"], list))
 check("contract explorer: has intraday",         "intraday" in _ev16)
 
+# v1.7.6.6, P1.5: the text fields of the "alerts" section are not offered in the daily dropdowns, the count is
+_ALERT_TEXTS16 = ("breathing_disruption", "acwr_status", "body_battery_level",
+                  "body_battery_level_end_of_day", "stress_qualifier")
+_fo16 = [o["field"] for o in _ev16["daily"]["field_options"]]
+check("contract explorer: the five text fields of the alerts section are not in the field options",
+      not any(f in _fo16 for f in _ALERT_TEXTS16))
+check("contract explorer: the alert count (a number) is in the field options", "hr_alert_count" in _fo16)
+check("contract explorer: the exclusion set of the Explorer holds the five text fields",
+      all(f in _ex_mod16._EXCLUDE_FROM_DAILY for f in _ALERT_TEXTS16))
+
+# ── v1.7.8.1: the intraday day view and the diary in the Explorer and the Sleep dashboard ──────────────
+from datetime import datetime as _dt16
+
+check("explorer diary: without a base_dir in the settings there is no diary key", "diary" not in _ev16)
+check("explorer day view: the intraday of the day is in the result", _TEST_DATE in _ev16["intraday"])
+check("explorer day view: the four series are there",
+      set(_ev16["intraday"][_TEST_DATE]) == {"heart_rate", "stress", "body_battery", "respiration"})
+check("sleep diary: without a base_dir in the settings there is no diary key", "diary" not in _slp)
+
+from diary import diary_writer as _dw16
+_PILL16 = [{"label": "Anzahl", "type": "number", "unit": "Stück"}]
+_NOTE16 = "Kopfschmerz am Morgen </script><b>x</b>"
+check("(setup) a diary field in the archive folder of the test", _dw16.create_user_field(_TMPDIR, "Schmerztablette", _PILL16, True)["status"] == "written")
+check("(setup) a diary day with a note and an entry",
+      _dw16.save_day(_TMPDIR, _TEST_DATE, _NOTE16, {"U0001": [{"time": "07:15", "values": {"Anzahl": 2}}]},
+                     now=_dt16.fromisoformat(_TEST_DATE + "T09:00:00"))["status"] == "written")
+_s16d = dict(_s16, base_dir=str(_TMPDIR))
+
+_evd16 = _ex_mod16.build(_TEST_DATE, _TEST_DATE, _s16d)
+check("explorer diary: with a base_dir the diary is in the result", "diary" in _evd16)
+check("explorer diary: the day has note and entry",
+      _evd16["diary"]["days"][_TEST_DATE]["note"] == _NOTE16
+      and _evd16["diary"]["days"][_TEST_DATE]["entries"] == [{"time": "07:15", "name": "Schmerztablette", "text": "Anzahl: 2 Stück"}])
+check("explorer diary: the presence rows are the note and the field",
+      [r["name"] for r in _evd16["diary"]["rows"]] == ["Note", "Schmerztablette"])
+check("explorer diary: nothing unreadable", _evd16["diary"]["damaged"] == 0 and _evd16["diary"]["unsupported"] == 0)
+check("explorer diary: the broker never hands the history on", "history" not in json.dumps(_evd16["diary"]))
+check("explorer diary: the daily part of the result is the same with and without the diary", _evd16["daily"] == _ev16["daily"])
+check("explorer diary: an empty base_dir gives no diary", "diary" not in _ex_mod16.build(_TEST_DATE, _TEST_DATE, dict(_s16, base_dir="")))
+check("explorer diary: a range without a diary day gives no diary key", "diary" not in _ex_mod16.build("2026-02-01", "2026-02-02", _s16d))
+
+_slpd = _sleep_mod.build(_TEST_DATE, _TEST_DATE, dict(_s16, base_dir=str(_TMPDIR)))
+check("sleep diary: with a base_dir the diary is in the result", "diary" in _slpd and _TEST_DATE in _slpd["diary"]["days"])
+check("sleep diary: the sleep part of the result is the same with and without the diary",
+      {k: v for k, v in _slpd.items() if k != "diary"} == _sleep_mod.build(_TEST_DATE, _TEST_DATE, _s16))
+
+_out_exd = _TMPDIR / "test_explorer_diary.html"
+plotter_complex_slp.render(_evd16, _out_exd, {})
+_exd_html = _out_exd.read_text(encoding="utf-8")
+check("explorer html: the day view is there (dropdown and chart of the explorer prefix)",
+      "explorer-intraday-select" in _exd_html and "explorer-intraday-chart" in _exd_html and "explorerUpdateIntraday" in _exd_html)
+check("explorer html: the diary box and the presence strip are there",
+      'id="explorer-diary"' in _exd_html and 'id="explorer-diary-strip"' in _exd_html)
+check("explorer html: the note stands in the page, but never as raw HTML or as a closing script tag",
+      "Kopfschmerz am Morgen" in _exd_html and "</script><b>x</b>" not in _exd_html and "\\u003c/script\\u003e" in _exd_html)
+check("explorer html: the entry text stands in the page", "Anzahl: 2 Stück" in _exd_html or "Anzahl: 2 St\\u00fcck" in _exd_html)
+
+_out_exn = _TMPDIR / "test_explorer_nodiary.html"
+plotter_complex_slp.render(_ev16, _out_exn, {})
+_exn_html = _out_exn.read_text(encoding="utf-8")
+check("explorer html without a diary: the day view is there, the diary box and the strip are not",
+      "explorer-intraday-select" in _exn_html and 'id="explorer-diary' not in _exn_html)
+
+_out_slpd = _TMPDIR / "test_sleep_diary.html"
+plotter_complex_slp.render(_slpd, _out_slpd, {})
+_slpd_html = _out_slpd.read_text(encoding="utf-8")
+check("sleep html with a diary: the diary box is there and the sleep ids are unchanged",
+      'id="sleep-diary"' in _slpd_html and "sleep-explorer" in _slpd_html and "sleepUpdateIntraday" in _slpd_html)
+check("sleep html with a diary: the note never ends the script", "</script><b>x</b>" not in _slpd_html)
+check("sleep html without a diary: no diary box", 'id="sleep-diary"' not in _slp_html)
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  17. dash_encryptor — encrypt_html()
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1499,6 +1637,14 @@ check("output contains AES-GCM",               "AES-GCM" in _enc_result)
 check("output contains PBKDF2",                "PBKDF2" in _enc_result)
 check("output does not contain plaintext",     _sample_html not in _enc_result)
 check("output is longer than input",           len(_enc_result) > len(_sample_html))
+
+# Theme colors are keyword-only, threaded through into the lock-screen CSS
+# (v1.7.2.2 — used to be hardcoded to the old fixed Violet-Legacy palette)
+_enc_themed = _enc_mod.encrypt_html(
+    _sample_html, "testpassword123", bg="#001122", accent="#ff8800")
+check("custom bg color appears in output",     "#001122" in _enc_themed)
+check("custom accent color appears in output", "#ff8800" in _enc_themed)
+check("default call still uses old palette",   "#12101f" in _enc_result)
 
 # ValueError on empty input
 try:
@@ -1593,6 +1739,12 @@ check("list_available_fields excludes sleep phases",  "sleep_deep_pct" not in _a
 check("list_available_fields excludes series fields",
       not any(f.endswith("_series") for f in _available["garmin"]))
 check("list_available_fields includes hrv_last_night", "hrv_last_night" in _available["garmin"])
+check("list_available_fields excludes the five text fields of the alerts section (v1.7.6.6)",
+      not any(f in _available["garmin"] for f in ("breathing_disruption", "acwr_status", "body_battery_level",
+                                                   "body_battery_level_end_of_day", "stress_qualifier")))
+check("list_available_fields includes the alert count, a number (v1.7.6.6)", "hr_alert_count" in _available["garmin"])
+check("list_available_fields: the Custom Dashboard and the Explorer exclude the same fields (the two sets are copies of each other)",
+      custom_dash_builder._EXCLUDE_FROM_DAILY == _ex_mod16._EXCLUDE_FROM_DAILY)
 check("list_available_fields includes temperature_max","temperature_max" in _available["context"])
 
 _custom_mod = custom_dash_builder.build_ad_hoc_specialist(
@@ -1691,6 +1843,133 @@ with patch.object(presets_mod, "PRESETS_FILE", _presets_file):
 
     presets_mod.delete_preset("Nonexistent Preset")
     check("delete_preset: no-op on missing preset (no crash)", True)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Section 21 — garmin_mobile_landing: escaping of status data in index.html
+# ══════════════════════════════════════════════════════════════════════════════
+section("21. garmin_mobile_landing — _render_html() escaping")
+
+import re as _re21
+import garmin_mobile_landing as _landing
+
+_HOSTILE = "</script><img src=x onerror=alert(1)>"
+_status_ok = {
+    "generated": "2026-03-01 12:00", "failed": 0, "recheck": 0, "missing": 0,
+    "range": "—", "coverage": "—", "last_api": "—", "last_bulk": "—",
+    "integrity": "", "device_table": [{"name": "Forerunner", "days_high": 1}],
+    "total_high": 1, "total_standard": 0, "total_all": 1,
+}
+_status_bad = dict(_status_ok)
+_status_bad["integrity"]    = _HOSTILE
+_status_bad["device_table"] = [{"name": _HOSTILE, "days_high": 1}]
+
+_html_ok  = _landing._render_html(_status_ok)
+_html_bad = _landing._render_html(_status_bad)
+
+check("render: hostile value does not appear raw in HTML",
+      "<img src=x" not in _html_bad)
+check("render: hostile value adds no extra </script> tag",
+      _html_bad.count("</script>") == _html_ok.count("</script>"))
+check("render: '<' is written as \\u003c inside the status JSON",
+      "\\u003c/script>" in _html_bad)
+
+_m21 = _re21.search(r"window\.__GLA_STATUS__ = (.*?);\n</script>", _html_bad, _re21.DOTALL)
+_parsed21 = json.loads(_m21.group(1)) if _m21 else {}
+check("render: status JSON still parses and round-trips the original text",
+      _parsed21.get("integrity") == _HOSTILE
+      and _parsed21.get("device_table", [{}])[0].get("name") == _HOSTILE)
+check("render: device name is HTML-escaped by the page script (esc(row.name))",
+      "esc(row.name" in _html_bad)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Section 22 — garmin_mobile_landing.write_index_html(): the file it writes (Block 8 (a), step 5).
+#  The first part holds for the module before and after it writes through atomic_io (bytes, names, results).
+# ══════════════════════════════════════════════════════════════════════════════
+section("22. garmin_mobile_landing — write_index_html() writes index.html")
+import os as _os22
+from datetime import datetime as _dt22
+from unittest.mock import patch as _patch22
+
+_B22 = _TMPDIR / "landing22"
+(_B22 / "garmin_data" / "log").mkdir(parents=True)
+(_B22 / "garmin_data" / "log" / "quality_log.json").write_text(json.dumps({"days": [
+    {"date": "2025-05-10", "quality": "high", "write": True, "source": "api", "recheck": False, "attempts": 0,
+     "last_checked": "2025-05-11", "device_id": "1", "device_name": "Forerunner ä€"}]}), encoding="utf-8")
+_idx22 = _B22 / "dashboards" / "index.html"
+
+
+class _Fixed22(_dt22):
+    @classmethod
+    def now(cls, tz=None):
+        return _dt22(2026, 11, 24, 12, 0)
+
+
+_seen22 = []
+_real_render22 = _landing._render_html
+
+
+def _spy_render22(*args, **kwargs):
+    out = _real_render22(*args, **kwargs)
+    _seen22.append(out)
+    return out
+
+
+_names22 = []
+_real_replace22 = _os22.replace
+
+
+def _spy_replace22(src, dst):
+    _names22.append((Path(src).name, Path(dst).name))
+    return _real_replace22(src, dst)
+
+
+with _patch22.object(_landing, "datetime", _Fixed22), _patch22.object(_landing, "_render_html", _spy_render22), \
+        _patch22("os.replace", _spy_replace22):
+    _ok22 = _landing.write_index_html(_B22)
+_ref22 = _B22 / "reference_index.html"
+_ref22.write_text(_seen22[0], encoding="utf-8")
+check("22 write_index_html: True, index.html in dashboards/; its bytes are those of the former write_text of the "
+      "rendered page (umlauts, euro sign, line ends of the system)",
+      _ok22 is True and _idx22.is_file() and _idx22.read_bytes() == _ref22.read_bytes())
+check("22 write_index_html: the page goes through index.html.tmp, as before", _names22 == [("index.html.tmp", "index.html")])
+check("22 write_index_html: no .tmp is left behind after a success", not list((_B22 / "dashboards").glob("*.tmp")))
+
+_before22 = _idx22.read_bytes()
+with _patch22.object(_landing, "datetime", _Fixed22), _patch22("os.replace", side_effect=OSError("locked")):
+    _ok22 = _landing.write_index_html(_B22)
+check("22 write_index_html: a failing swap is False (nothing raised) and the page that was there stays byte for byte the same",
+      _ok22 is False and _idx22.read_bytes() == _before22)
+
+_calls22 = []
+
+
+def _locked22(src, dst):
+    _calls22.append(1)
+    raise PermissionError("locked")
+
+
+with _patch22.object(_landing, "datetime", _Fixed22), _patch22("os.replace", _locked22):
+    _ok22 = _landing.write_index_html(_B22)
+check("22 write_index_html: a locked page is not tried again (it is made again at every start): one try, False, page unchanged",
+      _ok22 is False and len(_calls22) == 1 and _idx22.read_bytes() == _before22)
+
+# The second part is what atomic_io adds: the .tmp is removed on a failure (it stayed before), no fsync.
+check("22 write_index_html: no .tmp is left behind after the failing swaps (it stayed behind before)",
+      not list((_B22 / "dashboards").glob("*.tmp")))
+_fsyncs22 = []
+with _patch22.object(_landing, "datetime", _Fixed22), _patch22("os.fsync", lambda fd: _fsyncs22.append(fd)):
+    _ok22 = _landing.write_index_html(_B22)
+check("22 write_index_html: the page is not fsynced (a derived file, made again at every start)", _ok22 is True and _fsyncs22 == [])
+import ast as _ast22
+_tree22 = _ast22.parse(Path(_landing.__file__).read_text(encoding="utf-8"))
+_own22 = [(getattr(n.func.value, "id", "?"), n.func.attr) for n in _ast22.walk(_tree22)
+          if isinstance(n, _ast22.Call) and isinstance(n.func, _ast22.Attribute)
+          and ((n.func.attr in ("replace", "fsync", "rename") and isinstance(n.func.value, _ast22.Name)
+                and (n.func.value.id == "os" or "tmp" in n.func.value.id)))]
+check("22 the module has no os.replace / os.fsync / os.rename and no .replace() of a tmp file of its own (it writes through atomic_io)",
+      _own22 == [])
 
 
 # ══════════════════════════════════════════════════════════════════════════════

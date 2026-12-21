@@ -611,6 +611,156 @@ with _isolated_log_env("main_bulk_3g_empty") as _b:
     check("sync start: without a bulk store the start is as before and no backup folder is made",
           _code is None and _exc is None and _fetch.called and not cfg.BULK_BACKUP_DIR.exists())
 
+# -- Personal silo backup (v1.7.9.5, P4a-2a): step 3g-2 at the sync start -------------------------------------------
+import garmin_backup_personal as _bpe
+import inspect as _inspect_pb
+
+
+def _pp_paths(base):
+    """cfg's Personal paths in a fresh folder (the log-env helper does not redirect them)."""
+    return {"PERSONAL_DIR": base / "personal", "PERSONAL_RAW_DIR": base / "personal" / "raw",
+            "PERSONAL_SOURCE_DIR": base / "personal" / "source",
+            "PERSONAL_BACKUP_DIR": base / "backup_personal",
+            "PERSONAL_RAW_BACKUP_DIR": base / "backup_personal" / "raw",
+            "PERSONAL_SOURCE_BACKUP_DIR": base / "backup_personal" / "source"}
+
+
+def _pp_put(which, day):
+    d = cfg.PERSONAL_RAW_DIR if which == "raw" else cfg.PERSONAL_SOURCE_DIR
+    pre = cfg.PERSONAL_FILE_PREFIX if which == "raw" else cfg.PERSONAL_SOURCE_FILE_PREFIX
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{pre}{day}.json").write_text(
+        json.dumps({"date": day, "schema_version": 1, "generated_by": "t", "origin": "personal_api"}), encoding="utf-8")
+
+
+with _isolated_log_env("personal_backup_unit"):
+    with patch.object(_bpe, "backup_all", return_value={"ok": True}) as _ba, patch.object(_col5.log, "warning") as _wr:
+        _col5._run_personal_backup("sync start")
+    check("personal backup: backup_all gets the collector's stop check; a clean result says nothing",
+          _ba.call_args.kwargs == {"should_stop": _col5._is_stopped} and _ba.call_count == 1 and _wr.call_count == 0)
+    with patch.object(_bpe, "backup_all", return_value={"ok": False}), patch.object(_col5.log, "warning") as _wr:
+        _col5._run_personal_backup("sync start")
+    check("personal backup: a result that is not ok is one warning that names the place and says the next start tries again",
+          _wr.call_count == 1 and "Personal backup (sync start)" in str(_wr.call_args.args[0])
+          and "next start" in str(_wr.call_args.args[0]))
+    with patch.object(_bpe, "backup_all", return_value={"ok": False}), patch.object(_col5.log, "warning") as _wr:
+        _col5._run_personal_backup("elsewhere")
+    check("personal backup: the not-ok warning names the place it was given, not a fixed one",
+          _wr.call_count == 1 and "Personal backup (elsewhere)" in str(_wr.call_args.args[0]))
+    with patch.object(_bpe, "backup_all", return_value={}), patch.object(_col5.log, "warning") as _wr:
+        _col5._run_personal_backup("sync start")
+    check("personal backup: an answer without 'ok' counts as not ok", _wr.call_count == 1)
+    with patch.object(_bpe, "backup_all", return_value={"ok": False, "stopped": True}), patch.object(_col5.log, "warning") as _wr:
+        _col5._run_personal_backup("sync start")
+    check("personal backup: the hull reads only 'ok' (ok False is one warning, whatever else the result says)", _wr.call_count == 1)
+    with patch.object(_bpe, "backup_all", return_value={"ok": True, "stopped": True}), patch.object(_col5.log, "warning") as _wr:
+        _col5._run_personal_backup("sync start")
+    check("personal backup: a stop request is not an error (ok stays True), the hull says nothing", _wr.call_count == 0)
+    with patch.object(_bpe, "backup_all", side_effect=RuntimeError("boom")), patch.object(_col5.log, "warning") as _wr:
+        _col5._run_personal_backup("elsewhere")
+    check("personal backup: an error is one warning with the place and the error type, nothing is raised",
+          _wr.call_count == 1 and "Personal backup (elsewhere) failed: RuntimeError: boom" in str(_wr.call_args.args[0]))
+    with patch.dict(sys.modules, {"garmin_backup_personal": None}), patch.object(_col5.log, "warning") as _wr:
+        _col5._run_personal_backup("sync start")
+    check("personal backup: a module that cannot be imported is a warning too, nothing is raised",
+          _wr.call_count == 1 and "Personal backup (sync start) failed:" in str(_wr.call_args.args[0])
+          and "garmin_backup_personal" in str(_wr.call_args.args[0]))
+    _src_pb = _inspect_pb.getsource(_col5._run_personal_backup)
+    check("personal backup: the hull calls the Personal module and not the bulk module (own stores, own backup folders)",
+          "garmin_backup_personal" in _src_pb and "garmin_backup_bulk" not in _src_pb and "_bbk" not in _src_pb)
+
+with _isolated_log_env("main_personal_3g2") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _pp = _pp_paths(_b)
+    _order = []
+    _sync_log()
+    with patch.object(_col5, "_run_bulk_mark_catch_up", side_effect=lambda qd: _order.append(("3f",))), \
+         patch.object(_col5, "_run_backup_refresh", side_effect=lambda: _order.append(("3d",))), \
+         patch.object(_col5, "_run_bulk_backup", side_effect=lambda w: _order.append(("3g", w, _col5.api.login.called))), \
+         patch.object(_col5, "_run_personal_backup", side_effect=lambda w: _order.append(("3g-2", w, _col5.api.login.called))), \
+         _cfg_values(**_SYNC1, **_pp):
+        _run_main()
+    check("sync start: step 3g-2 runs once, right after 3g and before the login, as 'sync start'",
+          _order == [("3d",), ("3f",), ("3g", "sync start", False), ("3g-2", "sync start", False)])
+    _order3h = []
+    _sync_log()
+    with patch.object(_col5, "_run_bulk_backup", side_effect=lambda w: _order3h.append("3g")), \
+         patch.object(_col5, "_run_personal_backup", side_effect=lambda w: _order3h.append("3g-2")), \
+         patch.object(_col5, "_run_device_repair", side_effect=lambda qd: _order3h.append("3h")), \
+         patch.dict(os.environ, {"GARMIN_DEVICE_REPAIR": "1"}), _cfg_values(**_SYNC1, **_pp):
+        _run_main()
+    check("sync start: step 3g-2 runs before the device repair (3h) that follows it",
+          _order3h == ["3g", "3g-2", "3h"])
+
+    for _kw, _want, _what in (({"login": None}, None, "a cancelled login"),
+                              ({"login_error": _col5.api.GarminLoginError("nope")}, 1, "a login error")):
+        _calls = []
+        _sync_log()
+        with patch.object(_col5, "_run_personal_backup", side_effect=lambda w: _calls.append(w)), _cfg_values(**_SYNC1, **_pp):
+            _code, _exc, _fetch, _ = _run_main(**_kw)
+        check(f"sync start: step 3g-2 runs before the login, {_what} does not stop it",
+              _calls == ["sync start"] and _code == _want and not _fetch.called)
+
+    _sync_log()
+    with patch.object(_bpe, "backup_all", side_effect=RuntimeError("boom")), \
+         patch.object(_col5.log, "warning", wraps=_col5.log.warning) as _wrn, _cfg_values(**_SYNC1, **_pp):
+        _code, _exc, _fetch, _ = _run_main()
+    check("sync start: a failing Personal backup is a warning, the sync goes on and ends cleanly",
+          _code is None and _exc is None and _fetch.called
+          and any("Personal backup (sync start) failed: RuntimeError: boom" in str(c.args[0]) for c in _wrn.call_args_list))
+    check("sync start: ... and the quality lock is free after it",
+          quality.QUALITY_LOCK.acquire(blocking=False) and (quality.QUALITY_LOCK.release() or True))
+
+    # the two backups do not depend on each other
+    _sync_log()
+    with patch.object(_bbk, "backup_all", side_effect=RuntimeError("boom")), \
+         patch.object(_bpe, "backup_all", return_value={"ok": True}) as _pba, _cfg_values(**_SYNC1, **_pp):
+        _code, _exc, _fetch, _ = _run_main()
+    check("sync start: a failing bulk backup does not keep the Personal backup from running",
+          _pba.call_count == 1 and _code is None and _fetch.called)
+    _sync_log()
+    with patch.object(_bpe, "backup_all", side_effect=RuntimeError("boom")), \
+         patch.object(_bbk, "backup_all", return_value={"ok": True}) as _bba, _cfg_values(**_SYNC1, **_pp):
+        _code, _exc, _fetch, _ = _run_main()
+    check("sync start: a failing Personal backup does not touch the bulk backup (it runs first, once)",
+          _bba.call_count == 1 and _code is None and _fetch.called)
+
+    # the real backup: the days and the counter file of the silo end up in the backup, a second start changes nothing
+    _sync_log()
+    with _cfg_values(**_SYNC1, **_pp):
+        _pp_put("raw", "2024-04-01")
+        _pp_put("raw", "2024-04-03")
+        _pp_put("source", "2024-04-01")
+        _ctr_bytes = json.dumps({"schema_version": 1, "days": {"2024-04-02": {"empty_answers": 1}}}).encode("utf-8")
+        (cfg.PERSONAL_DIR / cfg.PERSONAL_EMPTY_FILE_NAME).write_bytes(_ctr_bytes)
+        _run_main()
+        _zr = cfg.PERSONAL_RAW_BACKUP_DIR / "personal_raw_backup_2024-04.zip"
+        _zs = cfg.PERSONAL_SOURCE_BACKUP_DIR / "personal_source_backup_2024-04.zip"
+        _ctr_copy = cfg.PERSONAL_BACKUP_DIR / cfg.PERSONAL_EMPTY_FILE_NAME
+        check("sync start: the raw days of the Personal silo are in the backup afterwards (real backup, isolated folders)",
+              _zr.is_file() and sorted(_zip_bb.ZipFile(_zr).namelist())
+              == [f"{cfg.PERSONAL_FILE_PREFIX}2024-04-01.json", f"{cfg.PERSONAL_FILE_PREFIX}2024-04-03.json"])
+        check("sync start: ... the source day too",
+              _zs.is_file() and _zip_bb.ZipFile(_zs).namelist() == [f"{cfg.PERSONAL_SOURCE_FILE_PREFIX}2024-04-01.json"])
+        check("sync start: ... and the counter file as a byte-equal copy",
+              _ctr_copy.is_file() and _ctr_copy.read_bytes() == _ctr_bytes)
+        check("sync start: ... the bulk backup folder is not used for Personal days",
+              not any(cfg.BULK_BACKUP_DIR.rglob("*personal*")) if cfg.BULK_BACKUP_DIR.exists() else True)
+        _before = (_zr.read_bytes(), _zs.read_bytes(), _ctr_copy.read_bytes())
+        _run_main()
+        check("sync start: a second start leaves the Personal backup byte-identical",
+              (_zr.read_bytes(), _zs.read_bytes(), _ctr_copy.read_bytes()) == _before)
+
+with _isolated_log_env("main_personal_3g2_empty") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _pp = _pp_paths(_b)
+    _sync_log()
+    with _cfg_values(**_SYNC1, **_pp):
+        _code, _exc, _fetch, _ = _run_main()
+    check("sync start: without a Personal silo the start is as before and no Personal backup folder is made",
+          _code is None and _exc is None and _fetch.called and not cfg.PERSONAL_BACKUP_DIR.exists()
+          and not cfg.PERSONAL_DIR.exists())
+
 with _isolated_log_env("main_bulk_backup_import") as _b:
     cfg.SUMMARY_DIR = _b / "summary"
     _calls = []
@@ -652,6 +802,14 @@ with _isolated_log_env("main_bulk_backup_import_none") as _b:
     check("bulk import: a preview backs up nothing (no backup folder is made)", not cfg.BULK_BACKUP_DIR.exists())
     _bulk({"GARMIN_BULK_PHASES": "json"}, stop_event=_ev_set)
     check("bulk import: after a stop request nothing is backed up", not cfg.BULK_BACKUP_DIR.exists())
+
+with _isolated_log_env("main_bulk_import_no_personal_backup") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _calls = []
+    with patch.object(_col5, "_run_personal_backup", side_effect=lambda w: _calls.append(w)):
+        _c, *_ = _bulk({"GARMIN_BULK_PHASES": "json,intraday"})
+    check("bulk import: the Personal silo is not backed up after a bulk import (the import does not write it)",
+          _c == 0 and _calls == [])
 
 # -- bulk import, daily values end to end (v1.7.6.1): the real phase, the real finish, a real quality log -------------
 import zipfile as _zip_agg

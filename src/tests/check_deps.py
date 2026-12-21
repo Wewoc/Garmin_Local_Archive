@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 check_deps.py — Dependency & Ecosystem Monitor
@@ -55,9 +55,9 @@ GITHUB_REPOS = [
         "label": "garmin-givemydata (ecosystem sentinel)",
     },
     {
-        "repo":  "drkostas/garmin-auth",
+        "repo":  "anup-shesh/garmin-local-mcp",
         "type":  "sentinel",
-        "label": "garmin-auth (OAuth/token self-healing sentinel)",
+        "label": "MCP (ecosystem sentinel)",
     },
     {
         "repo":  "arpanghosh8453/garmin-grafana",

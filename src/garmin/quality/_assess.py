@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 garmin/quality/_assess.py
@@ -16,6 +16,27 @@ import logging
 from garmin_normalizer import _parse_list_values
 
 log = logging.getLogger(__name__)
+
+# Known top-level field names assessed per-endpoint by assess_quality_fields().
+# Single source of truth (v1.7.1.7) — also used by quality/_fieldhash.py for
+# the Force-Refetch field-level comparison. Keep in sync with the per-field
+# blocks in assess_quality_fields() below if a field is ever added or removed.
+KNOWN_FIELDS = (
+    "heart_rates",
+    "stress",
+    "sleep",
+    "hrv",
+    "spo2",
+    "stats",
+    "steps",
+    "body_battery",
+    "respiration",
+    "activities",
+    "training_status",
+    "training_readiness",
+    "race_predictions",
+    "max_metrics",
+)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -162,9 +183,15 @@ def assess_quality_fields(raw: dict) -> dict:
         fields["sleep"] = "failed"
 
     # ── hrv ──
+    # v1.7.1.13, Issue #8: same wrong primary key as garmin_normalizer.
+    # summarize() — "lastNight" never present in the real payload, this
+    # field's quality label was effectively always "low", never "medium".
+    # Corrected to "lastNightAvg", no fallback added (consistent with
+    # summarize()'s own fallback removal — a "medium" label here must mean
+    # the value actually stored under hrv_last_night_ms is present).
     hrv = raw.get("hrv") or {}
     hrv_sum = _safe_get(hrv, "hrvSummary") if isinstance(hrv, dict) else None
-    if isinstance(hrv_sum, dict) and hrv_sum.get("lastNight") is not None:
+    if isinstance(hrv_sum, dict) and hrv_sum.get("lastNightAvg") is not None:
         fields["hrv"] = "medium"
     elif isinstance(hrv, dict) and hrv:
         fields["hrv"] = "low"
@@ -280,8 +307,12 @@ def assess_quality_fields(raw: dict) -> dict:
         fields["training_readiness"] = "failed"
 
     # ── race_predictions ──
+    # v1.7.6.10: a snapshot endpoint — the answer belongs to the day only when its own calendarDate is
+    # that day. A filled dict dated another day (or without a date) is no value of this day: failed,
+    # like an empty one (it used to count as medium on every day that carried a copy of today's value).
     rp = raw.get("race_predictions") or {}
-    if isinstance(rp, dict) and rp:
+    rp_date = rp.get("calendarDate") if isinstance(rp, dict) else None
+    if isinstance(rp_date, str) and rp_date == raw.get("date"):
         fields["race_predictions"] = "medium"
     else:
         fields["race_predictions"] = "failed"

@@ -58,7 +58,6 @@ VULTURE_WHITELIST: dict[tuple[str, str], str] = {
 
     # ── Third-party object attributes, write-only from our side ─────────
     ("clients\\mcp_sql.py", "row_factory"): "sqlite3.Connection API, read internally by the C module",
-    ("garmin\\garmin_api.py", "_tokenstore_path"): "attribute on garminconnect.Garmin instance, not our object",
 
     # ── Called only from compiler/, which is excluded from this scan ────
     ("layouts\\dash_layout_html.py", "get_plotly_sha256"): "called only from compiler/build_all.py (excluded, build-only)",
@@ -136,4 +135,20 @@ VULTURE_WHITELIST: dict[tuple[str, str], str] = {
     # diary tools with MCP_DIARY_ENABLED (used), the export and the cache sync read both switches fresh with
     # read_diary_optin(), so nothing reads this constant yet.
     ("garmin\\garmin_config.py", "MCP_DIARY_EXPORT_ENABLED"): "state of the export switch at import, tested in tests/test_basics.py; the export reads the switch fresh",
+    # ── PERSONAL-UNWIRED (v1.7.9.x): public functions of the Personal API line that no production code calls yet ──
+    # The wiring to the app comes with the blocks P6 (key mask, connection panel, the run). A silo repair of the Personal
+    # store is not built (P4d-3, option C); read_counter_copy stays until a caller exists or the function goes (open).
+    # Each entry is tested by the file named in its reason. REMOVE each entry when its caller exists
+    # (TODO_personal_api.md, P6.9): `grep PERSONAL-UNWIRED`. check_vulture.py does not report a stale whitelist entry,
+    # so an entry that stays would hide real dead code later.
+    ("garmin\\garmin_personal_orchestrator.py", "run_personal"): "PERSONAL-UNWIRED: the Personal run; its entry point comes with P6.5, tested in tests/test_personal_orchestrator.py",
+    ("garmin\\garmin_personal_api.py", "test_connection"): "PERSONAL-UNWIRED: the connection test of the key mask (P6.4), tested in tests/test_personal_api.py",
+    ("garmin\\garmin_personal_key.py", "store_key"): "PERSONAL-UNWIRED: saved by the key mask (P6.4), tested in tests/test_personal_key.py",
+    ("garmin\\garmin_personal_key.py", "load_key"): "PERSONAL-UNWIRED: read by the run and the key mask (P6), tested in tests/test_personal_key.py",
+    ("garmin\\garmin_personal_key.py", "clear_key"): "PERSONAL-UNWIRED: the remove button of the key mask (P6.4), tested in tests/test_personal_key.py",
+    ("garmin\\garmin_personal_key.py", "expiry_warning"): "PERSONAL-UNWIRED: the expiry hint of the key mask (P6.4), tested in tests/test_personal_key.py",
+    ("garmin\\garmin_personal_adapter.py", "device_ids"): "PERSONAL-UNWIRED: the device list as a partial source (P1.8, wired in P6), tested in tests/test_personal_adapter.py",
+    ("garmin\\garmin_backup_personal.py", "read_counter_copy"): "PERSONAL-UNWIRED: the reader a silo repair of the Personal store would use (not built, P4d-3 option C; caller open), tested in tests/test_backup_personal.py",
+    ("garmin\\garmin_personal_api.py", "fetch_range"): "PERSONAL-UNWIRED: part of the access API, no caller in the app yet (the day run asks range endpoints one day at a time with fetch_day), tested in tests/test_personal_api.py",
+    ("garmin\\garmin_redact.py", "clear_secrets"): "PERSONAL-UNWIRED: the counterpart of register_secret, no caller in the app yet, tested in tests/test_redact.py",
 }

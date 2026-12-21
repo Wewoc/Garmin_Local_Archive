@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 brightsky_plugin.py
@@ -34,11 +34,6 @@ import garmin_config as cfg
 # ── Plugin identity ────────────────────────────────────────────────────────────
 
 NAME        = "brightsky"
-DESCRIPTION = (
-    "Brightsky DWD hourly weather data aggregated to daily values "
-    "(temperature, humidity, precipitation, sunshine, wind, cloud cover, "
-    "pressure, condition). Germany only. Historical from 2010-01-01."
-)
 
 # ── Adapter ────────────────────────────────────────────────────────────────────
 
@@ -101,7 +96,13 @@ AGGREGATION_MAP = {
 # ── Storage ────────────────────────────────────────────────────────────────────
 
 # Output directory — sole write target for this plugin
-OUTPUT_DIR  = cfg.CONTEXT_BRIGHTSKY_DIR
+# v1.7.1.11 — renamed from CONTEXT_BRIGHTSKY_DIR (now points at summary/).
+OUTPUT_DIR  = cfg.CONTEXT_BRIGHTSKY_SUMMARY_DIR
+
+# Raw hourly-values output directory (v1.7.1.11) — one flat JSON array
+# per field per day, timestamped entries. Read via _series field names
+# in maps/brightsky_map.py.
+RAW_OUTPUT_DIR = cfg.CONTEXT_BRIGHTSKY_RAW_DIR
 
 # File naming: FILE_PREFIX + YYYY-MM-DD + .json
 FILE_PREFIX = "brightsky_"

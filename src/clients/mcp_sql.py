@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 clients/mcp_sql.py
-Garmin Local Archive — SQLite Proxy, data-access layer (v1.7.1)
+Garmin Local Archive — SQLite Proxy, data-access layer
 
 Pure SQLite access — schema definition, connection, and typed read/write
 functions for the MCP aggregation cache. Owns no sync/delta logic (that
@@ -28,30 +28,26 @@ Error handling: every function in this module raises on failure — it
 does not degrade internally, unlike the {"data":..., "error":...}
 envelope used throughout maps/. The caller (clients/mcp_update.py) is
 responsible for catching per-unit failures and logging them, so that
-one bad row/file does not abort an entire sync pass (NOTES_v1.7.1_
-session2.md, "Fehlerbehandlung" — mcp_sql.py throws, mcp_update.py
-catches per unit). Keeping this module free of try/except keeps its
-own logic easy to verify in isolation and avoids silently swallowing a
-schema/connection problem that the caller actually needs to see.
+one bad row/file does not abort an entire sync pass (see
+NOTES_v1.7.1_session2.md, "Fehlerbehandlung"). Keeping this module free
+of try/except keeps its own logic easy to verify in isolation and
+avoids silently swallowing a schema/connection problem that the caller
+actually needs to see.
 
 Connection model: a single, module-level, long-lived connection —
 correct for this process model, since only clients/mcp_server.py (one
-process) ever opens this database (NOTES_v1.7.1_session2.md,
-Connection-Handling: "aktuell kann ja nur der mcp server auf die
-datenbank zugreifen"). WAL (write-ahead logging) journal mode is
+process) ever opens this database (see NOTES_v1.7.1_session2.md,
+Connection-Handling). WAL (write-ahead logging) journal mode is
 enabled at connect time so that a concurrent read (an in-flight MCP
 tool call) and a concurrent write (a refresh_cache() sync running in
 another thread inside the same process) do not block each other or
-raise "database is locked" under normal operation — this is the
-technical implementation of the "offene Verbindung, aber
-Thread-sicher" decision from the same NOTES section, not a new
-architectural decision. check_same_thread=False is required for the
-same reason: FastMCP may service tool calls on a different thread than
-the one that opened this connection.
+raise "database is locked" under normal operation. check_same_thread=
+False is required for the same reason: FastMCP may service tool calls
+on a different thread than the one that opened this connection.
 
 Schema — three data shapes, matching maps/metadata_map.py's/
-maps/gateway_map.py's own Form A/B/C classification
-(NOTES_v1.7.1_session2.md):
+maps/gateway_map.py's own Form A/B/C classification (see
+NOTES_v1.7.1_session2.md):
 
   Form A (daily time series):
     mcp_health_days    — one row per day, health payload + last_attempt
@@ -77,23 +73,22 @@ maps/gateway_map.py's own Form A/B/C classification
 
   Form C (structured logs / log files):
     mcp_structured_logs — one row per (kind, date_key) for quality_log/
-                         source_api_log, compare_value formspecific:
+                         source_api_log, compare_value form-specific:
                          last_attempt for quality_log, max(fetched_at,
                          backfilled_fields values) for source_api_log
-                         (NOTES_v1.7.1_session2.md — corrected from an
-                         earlier, wrong fetched_at-only assumption)
+                         (see NOTES_v1.7.1_session2.md)
     mcp_recent_logs    — one row per (kind, source_filename) for
                          daily_logs/fail_logs/recent_logs. Primary key
                          is the filename, not (kind, date_key) — a
                          calendar day can have more than one sync log
-                         (Timo correction, NOTES_v1.7.1_session2.md).
-                         No delta trigger via mcp_health_days — a log's
+                         (see NOTES_v1.7.1_session2.md). No delta
+                         trigger via mcp_health_days — a log's
                          filename-date is the sync timestamp, not
                          necessarily the archived day it reports on
-                         (a recheck on 2026-08-27 for an archived day
-                         from 2026-07-15 produces a log file dated
-                         2026-08-27) — handled like Form B instead,
-                         full filename diff on every sync via
+                         (a recheck for an archived day from months
+                         earlier still produces a log file dated
+                         today) — handled like Form B instead, full
+                         filename diff on every sync via
                          maps/mcp_map.py's list_*_log_filenames().
 
 All timestamps stored as the ISO strings the archive itself already
@@ -101,6 +96,8 @@ uses (quality_log.json's last_attempt, source_api_log.json's
 fetched_at) — no reformatting, so a stored compare_value can be
 string-compared directly against a freshly-read one without a parse
 step on either side.
+
+Entstehungsgeschichte: siehe CHANGELOG.md v1.7.1.
 """
 
 import json
@@ -124,6 +121,7 @@ def _connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=10000")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -214,12 +212,40 @@ _SCHEMA_STATEMENTS = [
         hash TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS mcp_field_registry (
+        domain TEXT PRIMARY KEY,
+        fields_json TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS mcp_health_baselines (
+        date TEXT NOT NULL,
+        field TEXT NOT NULL,
+        baseline_avg REAL,
+        ref_low REAL,
+        ref_high REAL,
+        anomaly_flag INTEGER,
+        PRIMARY KEY (date, field)
+    )
+    """,
+    # v1.7.8.1 — DIARY, REMOVABLE. One row per diary day, only while "Diary in MCP" is on: the content
+    # hash of the day file (SHA-256 of its bytes, the delta gate like mcp_raw_day_hashes) and the payload
+    # (note, entries, definitions — never the "history" of a day). Derived data: the diary files stay the
+    # one truth, nothing flows back.
+    """
+    CREATE TABLE IF NOT EXISTS mcp_diary_days (
+        date TEXT PRIMARY KEY,
+        hash TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+    )
+    """,
 ]
 
 
 def init_db() -> None:
     """
-    Creates all seven tables if they do not already exist. Idempotent —
+    Creates all twelve tables if they do not already exist. Idempotent —
     safe to call on every mcp_server.py boot, not just the first ever
     run. Does not populate any table; that is sync_all()'s job
     (clients/mcp_update.py).
@@ -278,14 +304,14 @@ def get_context_day_state(day: str) -> dict | None:
     sources (weather/pollen/brightsky/airquality) had actually
     delivered data for that day — a source outage on sync day
     permanently froze the gap. This function exposes which sources are
-    "complete" (delivered real data — Timo's stricter definition:
+    "complete" (delivered real data — the maintainer's stricter definition:
     "vollständig = alle vier Quellen haben Daten geliefert") versus
     merely "attempted" (queried at least once, whether or not it
     returned data) — the distinction _sync_context_days() needs to
     decide, per missing source, whether this is the first retry
     (worth trying again) or the second (accept as permanently empty,
     see clients/mcp_update.py::_sync_context_days()'s own docstring
-    for the one-retry-then-accept reasoning Timo confirmed).
+    for the one-retry-then-accept reasoning the maintainer confirmed).
     """
     conn = get_connection()
     row = conn.execute(
@@ -379,6 +405,197 @@ def get_day_status(day: str) -> dict | None:
     if row is None:
         return None
     return {"quality": row["quality"], "context": row["context"], "fit": row["fit"]}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Field Registry — mcp_field_registry (v1.7.1.17)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def get_registered_fields(domain: str) -> set[str] | None:
+    """Returns the field set stored for this domain at the last sync,
+    or None if the domain has never been registered at all (fresh DB
+    or brand-new domain — distinct from "registered with an empty
+    set"). domain is "health" or "context:<source>"."""
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT fields_json FROM mcp_field_registry WHERE domain = ?", (domain,)
+    ).fetchone()
+    return set(json.loads(row["fields_json"])) if row is not None else None
+
+
+def set_registered_fields(domain: str, fields: set[str]) -> None:
+    """Inserts or replaces the stored field set for one domain."""
+    conn = get_connection()
+    conn.execute(
+        """
+        INSERT INTO mcp_field_registry (domain, fields_json)
+        VALUES (?, ?)
+        ON CONFLICT(domain) DO UPDATE SET fields_json = excluded.fields_json
+        """,
+        (domain, json.dumps(sorted(fields))),
+    )
+    conn.commit()
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Baseline/Anomaly — mcp_health_baselines (v1.7.5 Block A)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def upsert_health_baseline(day: str, field: str, baseline_avg: float | None,
+                            ref_low: float | None, ref_high: float | None,
+                            anomaly_flag: bool | None) -> None:
+    """Inserts or replaces one (day, field) baseline/anomaly entry.
+    Called unconditionally for every (day, field) pair the pauschal
+    140-day recompute touches on each sync pass — no delta check
+    against a prior value, unlike upsert_health_day()'s compare-value
+    gate. Any of the four value columns may be None (e.g. a field with
+    fewer than BASELINE_DAYS of prior history yet)."""
+    conn = get_connection()
+    conn.execute(
+        """
+        INSERT INTO mcp_health_baselines
+            (date, field, baseline_avg, ref_low, ref_high, anomaly_flag)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(date, field) DO UPDATE SET
+            baseline_avg = excluded.baseline_avg,
+            ref_low = excluded.ref_low,
+            ref_high = excluded.ref_high,
+            anomaly_flag = excluded.anomaly_flag
+        """,
+        (day, field, baseline_avg, ref_low, ref_high,
+         None if anomaly_flag is None else int(anomaly_flag)),
+    )
+    conn.commit()
+
+
+def get_health_baselines_range(date_from: str, date_to: str,
+                                field: str | None = None) -> dict:
+    """
+    Reads mcp_health_baselines for every day in [date_from, date_to],
+    reassembled into a get_health_range()-compatible per-field shape:
+    {"health_baselines": {field: {"values": [{"date", "baseline_avg",
+    "ref_low", "ref_high", "anomaly_flag"}, ...]}, ...}, "_meta": {...}}.
+    field optionally narrows to one field, same filter convention as
+    get_health_range(). A day/field never computed (e.g. outside the
+    pauschal 140-day recompute window, or not yet synced at all)
+    contributes no entry — not an error, same "not yet written"
+    principle every other range reader in this module already uses.
+    """
+    conn = get_connection()
+    query = ("SELECT date, field, baseline_avg, ref_low, ref_high, anomaly_flag "
+              "FROM mcp_health_baselines WHERE date BETWEEN ? AND ?")
+    params: list = [date_from, date_to]
+    if field is not None:
+        query += " AND field = ?"
+        params.append(field)
+    rows = conn.execute(query, params).fetchall()
+
+    by_field: dict[str, dict] = {}
+    for row in rows:
+        entry = by_field.setdefault(row["field"], {"values": []})
+        entry["values"].append({
+            "date": row["date"],
+            "baseline_avg": row["baseline_avg"],
+            "ref_low": row["ref_low"],
+            "ref_high": row["ref_high"],
+            "anomaly_flag": None if row["anomaly_flag"] is None else bool(row["anomaly_flag"]),
+        })
+
+    return {
+        "health_baselines": by_field,
+        "_meta": _build_range_meta(date_from, date_to),
+    }
+
+
+def reset_health_sync_state() -> None:
+    """Sets last_attempt_synced to NULL for every row in
+    mcp_health_days, forcing a resync of every day on the next
+    sync_all() pass without deleting the rows themselves.
+    get_health_compare_value() never returns None from the live
+    archive (see its own docstring), so a NULL cached value reliably
+    mismatches on the next comparison."""
+    conn = get_connection()
+    conn.execute("UPDATE mcp_health_days SET last_attempt_synced = NULL")
+    conn.commit()
+
+
+def reset_context_source(source: str) -> None:
+    """Removes `source` from complete_sources_json and
+    attempted_sources_json in every row of mcp_context_days, forcing
+    _sync_context_days() to re-query that source for every day on the
+    next pass — same read-modify-write loop as the existing Context
+    helpers (get_context_day_state()/upsert_context_day())."""
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT date, complete_sources_json, attempted_sources_json FROM mcp_context_days"
+    ).fetchall()
+    for row in rows:
+        complete = set(json.loads(row["complete_sources_json"]))
+        attempted = set(json.loads(row["attempted_sources_json"]))
+        if source not in complete and source not in attempted:
+            continue
+        complete.discard(source)
+        attempted.discard(source)
+        conn.execute(
+            """
+            UPDATE mcp_context_days
+            SET complete_sources_json = ?, attempted_sources_json = ?
+            WHERE date = ?
+            """,
+            (json.dumps(sorted(complete)), json.dumps(sorted(attempted)), row["date"]),
+        )
+    conn.commit()
+
+
+def invalidate_context_day(day: str, sources: set[str]) -> None:
+    """Removes the given sources from complete_sources_json,
+    attempted_sources_json, AND payload_json for one day — finer-grained
+    sibling of reset_context_source() above (that one clears a source
+    across every day; this one clears every given source for one day,
+    v1.7.2.3 — used by mcp_update.py::sync_all() to consume
+    context_silo_repair.py's pending-resync marker, see
+    PROTOKOLL_experiment.md Baustein 5). No-op if the day has no row
+    yet — nothing to invalidate, _sync_context_days() queries a
+    never-seen day fresh regardless.
+
+    v1.7.2.3 correction (2026-09-20, maintainer): payload_json deletion added
+    — the original version only cleared the two bookkeeping sets and
+    left payload_json's stale values in place. That was silently wrong:
+    get_context_range() (what query_context(), the actual LLM-facing MCP
+    tool, calls for every request today — _route_query() is hard-pinned
+    to "sqlite", the live branch is unreachable placeholder code) reads
+    payload_json directly and has no concept of complete_sources at all.
+    A query landing between this call and _sync_context_days()
+    successfully re-fetching the source moments later would have
+    silently returned the OLD, now-known-wrong value as if it were
+    current — exactly the "part A already New York, part B still
+    Herford" contradiction the maintainer flagged. Deleting the payload here means
+    that window returns "no data for this source" instead — an honest
+    gap, not a wrong answer presented as a real one. If the re-fetch
+    that follows in the same sync_all() pass fails, the source stays
+    correctly absent rather than reverting to stale data."""
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT payload_json, complete_sources_json, attempted_sources_json "
+        "FROM mcp_context_days WHERE date = ?",
+        (day,),
+    ).fetchone()
+    if row is None:
+        return
+    payload = json.loads(row["payload_json"])
+    for source in sources:
+        payload.pop(source, None)
+    complete = set(json.loads(row["complete_sources_json"])) - sources
+    attempted = set(json.loads(row["attempted_sources_json"])) - sources
+    conn.execute(
+        """
+        UPDATE mcp_context_days
+        SET payload_json = ?, complete_sources_json = ?, attempted_sources_json = ?
+        WHERE date = ?
+        """,
+        (json.dumps(payload), json.dumps(sorted(complete)), json.dumps(sorted(attempted)), day),
+    )
+    conn.commit()
 
 
 # Shared by get_health_range()/get_context_range() (v1.7.1.1, Ziel 1/2) —
@@ -627,6 +844,106 @@ def get_context_range(date_from: str, date_to: str,
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  Gap Detection — mcp_structured_logs (health) / mcp_context_days (context)
+#  (v1.7.5 Block A)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _date_range(date_from: str, date_to: str) -> list[str]:
+    """Every ISO date string in [date_from, date_to], inclusive —
+    shared by both gap helpers below so a day with no cache row at all
+    (not just a cached-but-failed day) is still considered, same
+    principle get_raw_range()'s own day-by-day loop already uses."""
+    import datetime as _dt
+    start = _dt.date.fromisoformat(date_from)
+    stop = _dt.date.fromisoformat(date_to)
+    days = []
+    cur = start
+    while cur <= stop:
+        days.append(cur.isoformat())
+        cur += _dt.timedelta(days=1)
+    return days
+
+
+def _compute_health_gaps(date_from: str, date_to: str) -> list[str]:
+    """A health day is a gap if it has no quality_log entry at all
+    (never synced) or its cached quality is "failed" (synced, no
+    usable data) — QUALITY_RANK's own lowest rank
+    (garmin/quality/_maint.py). Deliberately NOT based on
+    context_silo_check.py's file-existence mechanism — that module is
+    Context-domain-specific (checks context_data/ files on disk) and
+    has no Health equivalent; this reuses the already-cached
+    quality_log data instead, no new data source needed."""
+    entries = get_structured_log_range("quality_log", date_from, date_to)
+    quality_by_date = {e["date"]: e.get("quality") for e in entries}
+    return [
+        day for day in _date_range(date_from, date_to)
+        if quality_by_date.get(day) in (None, "failed")
+    ]
+
+
+def _compute_context_gaps(date_from: str, date_to: str) -> list[str]:
+    """A context day is a gap if it has no mcp_context_days row at all
+    (never synced) or its attempted_sources set is empty (synced, but
+    nothing was ever queried for that day) — reuses the per-day
+    completeness bookkeeping the v1.7.1.1 context-completeness fix
+    already introduced (see get_context_day_state()'s docstring),
+    rather than a second, independent gap mechanism."""
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT date, attempted_sources_json FROM mcp_context_days "
+        "WHERE date BETWEEN ? AND ?",
+        (date_from, date_to),
+    ).fetchall()
+    attempted_by_date = {
+        row["date"]: json.loads(row["attempted_sources_json"]) for row in rows
+    }
+    return [
+        day for day in _date_range(date_from, date_to)
+        if not attempted_by_date.get(day)
+    ]
+
+
+def get_gaps_range(domain: str, date_from: str, date_to: str) -> dict:
+    """
+    Single entry point for the gaps() MCP tool — mirrors
+    get_metadata_range()'s "one routing function, caller doesn't need
+    to know the per-domain mechanism" principle. "health" and
+    "context" each have a cheap, already-cached-data-only gap
+    computation (see the two private helpers above); "fit" degrades
+    the same way every other FIT-domain read in this codebase does
+    (gateway_map._DOMAIN_BROKERS['fit': None] stub pattern) — empty
+    result plus an explicit "domain not yet available" error, not a
+    crash.
+
+    Returns:
+        {"gaps": list[str], "_meta": {...}} for "health"/"context",
+        {"gaps": [], "error": "domain not yet available", "_meta": {...}}
+        for "fit".
+
+    Raises:
+        ValueError: if domain is not one of the three known domains —
+                    same caller-error principle as get_metadata_range().
+    """
+    if domain == "health":
+        gap_dates = _compute_health_gaps(date_from, date_to)
+    elif domain == "context":
+        gap_dates = _compute_context_gaps(date_from, date_to)
+    elif domain == "fit":
+        return {
+            "gaps": [],
+            "error": "domain not yet available",
+            "_meta": _build_range_meta(date_from, date_to),
+        }
+    else:
+        raise ValueError(f"Unknown domain {domain!r} — expected 'health', 'context', or 'fit'")
+
+    return {
+        "gaps": gap_dates,
+        "_meta": _build_range_meta(date_from, date_to),
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  Form B — mcp_snapshots
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -808,7 +1125,7 @@ def get_recent_log_range(kind: str, date_from: str, date_to: str) -> list[dict]:
 # of truth for which of the two metadata read functions a given kind
 # goes through, mirroring gateway_map.py's own _DATE_FILTERABLE_KINDS
 # split (same nine kinds, same grouping) rather than re-deriving it
-# independently — Timo, on the drift risk of two independent copies of
+# independently — the maintainer, on the drift risk of two independent copies of
 # the same classification: "man müsste vorher nur sauber unterscheiden
 # welche der beiden man für die anfrage nutzen will", resolved by
 # keeping exactly one such table here instead of letting
@@ -906,6 +1223,113 @@ def upsert_raw_day_hash(day: str, hash_value: str) -> None:
     conn.commit()
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  Diary — mcp_diary_days (v1.7.8.1, DIARY — REMOVABLE) and the whole-cache reset
+# ══════════════════════════════════════════════════════════════════════════════
+
+def clear_all() -> None:
+    """
+    Empties EVERY table of the cache (rows only; the tables stay) — the rebuild of the whole cache that
+    clients/mcp_update.py asks for when the diary opt-in switch changes or a cached diary day has no
+    readable file any more. The next sync_all() pass fills it again from the archive.
+
+    Deleted pages are overwritten (PRAGMA secure_delete) and the write-ahead log is truncated, so text of
+    the diary that was in the cache is not left behind in the free pages of mcp_cache.db or in
+    mcp_cache.db-wal. Nothing outside the cache is touched; the connection stays open (the file is not
+    deleted: mcp_sql keeps one connection for the whole process).
+    """
+    conn = get_connection()
+    tables = [
+        row["name"] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'mcp\\_%' ESCAPE '\\'"
+        ).fetchall()
+    ]
+    conn.execute("PRAGMA secure_delete = ON")
+    try:
+        for table in tables:
+            conn.execute(f"DELETE FROM {table}")
+        conn.commit()
+    finally:
+        conn.execute("PRAGMA secure_delete = OFF")
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def get_diary_hashes() -> dict[str, str]:
+    """{date: content hash} of every diary day in the cache — what clients/mcp_update.py compares the
+    hashes of the day files with."""
+    conn = get_connection()
+    return {row["date"]: row["hash"]
+            for row in conn.execute("SELECT date, hash FROM mcp_diary_days").fetchall()}
+
+
+def upsert_diary_day(day: str, hash_value: str, payload: dict) -> None:
+    """Inserts or replaces one diary day: its content hash and its payload ({"note", "entries",
+    "definitions"}). A changed day replaces its row, so text that was taken out of a day is gone from the
+    cache with it."""
+    conn = get_connection()
+    conn.execute(
+        """
+        INSERT INTO mcp_diary_days (date, hash, payload_json)
+        VALUES (?, ?, ?)
+        ON CONFLICT(date) DO UPDATE SET
+            hash = excluded.hash,
+            payload_json = excluded.payload_json
+        """,
+        (day, hash_value, json.dumps(payload)),
+    )
+    conn.commit()
+
+
+def get_diary_range(date_from: str, date_to: str) -> dict:
+    """
+    The diary of [date_from, date_to] from the cache, in the shape the export reader and the later MCP
+    tools use: {"diary": {"fields": [...], "days": [{"date", "note", "entries", "definitions"}, ...]},
+    "_meta": ...}. "fields" is the field list the last sync stored (snapshot "diary_fields", [] before the
+    first one), "days" the cached days in date order; a day without a note and without entries does not
+    exist in the diary and so not here. Nothing is read from the archive.
+    """
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT date, payload_json FROM mcp_diary_days WHERE date >= ? AND date <= ? ORDER BY date",
+        (date_from, date_to),
+    ).fetchall()
+    days = []
+    for row in rows:
+        payload = json.loads(row["payload_json"])
+        days.append({"date": row["date"], **payload})
+    stored = get_snapshot("diary_fields")
+    fields = stored.get("fields", []) if isinstance(stored, dict) else []
+    return {"diary": {"fields": fields, "days": days}, "_meta": _build_range_meta(date_from, date_to)}
+
+
+def get_diary_fields() -> dict:
+    """
+    The field list of the diary and the span of the cached days, for the MCP tools:
+    {"fields": [...], "first_day": str | None, "last_day": str | None, "days": int}.
+    "fields" is the list the last sync stored (snapshot "diary_fields": [] before the first one), as the diary
+    keeps it: definition (name, set, with_time, values, maps_to) plus key, favorite, archived. "days" counts the
+    cached days (days with a note or an entry).
+    """
+    conn = get_connection()
+    stored = get_snapshot("diary_fields")
+    fields = stored.get("fields", []) if isinstance(stored, dict) else []
+    row = conn.execute("SELECT MIN(date) AS first_day, MAX(date) AS last_day, COUNT(*) AS n FROM mcp_diary_days").fetchone()
+    return {"fields": fields, "first_day": row["first_day"], "last_day": row["last_day"], "days": row["n"]}
+
+
+def get_diary_notes() -> list[tuple[str, str]]:
+    """[(date, note), ...] of every cached day with a non-empty note, newest first — what the MCP tool
+    search_diary_notes searches."""
+    conn = get_connection()
+    rows = conn.execute("SELECT date, payload_json FROM mcp_diary_days ORDER BY date DESC").fetchall()
+    notes = []
+    for row in rows:
+        note = json.loads(row["payload_json"]).get("note", "")
+        if isinstance(note, str) and note.strip():
+            notes.append((row["date"], note))
+    return notes
+
+
 def get_pending_raw_fields(day: str) -> set[str]:
     """Returns every field name for this day currently marked
     recheck=1 in mcp_raw_fields — the exact set clients/mcp_update.py
@@ -941,7 +1365,7 @@ def upsert_raw_field(day: str, field: str, payload: dict | None,
     this day (not an error — see garmin_health_map.get_raw()'s own
     "raw is None" convention). recheck/attempts/last_attempt follow
     the same naming convention as garmin_quality.py's quality_log
-    entries (Timo's explicit reference point, NOTES_v1.7.1.1_session2.md)
+    entries (the maintainer's explicit reference point, NOTES_v1.7.1.1_session2.md)
     — deliberately reimplemented here rather than imported, since
     clients/ must not gain a dependency on garmin/quality/ (bindable
     architecture decision, same session)."""
@@ -977,7 +1401,7 @@ def get_raw_fields_for_day(day: str) -> dict[str, dict | None]:
     }
 
 
-def get_raw_range(date_from: str, date_to: str) -> dict:
+def get_raw_range(date_from: str, date_to: str, field: str | None = None) -> dict:
     """
     Reads mcp_raw_fields + mcp_raw_day_hashes for every day in
     [date_from, date_to] and reassembles a query_raw()-compatible
@@ -1004,7 +1428,7 @@ def get_raw_range(date_from: str, date_to: str) -> dict:
     matching query_raw()'s own contract. Uses the shared
     _build_range_meta() helper (defined above get_health_range(),
     v1.7.1.1 Ziel 1/2) rather than its own local copy — unified here
-    (v1.7.1.1 Ziel 1/2 follow-up, Timo: "wenn man das sicher
+    (v1.7.1.1 Ziel 1/2 follow-up, Maintainer: "wenn man das sicher
     vereinheitlichen kann sollte man das machen sonst driftet das
     später auseinander") after get_health_range()/get_context_range()
     introduced a byte-identical construction; both call sites need the
@@ -1017,6 +1441,12 @@ def get_raw_range(date_from: str, date_to: str) -> dict:
     into maps/'s internals (same architecture boundary that already
     keeps this module's recheck/attempts convention independent of
     garmin/quality/'s, see upsert_raw_field()'s docstring).
+
+    field: v1.7.5.2 addition — when given, only this one raw field is
+    assembled and returned (exact match, no near-match resolution here;
+    query_raw() resolves the name before calling), same filtering
+    principle as get_health_range()/get_context_range(). None (the
+    default) returns every cached raw field, as before.
     """
     import datetime as _dt
 
@@ -1032,10 +1462,12 @@ def get_raw_range(date_from: str, date_to: str) -> dict:
 
     by_field: dict[str, dict] = {}
     for day_str, day_fields in fields_by_date.items():
-        for field, payload in day_fields.items():
-            by_field.setdefault(field, {"values": [], "source_resolution": "raw"})
+        for field_name, payload in day_fields.items():
+            if field is not None and field_name != field:
+                continue
+            by_field.setdefault(field_name, {"values": [], "source_resolution": "raw"})
             raw_value = payload["raw"] if isinstance(payload, dict) and "raw" in payload else payload
-            by_field[field]["values"].append({"date": day_str, "raw": raw_value})
+            by_field[field_name]["values"].append({"date": day_str, "raw": raw_value})
 
     return {
         "health": by_field,

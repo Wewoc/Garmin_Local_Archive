@@ -3,7 +3,8 @@
 # Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
-garmin_personal_orchestrator.py — the Personal API run (v1.7.9.3, block P2c-2b-2; the finish step v1.7.9.4, block P3c-2c)
+garmin_personal_orchestrator.py — the Personal API run (v1.7.9.3, block P2c-2b-2; the finish step v1.7.9.4, block P3c-2c;
+the backup step v1.7.9.5, block P4a-2b)
 
 One run of Build B: which days, connect, the loop over the days, the finish step (summary/, quality-log entries and
 marks), the result and the exit code. A thin orchestrator over shared leaf modules; there is no branch in the collector's main().
@@ -14,7 +15,8 @@ Nothing here is wired to the app or to a process start yet (P6.5): no sys.exit, 
 run_personal() never raises an Exception: every failure ends in the result (exit_code, stop_reason, message).
 This holds for a valid stop_event (None, or an object with a callable is_set()): an is_set() that itself raises is
 not caught, it leaves run_personal after the connection is closed and the finish step has run, like a
-BaseException (KeyboardInterrupt).
+BaseException (KeyboardInterrupt). The one exception: during the backup step (9) the same is_set() is the stop check of
+the backup, which counts an Exception of it as a failure of its part (see the limits).
 
 Steps
 -----
@@ -64,6 +66,16 @@ Steps
     out: nothing is made, not even the summary/ files, the days stay pending for the next run, the log is written
     about loudly and had_errors is set (decision E8). summary/ is written only for a day that has none (E9). A failure
     of the step (an exception, a save that fails) sets had_errors and hides nothing else.
+ 9. Last of all (v1.7.9.5, P4a-2b), after the connection is closed and the finish step has run: the backup of the Personal
+    store (garmin_backup_personal.backup_all: the day files of personal/raw and personal/source and the counter file;
+    it looks first and works only when something is missing or changed). It runs on every end of the run except a start
+    error (exit 1): after a normal end, an empty range or nothing to fetch, a failed connect, a stop error, the abort after
+    three days, a stop by the user and a KeyboardInterrupt in the loop. The stop check handed to it is stop_event.is_set
+    (None without an event): a stop by the user ends the backup quietly (ok stays True, stopped is True), a stop by the key,
+    Garmin or the call budget does not set the event, the backup runs (it makes no API call). Non-fatal: a backup that is
+    not ok is one warning and the field `backup`; the exit code and had_errors do not change (the data is stored, the next
+    run or the sync start of the collector, step 3g-2, makes it good). Whether a failed backup is an error of the session
+    log is left to the entry point (P6.5).
 
 Exit codes: 0 the run ended normally (also with problems on single days, like the collector; also a stop by the user
 and an empty date range), 1 the start failed (nothing was fetched), 2 a stop by the key, Garmin or the call budget,
@@ -74,11 +86,12 @@ Result (dict): exit_code, stop_reason (None, "config", "connect", "key", "rate_l
 given_up_before (days left out because they are given up), processed, stored, empty, endpoint_failed, write_failed,
 errors, given_up_now (days that reached the limit in this run), counter_unwritable, stored_incomplete (stored although
 an endpoint failed), finish (the counts of garmin_personal_finish.apply_personal: summaries, entries, existing, marked,
-no_entry, failed_days, skipped; None when the step did not run or had nothing to do), finish_saved (None: nothing to save
+caught_up, no_entry, failed_days, skipped; None when the step did not run or had nothing to do), finish_saved (None: nothing to save
 or not run, True, False: the log was not usable, the step failed or the log could not be saved), had_errors (errors, days
 the store refused, counters that could not be written, a finish step that failed or was left out, days the finish step
 could not enter), had_incomplete (days with a failed endpoint, stored or not): what the session log of the collector keeps as
-"had errors" and "had incomplete" (the entry point of P6.5 uses them the same way).
+"had errors" and "had incomplete" (the entry point of P6.5 uses them the same way). backup: None when the step did not run (a start
+error), otherwise {"ok": bool, "stopped": bool} (only these two, no counts and no error text: the module logs them).
 
 Known limits (decided with the maintainer on 2026-12-06)
 -------------------------------------------------------
@@ -90,8 +103,8 @@ Known limits (decided with the maintainer on 2026-12-06)
    many such days as the budget (GARMIN_MAX_DAYS_PER_SESSION, 30 by default) the older days are never reached. The result
    shows it (waiting, had_errors, had_incomplete); a counter for such days is left to P4/P5.
  - A hard abort (power loss) loses the entries and marks of the run's days; the days stay stored. A day that has no
-   summary/ or no entry is finished again by the next run; a mark that is missing on a day that has an entry belongs
-   to the silo check (P4).
+   summary/ or no entry is finished again by the next run; a mark that is missing on a day that has an entry is made
+   good by the next finish step (catch-up, P4d-1).
  - A quality log that the loader restored from a backup says "log unreadable" and stays closed to this step until
    another program has saved it (decision E8). The same holds for a file that reads as empty.
  - A summary/ file that exists is never made again here (E9): a day whose summary/ was made from the bulk aggregates
@@ -103,6 +116,9 @@ Known limits (decided with the maintainer on 2026-12-06)
    pipelines" in GLA_GUIDELINES.md (not yet done, decided with the maintainer on 2026-12-06).
  - The quality log is read at the start and at the end only: a collector in another process that keeps the log in
    memory can overwrite a mark that was set in between.
+ - After a stop by the user the backup (step 9) does nothing that is missing: a day stored in that run has no copy until the
+   next run or the next sync start of the collector. A stop_event whose is_set() raises an Exception is counted by the
+   backup as a failure of its part (backup ok False), it is not raised; a BaseException leaves run_personal.
 
 Nothing in a log line or in the result is a value of a day, the key or a token: days, counts, fixed words and the
 fixed texts of the access module.
@@ -112,6 +128,7 @@ import copy
 import logging
 from datetime import date, timedelta
 
+import garmin_backup_personal as bkp
 import garmin_bulk_writer as bulk
 import garmin_config as cfg
 import garmin_personal_api as papi
@@ -150,6 +167,8 @@ _TXT_NOTHING = "Nothing to fetch"
 _TXT_USER = "Stopped by the user"
 _TXT_OUTAGE = "Aborted: {n} days in a row without a usable answer (all endpoints failed)"
 _TXT_ERRORS = "Aborted: {n} days in a row ended with an error"
+_TXT_BACKUP_NOT_OK = "Personal backup: not everything could be backed up (see the lines above) — tried again at the next run"
+_TXT_BACKUP_FAILED = "Personal backup failed ({kind})"
 
 _STOP_REASONS = (
     (papi.PersonalKeyError, "key"),
@@ -169,7 +188,7 @@ def _new_result() -> dict:
         "selected": 0, "waiting": 0, "given_up_before": 0,
         "processed": 0, "stored": 0, "empty": 0, "endpoint_failed": 0, "write_failed": 0, "errors": 0,
         "given_up_now": 0, "counter_unwritable": 0, "stored_incomplete": 0,
-        "finish": None, "finish_saved": None, "had_errors": False, "had_incomplete": False,
+        "finish": None, "finish_saved": None, "had_errors": False, "had_incomplete": False, "backup": None,
     }
 
 
@@ -360,7 +379,7 @@ def _finish(result: dict, stored: list) -> None:
         log.error("  The quality log could not be saved (the entries and marks of this run are lost; the days are stored)")
     else:
         log.info(f"  Finish: {counts['summaries']} summary file(s), {counts['entries']} entry(ies) made, "
-                 f"{counts['marked']} day(s) marked, {counts['failed_days']} day(s) failed")
+                 f"{counts['marked']} day(s) marked, {counts.get('caught_up', 0)} made good, {counts['failed_days']} day(s) failed")
 
 
 def _flags(result: dict) -> None:
@@ -368,6 +387,22 @@ def _flags(result: dict) -> None:
     result["had_errors"] = bool(result["errors"] or result["write_failed"] or result["counter_unwritable"]
                                 or result["finish_saved"] is False or (result["finish"] or {}).get("failed_days"))
     result["had_incomplete"] = bool(result["endpoint_failed"] or result["stored_incomplete"])
+
+
+def _backup(result: dict, stop_event) -> None:
+    """The backup step (module docstring, step 9): garmin_backup_personal.backup_all with the stop check of the run. Fills
+    result["backup"] with {"ok", "stopped"}; never raises an Exception; no exit code and no had_errors (decision D5)."""
+    should_stop = stop_event.is_set if stop_event is not None else None
+    try:
+        out = bkp.backup_all(should_stop=should_stop)
+        ok, stopped = bool(out.get("ok", False)), bool(out.get("stopped", False))
+    except Exception as e:                                  # noqa: BLE001 — only the type is logged, an error text can carry a path
+        log.warning(f"  {_TXT_BACKUP_FAILED.format(kind=type(e).__name__)}")
+        result["backup"] = {"ok": False, "stopped": False}
+        return
+    result["backup"] = {"ok": ok, "stopped": stopped}
+    if not ok:
+        log.warning(f"  {_TXT_BACKUP_NOT_OK}")
 
 
 def _close(api) -> None:
@@ -397,6 +432,7 @@ def run_personal(stop_event=None) -> dict:
     if days is None:
         if result["exit_code"] == EXIT_OK:                  # nothing to fetch, or an empty range: not a start error
             _finish(result, [])
+            _backup(result, stop_event)
             _flags(result)
         return result
 
@@ -418,6 +454,7 @@ def run_personal(stop_event=None) -> dict:
     finally:
         _close(api)
         _finish(result, stored)
+        _backup(result, stop_event)
 
     _flags(result)
     if not result["message"]:

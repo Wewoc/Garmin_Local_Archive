@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 build.py
@@ -10,11 +10,17 @@ Target layout (what gets distributed):
   /release/
   |-- Garmin_Local_Archive.exe   <- built by this script
   |-- Garmin_Local_Archive.zip   <- release package
+  |-- Garmin_Local_Archive.zip.sha256  <- checksum (v1.7.2.4-Nacherweiterung,
+  |                                        self-update, upload alongside the ZIP)
   |-- scripts/                   <- all .py files (required next to .exe at runtime)
   |   |-- garmin_app.py
   |   |-- garmin/
   |   +-- export/
   +-- info/                      <- README, README_APP docs
+
+ZIP also bundles updater_helper.ps1 flat in its root (v1.7.2.4-
+Nacherweiterung) — the self-update swap helper, same file T3's ZIP
+already ships (compiler/build_standalone.py::build_combined_zip()).
 
 Run from root:
     python build.py
@@ -25,35 +31,23 @@ Targets:
   Target 3 — Standalone: python build_standalone.py   (no Python required)
 """
 
+import hashlib
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import build_manifest as manifest
+import build_venv
 
 APP_NAME = "Garmin_Local_Archive"
 
 SCRIPTS         = manifest.SCRIPTS
-INFO_INCLUDE    = manifest.INFO_INCLUDE_T2
+INFO_INCLUDE    = manifest.INFO_INCLUDE
 SCRIPT_SIGNATURES = {
     **manifest.SCRIPT_SIGNATURES_BASE,
     "garmin_app.py": ["class GarminApp"],
 }
-
-
-def check_dependencies():
-    print("\n[1/4] Checking dependencies ...")
-    for pkg in ("pyinstaller", "keyring", "cryptography"):
-        try:
-            __import__(pkg if pkg != "pyinstaller" else "PyInstaller")
-            import importlib.metadata
-            ver = importlib.metadata.version(pkg)
-            print(f"  ✓ {pkg} {ver} already installed")
-        except (ImportError, Exception):
-            print(f"  Installing {pkg} ...")
-            subprocess.check_call([sys.executable, "-m", "pip", "install", pkg])
-            print(f"  ✓ {pkg} installed")
 
 
 def validate_scripts(root: Path):
@@ -112,7 +106,7 @@ def validate_scripts(root: Path):
     print("  ✓ All scripts and data files present and valid.")
 
 
-def build_exe(root: Path):
+def build_exe(root: Path, venv_python: Path):
     entry_point = root / "garmin_app.py"
     print(f"\n[3/4] Building {APP_NAME}.exe (Target 2 — Python required) ...")
 
@@ -123,7 +117,7 @@ def build_exe(root: Path):
         hidden_args += ["--hidden-import", h]
 
     cmd = [
-        sys.executable, "-m", "PyInstaller",
+        str(venv_python), "-m", "PyInstaller",
         "--onefile",
         "--windowed",
         "--name", APP_NAME,
@@ -141,13 +135,25 @@ def build_exe(root: Path):
 
 
 def build_zip(root: Path):
-    exe      = root / f"{APP_NAME}.exe"
-    zip_path = root / f"{APP_NAME}.zip"
-    info_dir = root / "info"
+    exe           = root / f"{APP_NAME}.exe"
+    zip_path      = root / f"{APP_NAME}.zip"
+    checksum_path = root / f"{APP_NAME}.zip.sha256"
+    helper_ps1    = root / "updater_helper.ps1"
+    info_dir      = root / "info"
 
     print("\n[4/4] Creating release ZIP ...")
+
+    if not helper_ps1.exists():
+        print(f"  ✗ updater_helper.ps1 not found: {helper_ps1}")
+        sys.exit(1)
+
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(exe, f"{APP_NAME}.exe")
+
+        # v1.7.2.4-Nacherweiterung — self-update helper, flat in ZIP root
+        # next to the EXE, same resolution (exe_dir / "updater_helper.ps1")
+        # as build_standalone.py's T3 ZIP already uses.
+        zf.write(helper_ps1, "updater_helper.ps1")
 
         # Entry point
         entry = root / "garmin_app.py"
@@ -195,9 +201,17 @@ def build_zip(root: Path):
                 if f.name in INFO_INCLUDE:
                     zf.write(f, f"info/{f.name}")
 
+    # v1.7.2.4-Nacherweiterung — SHA256 of the finished ZIP, written
+    # alongside it, same format as build_standalone.py's T3 checksum.
+    # updater.prepare_update() refuses to auto-apply an update whose
+    # release doesn't publish this file (fail closed).
+    digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    checksum_path.write_text(digest, encoding="ascii")
+
     print(f"  -> {zip_path}")
-    print(f"  ZIP contents: {APP_NAME}.exe + scripts/ + info/")
-    print(f"  Upload {APP_NAME}.zip to the GitHub release.")
+    print(f"  -> {checksum_path}")
+    print(f"  ZIP contents: {APP_NAME}.exe + updater_helper.ps1 + scripts/ + info/")
+    print(f"  Upload BOTH {APP_NAME}.zip AND {APP_NAME}.zip.sha256 to the GitHub release.")
 
 
 def prepare_scripts_dir(root: Path):
@@ -255,13 +269,13 @@ def main():
 
     root = Path(__file__).parent.parent   # compiler/ → src/
 
-    check_dependencies()
+    venv_python = build_venv.ensure_build_venv(root, step="1/4")
 
     validate_scripts(root)
 
     prepare_scripts_dir(root)
 
-    build_exe(root)
+    build_exe(root, venv_python)
 
     exe = root / f"{APP_NAME}.exe"
     print(f"\n  ✓ Build successful: {exe}")

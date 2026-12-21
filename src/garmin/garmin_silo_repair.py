@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 garmin_silo_repair.py
 
-Silo-Repair — headless-callable core for the four repair paths that
+Silo-Repair — headless-callable core for the five repair paths that
 garmin_silo_check.check_silos() detects.
 
 Extracted from app/panel_archive.py::_on_silo_repair() (v1.6.5.7). The
@@ -33,7 +33,18 @@ Delegation, unchanged in substance from the pre-extraction logic:
        record_attempt() — replaces the former subprocess call to
        export/regenerate_raw.py (v1.6.5.7, sys.executable fix)
   #5 → Path.unlink() (orphan summary)
-  #7 → inline summarize() + write_day()
+  #7 → inline summarize() + write_day(); a day without a raw file but with export
+       data (bulk/aggregates, v1.7.6.1) → writer.rebuild_summary(), summary/ only
+  #8 → (v1.7.6.2) a bulk day file the quality log marks and the store lacks: the copy
+       from backup/bulk (garmin_backup_bulk.read_day_copy) is handed to the bulk writer
+       (import_day_file — it validates and writes atomically); then, for an aggregates
+       file, writer.rebuild_summary(). Runs first, so #3 and #7 see the restored file.
+       No backup copy: "no_backup", nothing else is touched (the summary stays).
+  #9 → (v1.7.6.2) a FIT original an intraday day file names and bulk/source lacks: the copy
+       from backup/bulk/source (garmin_backup_bulk.read_original_copy) goes to the bulk
+       writer (store_original — it checks the bytes against the hash). Runs after #8.
+       (v1.7.6.2.1) the same for a JSON original the backup holds and bulk/source lacks
+       (bulk_json_originals_missing, items marked kind "json"), after the FIT ones.
 
 Public API:
   repair_silos(fresh: dict) -> dict
@@ -42,6 +53,8 @@ Public API:
 import json
 import logging
 
+import garmin_backup_bulk as backup_bulk
+import garmin_bulk_writer as bulk_writer
 import garmin_config as cfg
 import garmin_normalizer as normalizer
 import garmin_quality as quality
@@ -56,7 +69,7 @@ log = logging.getLogger(__name__)
 
 def repair_silos(fresh: dict) -> dict:
     """
-    Repairs the four silo-drift categories reported by
+    Repairs the five silo-drift categories reported by
     garmin_silo_check.check_silos(). Caller must re-scan immediately
     before calling this — never act on stale findings (§9a).
 
@@ -65,7 +78,9 @@ def repair_silos(fresh: dict) -> dict:
     fresh : dict — the return value of check_silos(), consumed as-is.
         Required keys: raw_without_quality, source_without_raw,
         summary_without_raw, raw_without_summary (each a list of
-        date objects).
+        date objects). Optional (v1.7.6.2, read with a default of []):
+        bulk_lost_intraday, bulk_lost_aggregates (dates), bulk_originals_missing
+        (SHA-256 strings), bulk_json_originals_missing (SHA-256 strings, v1.7.6.2.1).
 
     Returns
     -------
@@ -73,15 +88,79 @@ def repair_silos(fresh: dict) -> dict:
       ok      int   — repairs completed (for #1, counts backfilled entries)
       failed  int   — repairs that raised or could not proceed
       items   list  — one dict per processed date/action:
-        category : "1" | "3" | "5" | "7"
-        date     : str (ISO) | None  — None only for #1 (log-wide, not per-day)
+        category : "1" | "3" | "5" | "7" | "8" | "9"
+        date     : str (ISO) | None  — None for #1 (log-wide, not per-day) and #9 (named by "hash")
         status   : "repaired" | "skipped" | "gone" | "no_source" | "backfilled" | "error"
+                   ("error" also means a write that did not happen: garmin_writer.write_day()
+                   returned False — the reason names it, the details are in the log);
+                   #8 and #9 add "no_backup" (no copy in backup/bulk — counts as failed) and
+                   "present" (the file is back by now — not counted)
         ... category/status-specific extra keys (existing, new, label,
-            count, reason)
+            count, reason; #8: kind "intraday" | "aggregates"; #9: hash, and kind "json" for
+            a JSON original (a FIT original has no kind))
     """
     ok = 0
     failed = 0
     items = []
+
+    # ── #8: bulk day file lost → restore from backup/bulk (v1.7.6.2) ───────────
+    # First: a restored aggregates file is what #3 (write_day) and #7 resolve with.
+    # QUALITY_LOCK is not needed: nothing here touches quality_log.json (the marks
+    # are what found the loss, and they stay).
+    for kind, which, dates in (("intraday", "raw", fresh.get("bulk_lost_intraday") or []),
+                               ("aggregates", "aggregates", fresh.get("bulk_lost_aggregates") or [])):
+        for d in dates:
+            date_str = d.isoformat()
+            try:
+                data = backup_bulk.read_day_copy(which, date_str)
+                if data is None:
+                    items.append({"category": "8", "date": date_str, "kind": kind, "status": "no_backup"})
+                    failed += 1
+                    continue
+                result = bulk_writer.import_day_file(kind, date_str, data)
+                if result == bulk_writer.UNCHANGED:
+                    items.append({"category": "8", "date": date_str, "kind": kind, "status": "present"})
+                    continue
+                if result == bulk_writer.KEPT:
+                    raise RuntimeError("the backup copy has a newer schema version than this program knows")
+                if result != bulk_writer.WRITTEN:
+                    raise RuntimeError("the bulk writer refused the backup copy (see the log)")
+                if kind == "aggregates" and not writer.rebuild_summary(date_str):
+                    raise RuntimeError("the file is restored, but the summary could not be made from it (see the log)")
+                items.append({"category": "8", "date": date_str, "kind": kind, "status": "repaired"})
+                ok += 1
+            except Exception as e:
+                items.append({"category": "8", "date": date_str, "kind": kind, "status": "error",
+                              "reason": str(e)})
+                failed += 1
+
+    # ── #9: original missing → restore from backup/bulk/source (v1.7.6.2) ──────
+    # The originals an intraday day was made from (FIT files) and, since v1.7.6.2.1, the JSON files of
+    # the export, named by their SHA-256. store_original() checks the bytes against the hash, so a
+    # wrong copy is refused. FIT first; a JSON original's items carry kind "json".
+    for suffix, kind, key in ((".fit", None, "bulk_originals_missing"),
+                              (".json", "json", "bulk_json_originals_missing")):
+        for file_hash in fresh.get(key) or []:
+            item = {"category": "9", "date": None, "hash": file_hash}
+            if kind:
+                item["kind"] = kind
+            try:
+                data = backup_bulk.read_original_copy(file_hash, suffix)
+                if data is None:
+                    items.append({**item, "status": "no_backup"})
+                    failed += 1
+                    continue
+                result = bulk_writer.store_original(file_hash, data, suffix)
+                if result == bulk_writer.PRESENT:
+                    items.append({**item, "status": "present"})
+                    continue
+                if result != bulk_writer.WRITTEN:
+                    raise RuntimeError("the bulk writer refused the backup copy (see the log)")
+                items.append({**item, "status": "repaired"})
+                ok += 1
+            except Exception as e:
+                items.append({**item, "status": "error", "reason": str(e)})
+                failed += 1
 
     # ── #3: source without raw → regenerate in-process from source/ ───────────
     # In-process (no subprocess/sys.executable) — identical behavior in
@@ -116,7 +195,11 @@ def repair_silos(fresh: dict) -> dict:
                                       "existing": existing_label, "new": new_label})
                         continue
 
-                    writer.write_day(normalized, summary, date_str)
+                    if not writer.write_day(normalized, summary, date_str):
+                        # v1.7.6.1 (F-4): write_day reports a failed write (an I/O error, or an
+                        # aggregates file of the day that cannot be read) by returning False —
+                        # the day is an error then, not "repaired", and gets no log entry.
+                        raise RuntimeError("raw/ and summary/ could not be written (see the log)")
                     # Single continuous QUALITY_LOCK hold for the whole
                     # load-modify-save cycle (v1.6.5.7 precondition finding).
                     # Matches the pattern already used everywhere else in the
@@ -161,11 +244,20 @@ def repair_silos(fresh: dict) -> dict:
         try:
             raw_file = cfg.RAW_DIR / f"garmin_raw_{date_str}.json"
             if not raw_file.exists():
-                items.append({"category": "7", "date": date_str, "status": "gone"})
+                # v1.7.6.1: a day without a raw file but with export data (bulk/aggregates) has
+                # its summary derived from there; with neither it is simply gone.
+                if bulk_writer.load_aggregates(date_str)[0] == "missing":
+                    items.append({"category": "7", "date": date_str, "status": "gone"})
+                    continue
+                if not writer.rebuild_summary(date_str):
+                    raise RuntimeError("the summary could not be derived from the export data of the day")
+                items.append({"category": "7", "date": date_str, "status": "repaired"})
+                ok += 1
                 continue
             raw = json.loads(raw_file.read_text(encoding="utf-8"))
             summary = normalizer.summarize(raw)
-            writer.write_day(raw, summary, date_str)
+            if not writer.write_day(raw, summary, date_str):
+                raise RuntimeError("raw/ and summary/ could not be written (see the log)")      # F-4, v1.7.6.1
             items.append({"category": "7", "date": date_str, "status": "repaired"})
             ok += 1
         except Exception as e:

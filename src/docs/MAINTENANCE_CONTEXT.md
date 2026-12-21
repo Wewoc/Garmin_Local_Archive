@@ -22,17 +22,31 @@ GUI "API Sync" Button
 
 Dashboard specialists
   └── context_map.get(field, date_from, date_to)
-        ├── weather_map.get()           → reads context_data/weather/raw/
-        ├── pollen_map.get()            → reads context_data/pollen/raw/
-        ├── brightsky_map.get()         → reads context_data/brightsky/raw/
-        └── airquality_map.get()        → reads context_data/airquality/raw/
+        ├── weather_map.get()           → reads context_data/weather/summary/    (no raw/)
+        ├── pollen_map.get()            → reads context_data/pollen/summary/     or raw/, by field name
+        ├── brightsky_map.get()         → reads context_data/brightsky/summary/  or raw/, by field name
+        └── airquality_map.get()        → reads context_data/airquality/summary/ or raw/, by field name
 ```
+
+**v1.7.1.11 — two possible read paths per source (except weather).** Which
+folder a `get()` call reads from is decided by the field name itself, not by
+the `resolution` parameter: a `_series`-suffixed field reads `raw/`
+(hourly, timestamped), any other registered field reads `summary/` (daily
+aggregate — the pre-v1.7.1.11 `raw/` meaning, relocated and renamed).
+`weather` is unaffected — it has no `_series` fields and no `raw/` folder,
+Open-Meteo Weather delivers no intraday data.
 
 ### Module ownership
 
 | Module | Sole write authority |
 |---|---|
-| `context_writer.py` | `context_data/` (all subfolders) |
+| `context_writer.py` | `context_data/` (all subfolders — `summary/` and `raw/`, v1.7.1.11); writes through `atomic_io` since v1.7.8.2 (soft `fsync`, five attempts on a locked file), also the pending marker (`write_file`) |
+
+`context_silo_repair.py` (v1.7.2.3) does not own any write path itself —
+it repairs flagged days by calling `context_api.fetch()` +
+`context_writer.write()`/`write_file()`, same as any other caller. This
+keeps the sole-write-authority invariant intact even though the repair
+flow lives outside `context_collector.run()`'s normal loop.
 
 ### Invariants
 
@@ -41,8 +55,12 @@ Dashboard specialists
 - `context_map.py` never calls external APIs directly — reads local files only
 - Plugins contain NO executable logic — metadata only
 - `context_writer.py` is the only module that creates files in `context_data/`
-- `context_api.fetch()` never raises — `OSError` caught in `_fetch_chunk()` (returns `None`); `fetch()` returns empty dict on network failure
+- `context_api.fetch()` never raises — `OSError` caught in `_fetch_chunk()` (returns `None`); `fetch()` returns `{"summary": {}, "raw": {}}` on network failure (v1.7.1.11 — was a bare empty dict before the raw/summary split)
 - `context_collector.run()` never raises — `Exception` caught around fetch+write block (`failed += 1`); always returns a result dict
+- `context_writer.already_written()` is a two-stage check for plugins that declare `RAW_OUTPUT_DIR` (pollen/brightsky/airquality): a day counts as written only if both `summary/` and `raw/` files exist (v1.7.1.11)
+- `context_silo_check.py` never writes files — read-only, mirrors `garmin_silo_check.py`'s Leaf-Node precedent (v1.7.2.3)
+- A `bad_coordinates` finding means the archived *values* are wrong for that location, not just the coordinate label — `context_silo_repair.fix_coordinates()` always does a real re-fetch, never a metadata-only patch (v1.7.2.3)
+- The MCP resync pending marker (`CONTEXT_RESYNC_PENDING_FILE`) is keyed by `(date, source, marked_at)`, not just `(date, source)` — a second repair of the same day before the first has been synced must produce a distinguishable new entry, not be silently deduplicated away (v1.7.2.3, found via a real live-archive round-trip, see `CHANGELOG.md`)
 
 ---
 
@@ -50,7 +68,7 @@ Dashboard specialists
 
 Check and section totals are tracked in `docs/METRICS.md` (`test_local_context.py`) — not restated here to avoid drift. `write_file()` (v1.5.6) is a thin atomic wrapper, tested implicitly via import round-trip; no dedicated section.
 
-**Note on invocation mode:** the `docs/METRICS.md` figure reflects `check()`-based checks inside the numbered sections only, via the plain `python tests/test_local_context.py` invocation. A handful of standalone pytest-style test functions (`test_airquality_plugin_*`, `test_parse_hourly_to_daily_*`) exist after the `summary()` call at file end and run under `pytest tests/test_local_context.py` but not under the plain script invocation — the two invocation modes report different totals. This is unrelated to `docs/METRICS.md` accuracy.
+**airquality_plugin / `_parse_hourly_to_daily` coverage:** sections C and D, `check()`-based like the rest of the file — counted in the normal `docs/METRICS.md` total. (Previously these existed as standalone pytest-style functions placed after the `summary()` call; unreachable under any invocation, since `summary()` calls `sys.exit()` at module level and Python must finish executing the whole module — including that exit — before pytest or the script runner ever sees them. Fixed 2026-09-25, see `changelog/anchor_delivery_testsuite-rework-a2-dead-tests.md`.)
 
 
 ```bash
@@ -74,10 +92,14 @@ After any change to: `context_collector`, `context_api`, `context_writer`, `weat
 11. `context_map` — routing to all three sources, unknown field returns `{}`, `list_sources()`, `list_fields()` for all sources
 12. `context_collector` — CSV helpers: `_ensure_csv()`, `_load_csv()`, `_build_location_map()`, `_split_into_segments()`; malformed CSV row skipped
 13. `context_collector` — `run()` with mocked archive + network for all three plugins, skip on second run, stop event, no-location error, empty archive error, network error → dict returned
+14. `context_collector._consume_context_resync_ack()` (v1.7.2.3) — ack/pending comparison by `(date, source, marked_at)`, marker cleared once fully acked, no-op when no marker exists; **14i** regression: a stale ack entry with an old `marked_at` must not remove a freshly re-marked pending entry
+15. `context_silo_check.check_context_archive()` (v1.7.2.3) — missing-day detection, coordinate plausibility (haversine) against configured location, default-radius edge cases, malformed/missing CSV entries
+16. `context_silo_repair.fix_coordinates()` (v1.7.2.3) — real re-fetch via mocked network, `marked_at` set on first repair and changed on a repeat repair of the same day
 
 **Section B — `garmin_backup` (v1.5.1+, extended v1.5.4.3):**
 - backup_raw, consolidate, backup_quality_log, restore, check_raw_integrity, restore_raw_days, _zip_contains
 - **v1.5.4.3 additions:** `backfill_raw` Bug 1: ZIP exists but file missing → still copied; `check_raw_backfill_needed` Bug 2: same guard → count correctly > 0; `_consolidate_raw_months` Bug 3: ZIP + directory coexist → files appended, directory removed
+- **v1.7.5.6 additions** (`test_local_context.py` Section B): `backup_raw` of a day in a completed month is consolidated into the monthly ZIP right away (before: the file stayed in the month folder); the "current month not zipped" check uses its own open month (2024-04). The new backup-refresh checks live in `test_backup.py` (4f3/4f4)
 
 ### What is NOT tested
 
@@ -87,7 +109,7 @@ After any change to: `context_collector`, `context_api`, `context_writer`, `weat
 
 ### When to run
 
-After any change to: `context_collector`, `context_api`, `context_writer`, `weather_plugin`, `pollen_plugin`, `brightsky_plugin`, `airquality_plugin`, `weather_map`, `pollen_map`, `brightsky_map`, `airquality_map`, `context_map`, or context-related constants in `garmin_config`.
+After any change to: `context_collector`, `context_api`, `context_writer`, `weather_plugin`, `pollen_plugin`, `brightsky_plugin`, `airquality_plugin`, `weather_map`, `pollen_map`, `brightsky_map`, `airquality_map`, `context_map`, `context_silo_check`, `context_silo_repair`, or context-related constants in `garmin_config`.
 
 ---
 
@@ -195,10 +217,13 @@ All APIs are free for non-commercial use with no authentication. `context_api.py
 
 ### No data returned for a date
 
-1. Check if file exists in the relevant source folder:
-   - `context_data/weather/raw/weather_YYYY-MM-DD.json`
-   - `context_data/pollen/raw/pollen_YYYY-MM-DD.json`
-   - `context_data/brightsky/raw/brightsky_YYYY-MM-DD.json`
+1. Check if file exists in the relevant source folder — `summary/` for a
+   daily field, `raw/` for a `_series` field (v1.7.1.11 — weather has no
+   `raw/`):
+   - `context_data/weather/summary/weather_YYYY-MM-DD.json`
+   - `context_data/pollen/summary/pollen_YYYY-MM-DD.json` or `pollen/raw/pollen_YYYY-MM-DD.json`
+   - `context_data/brightsky/summary/brightsky_YYYY-MM-DD.json` or `brightsky/raw/brightsky_YYYY-MM-DD.json`
+   - `context_data/airquality/summary/airquality_YYYY-MM-DD.json` or `airquality/raw/airquality_YYYY-MM-DD.json`
 2. If missing: run API Sync — check for location configured (not 0.0/0.0)
 3. Check `local_config.csv` for the date range — correct coordinates?
 4. For Brightsky: location must be within Germany bounding box (lat 47.2–55.1, lon 5.8–15.1) — outside this range, `brightsky_plugin` is skipped automatically and a log entry is written
@@ -217,3 +242,19 @@ Two possible causes:
 ### Wrong coordinates for a date
 
 Edit `local_config.csv` — add or update the row covering that date range. Delete the affected files in `context_data/` and re-run API Sync to refetch with correct coordinates.
+
+### Context-Check (v1.7.2.3)
+
+A day the Context-Check flags under `bad_coordinates` is not a display
+glitch — the archived values themselves were fetched at the wrong
+location. Use Data Collection → Context-Check → 🔧 Fix, either paste a
+Google Maps link (parsed via `_MAPS_URL_RE`) or use each finding's own
+"expected" coordinate. The fix triggers a real re-fetch, not a label
+patch.
+
+**After a fix, an MCP query may still show old/no data for a while:**
+the repair marks the day/source pending (`CONTEXT_RESYNC_PENDING_FILE`);
+it is only picked up on the MCP server's next sync (server start, or the
+`refresh_cache()` tool) — see `REFERENCE_MCP.md`. During that window a
+query returns "no data" for the affected source (not the stale old
+value, since v1.7.2.3) rather than the already-correct new value.

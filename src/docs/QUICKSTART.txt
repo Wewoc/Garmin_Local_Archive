@@ -2,6 +2,31 @@
   Garmin Local Archive — Quickstart
 ═══════════════════════════════════════════════════════════
 
+Three documents:
+  QUICKSTART.txt   -> first-time setup in a few minutes (this document)
+  README_APP.md    -> installation, security, technical setup
+  USER_GUIDE.txt   -> all features in daily use, troubleshooting
+
+Terms of use and liability: see README_APP.md, "Project status & disclaimer".
+
+TRY IT FIRST (optional) — no Garmin account needed
+────────────────────────────────────────────────────
+A synthetic 180-day demo archive (fictional data, clearly marked as
+such) lets you explore dashboards, Chat and the MCP server before
+connecting your own account.
+
+1. Unzip demo_archive.zip
+   -> src/support-tools/demo-export/demo_archive.zip (GitHub)
+   Note the path to the extracted folder.
+2. Settings tab -> set Data folder to that path -> "Save Settings"
+3. Optional: Settings tab -> Dashboards -> "Create Dashboards" to generate
+   the dashboards (or try "Custom Dashboard" / "Encrypted Dashboards"
+   right below it)
+4. Optional: MCP Server tab -> configure and start the server, or
+   open the Chat tab, to query the demo archive directly
+
+Ready to connect your real account? Continue below.
+
 FIRST-TIME SETUP
 ────────────────
 1. Open the Settings tab
@@ -17,18 +42,19 @@ FIRST-TIME SETUP
 
 RUN YOUR FIRST SYNC
 ────────────────────
-- Click "Daily Sync" (purple button at the top)
+- Click "Daily Sync" (big button at the top)
 - Downloads recent days including weather and pollen data
 - Green dot top-left = connection successful
 - Progress appears in the log at the bottom
 
 IMPORT YOUR FULL HISTORY (recommended)
 ────────────────────────────────────────
-Garmin only provides ~135 days at full resolution via API.
 For the complete history: request a GDPR export from Garmin
 -> https://www.garmin.com/en-US/account/datamanagement/
 This can take several days — request it now.
 Import: Settings -> Data Collection -> "Bulk Import"
+Choose what to import (daily values and/or the heart-rate series);
+"Preview" shows what the import would do, for both parts, without writing anything.
 
 OPEN DASHBOARDS
 ───────────────
@@ -38,15 +64,15 @@ Files tab: Excel overview (v)
 BACKUP
 ──────
 Settings -> set Mirror target -> "Export to Mirror"
+(the folder with your Garmin export data is backed up by itself at the start of a sync)
 
 DISCOVER MORE DATA (optional)
 ──────────────────────────────
 Settings -> Data Collection -> "API Scan" checks if your account
 provides additional health data (e.g. from a connected smart scale).
--> Details: USER_GUIDE.txt ("API Capability Scan") and README_APP.md
-   ("API Scan")
+-> Details: USER_GUIDE.txt, "API Capability Scan"
 
 ───────────────────────────────────────────────────────────
-  For the built-in Ollama Chat: see USER_GUIDE.txt, Section 10.
+  For the built-in Chat (Ollama or Cloud): see USER_GUIDE.txt, Section 10.
   More details: USER_GUIDE.txt
 ═══════════════════════════════════════════════════════════

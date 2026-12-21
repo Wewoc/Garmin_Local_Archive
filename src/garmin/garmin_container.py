@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 garmin_container.py
@@ -23,8 +23,23 @@ Key derivation:
   PBKDF2-HMAC-SHA256 (600 000 iterations) → master key
   HKDF-Expand(master, info="gla-{section}") → section key
 
-Sections: quality_log, raw, summary, context
+Sections: quality_log, raw, summary, context, source, bulk, bulk_source, diary, personal, personal_source
   Each section: nonce (12 bytes) + ciphertext (AES-256-GCM)
+  bulk and bulk_source (v1.7.6.2) hold the bulk store: bulk the day files and daily values
+  (garmin_data/bulk/raw and /aggregates), bulk_source the kept export files
+  (garmin_data/bulk/source). A container made before has neither; list_files() then answers [].
+  The format version stays 0x01: a program that does not know the two sections never asks for them.
+  diary (v1.7.8) holds the diary (diary_data/fields.json and diary_data/days/diary_YYYY-MM-DD.json). A container
+  made before has no such section: list_files() then answers []. The format version stays 0x01 here too: an older
+  program never asks for a section it does not know, and a container with the section opens as before.
+  personal and personal_source (v1.7.9.5) hold the Personal store: personal the day files of garmin_data/personal/raw
+  (garmin_personal_<YYYY-MM-DD>.json) and the counter file garmin_data/personal/personal_empty_answers.json (that
+  name only), personal_source the source day files of garmin_data/personal/source
+  (garmin_personal_source_<YYYY-MM-DD>.json). Since v1.7.9.5 (block P4h) the names are judged here, as for the diary:
+  directly in the folder, exactly that name, a real calendar day; any other file (a stray file, a subfolder, a .bak)
+  is not packed and nothing is said about it. The key file of the Personal API is never packed (it lives in
+  garmin_data/log/, outside every rule). A container made before has neither section: list_files() then answers [].
+  The format version stays 0x01 here too.
 
 Sole-owner invariant:
   This module is the only module that reads or writes .gla files.
@@ -37,13 +52,16 @@ Called by:
 """
 
 import json
-import os
+import re
 import secrets
 import struct
+import time
 import zlib
 import logging
 from datetime import datetime
 from pathlib import Path
+
+import atomic_io as aio
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +75,25 @@ _HEADER_LEN_SZ = 4   # bytes for header_json length field
 _NONCE_LEN     = 12  # AES-GCM nonce
 
 # Section names — order defines section index
-_SECTIONS = ["quality_log", "raw", "summary", "context", "source"]
+# The two bulk sections (v1.7.6.2) come last: the order of the older sections in a container is unchanged;
+# the diary (v1.7.8) comes after them for the same reason, and the two Personal sections (v1.7.9.5) after the diary.
+_SECTIONS = ["quality_log", "raw", "summary", "context", "source", "bulk", "bulk_source", "diary",
+             "personal", "personal_source"]
+
+# The counter file of the Personal run (garmin_data/personal/<name>): the one file at the root of the Personal folder
+# that is packed. A test holds this name and garmin_config.PERSONAL_EMPTY_FILE_NAME together; the container imports
+# neither garmin_config nor a Personal module.
+_PERSONAL_COUNTER_FILE = "personal_empty_answers.json"
+
+# The name of a day file of the diary (the date is checked by whoever reads the file, not here)
+_DIARY_DAY_RE = re.compile(r"diary_[0-9]{4}-[0-9]{2}-[0-9]{2}\.json", re.ASCII)
+
+# The names of the day files of the Personal store (block P4h): raw = <PERSONAL_FILE_PREFIX><date>.json, source =
+# <PERSONAL_SOURCE_FILE_PREFIX><date>.json. A local copy of the rule of garmin_personal_writer.describe_container_path
+# (the container imports neither garmin_config nor a Personal module); a test holds both together. The date must be
+# a real calendar day (_personal_day_name).
+_PERSONAL_RAW_RE = re.compile(r"garmin_personal_([0-9]{4}-[0-9]{2}-[0-9]{2})\.json", re.ASCII)
+_PERSONAL_SOURCE_RE = re.compile(r"garmin_personal_source_([0-9]{4}-[0-9]{2}-[0-9]{2})\.json", re.ASCII)
 
 # Directories/files excluded from raw and summary sections
 _EXCLUDE_DIRS = {"__pycache__", "garmin_token"}
@@ -67,18 +103,25 @@ _EXCLUDE_DIRS = {"__pycache__", "garmin_token"}
 #  Public API
 # ══════════════════════════════════════════════════════════════════════════════
 
-def lock(source_dir: Path, container_path: Path, password: str) -> dict:
+def lock(source_dir: Path, container_path: Path, password: str, progress=None) -> dict:
     """
     Creates or overwrites container_path from source_dir.
 
-    Writes atomically: container_path.tmp → fsync → os.replace.
-    Only called on ok=True from run_mirror().
+    Writes atomically through atomic_io.write_atomic_stream: <name>.gla.tmp → fsync (strict: an error of
+    fsync fails the mirror, as before) → os.replace (a file locked for a moment, for example by a sync
+    client, is tried again, 5 attempts in all; the .tmp is removed on a failure and a stored container
+    stays as it was). Only called on ok=True from run_mirror().
 
     Parameters
     ----------
     source_dir     : Path — local BASE_DIR (master)
     container_path : Path — target .gla file path
     password       : str  — container password
+    progress       : callable(text) | None — (v1.7.6.2) gets a line at every 10 % of the files read,
+                     before and after each section that is packed (with the share of the data done
+                     so far) and before the container is written. A mirror of a large archive takes
+                     minutes; the caller shows the lines. No callback, no lines; a callback that
+                     raises never fails the mirror.
 
     Returns
     -------
@@ -101,10 +144,17 @@ def lock(source_dir: Path, container_path: Path, password: str) -> dict:
         salt       = secrets.token_bytes(_SALT_LEN)
         master_key = _derive_master(password, salt)
 
-        # Collect files per section
-        sections_data = _collect_sections(source_dir)
+        # Collect files per section (the collector is called with the callback only when there is one)
+        if progress is None:
+            sections_data = _collect_sections(source_dir)
+        else:
+            report_progress(progress, "  Mirror: reading the files …")
+            sections_data = _collect_sections(source_dir, progress=progress)
         errors        = sections_data.pop("_errors", 0)
         files_packed  = sum(len(v) for v in sections_data.values())
+        total_bytes = done_bytes = 0
+        if progress is not None:
+            total_bytes = sum(len(b) for files in sections_data.values() for b in files.values())
 
         # Build encrypted section blobs
         section_blobs  = {}
@@ -115,8 +165,16 @@ def lock(source_dir: Path, container_path: Path, password: str) -> dict:
             files = sections_data.get(sec_name, {})
             if not files:
                 continue
+            if progress is not None:
+                sec_bytes = sum(len(b) for b in files.values())
+                report_progress(progress, f"  Mirror: packing {sec_name} ({len(files)} files, {sec_bytes / 1048576:.0f} MB) …")
+                t_section = time.perf_counter()
             sec_key  = _derive_section_key(master_key, sec_name)
             blob     = _encrypt_section(files, sec_key)
+            if progress is not None:
+                done_bytes += sec_bytes
+                share = f" — {100 * done_bytes // total_bytes} % of the data" if total_bytes else ""
+                report_progress(progress, f"  Mirror: {sec_name} packed in {time.perf_counter() - t_section:.0f} s{share}")
             section_blobs[sec_name] = blob
             section_index[sec_name] = {
                 "offset": current_offset,
@@ -143,7 +201,8 @@ def lock(source_dir: Path, container_path: Path, password: str) -> dict:
         header_hmac = _authenticate_header(master_key, header_json)
 
         # Write container atomically
-        with open(tmp_path, "wb") as f:
+        report_progress(progress, f"  Mirror: writing the container ({sum(len(b) for b in section_blobs.values()) / 1048576:.0f} MB) …")
+        def _write_parts(f):
             f.write(_MAGIC)
             f.write(bytes([_FORMAT_VER]))
             f.write(salt)
@@ -153,10 +212,10 @@ def lock(source_dir: Path, container_path: Path, password: str) -> dict:
             for sec_name in _SECTIONS:
                 if sec_name in section_blobs:
                     f.write(section_blobs[sec_name])
-            f.flush()
-            os.fsync(f.fileno())
 
-        os.replace(tmp_path, container_path)
+        aio.write_atomic_stream(container_path, _write_parts, fsync=aio.FSYNC_STRICT,
+                                attempts=aio.REPLACE_ATTEMPTS, pause_s=aio.REPLACE_PAUSE_S,
+                                tmp=tmp_path, mkdir=False)
         log.info(
             f"  container: locked {files_packed} files → {container_path.name} "
             f"({errors} errors)"
@@ -283,6 +342,7 @@ def fulfill_order(
     container_path: Path,
     password: str,
     order: dict,
+    progress=None,
 ) -> dict:
     """
     Decrypts only the sections listed in order and returns requested files.
@@ -294,6 +354,9 @@ def fulfill_order(
     order          : dict — {section_name: [rel_path, ...], ...}
                      e.g. {"raw": ["2024-01-15/garmin_raw_2024-01-15.json"],
                             "context": ["weather/raw/2024-01-15.json"]}
+    progress       : callable(text) | None — (v1.7.6.2) gets a line before and after each section
+                     that is decrypted (a section takes up to a quarter of a minute); None = no
+                     lines
 
     Returns
     -------
@@ -320,12 +383,15 @@ def fulfill_order(
             log.warning(f"  container: section '{sec_name}' not in index — skipping")
             continue
         try:
+            report_progress(progress, f"  Mirror: decrypting {sec_name} ({len(requested_files)} files wanted) …")
+            t_section = time.perf_counter()
             all_files = _decrypt_section(
                 container_path, password,
                 section_index[sec_name],
                 section_data_offset,
                 master_key, sec_name,
             )
+            report_progress(progress, f"  Mirror: {sec_name} decrypted in {time.perf_counter() - t_section:.0f} s")
             for rel_path in requested_files:
                 if rel_path in all_files:
                     result[rel_path] = all_files[rel_path]
@@ -499,15 +565,33 @@ def _open_and_verify(
 #  Internal — file collection
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _collect_sections(source_dir: Path) -> dict:
+def report_progress(progress, text: str) -> None:
+    """
+    Passes one progress line to the caller (v1.7.6.2). Does nothing without a callback; a callback
+    that raises (a closed window, say) is logged at debug level and never fails the mirror.
+    """
+    if progress is None:
+        return
+    try:
+        progress(text)
+    except Exception as e:
+        log.debug(f"  container: progress callback failed: {e}")
+
+
+def _collect_sections(source_dir: Path, progress=None) -> dict:
     """
     Walks source_dir and collects files into section buckets.
-    Returns dict with keys: quality_log, raw, summary, context, _errors.
+    Returns dict with keys: quality_log, raw, summary, context, source, bulk, bulk_source, diary, personal,
+    personal_source, _errors.
     File values are bytes.
+
+    The names are listed first and the files read afterwards, so the number of files is known:
+    with a progress callback (v1.7.6.2) every 10 % of the files read gives one line.
     """
     sections = {s: {} for s in _SECTIONS}
     errors   = 0
 
+    todo = []
     for entry in source_dir.rglob("*"):
         if not entry.is_file():
             continue
@@ -522,7 +606,13 @@ def _collect_sections(source_dir: Path) -> dict:
         sec = _classify_file(parts)
         if sec is None:
             continue
+        todo.append((entry, rel, sec))
 
+    total     = len(todo)
+    last_step = 0
+    if progress is not None:
+        report_progress(progress, f"  Mirror: {total} files to read")
+    for i, (entry, rel, sec) in enumerate(todo, 1):
         try:
             # as_posix() — forward slashes on all platforms so container keys
             # match the forward-slash paths built by garmin_import_mirror
@@ -530,9 +620,25 @@ def _collect_sections(source_dir: Path) -> dict:
         except OSError as e:
             log.warning(f"  container: cannot read {rel}: {e}")
             errors += 1
+        if progress is not None and 10 * i // total > last_step:
+            last_step = 10 * i // total
+            report_progress(progress, f"  Mirror: reading files … {100 * i // total} % ({i} of {total})")
 
     sections["_errors"] = errors
     return sections
+
+
+def _personal_day_name(name: str, rule) -> bool:
+    """True if name is exactly a day-file name of the Personal store (rule = _PERSONAL_RAW_RE or
+    _PERSONAL_SOURCE_RE) and its date is a real calendar day (not 2026-02-30, not month 13)."""
+    m = rule.fullmatch(name)
+    if m is None:
+        return False
+    try:
+        datetime.strptime(m.group(1), "%Y-%m-%d")
+    except ValueError:
+        return False
+    return True
 
 
 def _classify_file(parts: tuple) -> str | None:
@@ -541,6 +647,11 @@ def _classify_file(parts: tuple) -> str | None:
     Returns None for files that should not be included.
     """
     if not parts:
+        return None
+
+    # A leftover *.tmp from an aborted writer.write_day() — never pack it
+    # (ROADMAP v1.7.4.3, Fall 3). All readers elsewhere expect *.json anyway.
+    if parts[-1].endswith(".tmp"):
         return None
 
     # quality_log section: garmin_data/log/quality_log.json + device_table.json
@@ -565,6 +676,39 @@ def _classify_file(parts: tuple) -> str | None:
     # source: garmin_data/source/**
     if parts[0] == "garmin_data" and len(parts) > 1 and parts[1] == "source":
         return "source"
+
+    # bulk (v1.7.6.2): the day files and daily values of the bulk store —
+    # garmin_data/bulk/raw/** and garmin_data/bulk/aggregates/**
+    if (parts[0] == "garmin_data" and len(parts) > 2 and parts[1] == "bulk"
+            and parts[2] in ("raw", "aggregates")):
+        return "bulk"
+
+    # bulk_source (v1.7.6.2): the kept export files — garmin_data/bulk/source/**
+    if parts[0] == "garmin_data" and len(parts) > 2 and parts[1] == "bulk" and parts[2] == "source":
+        return "bulk_source"
+
+    # diary (v1.7.8): the field list and the day files of the diary, nothing else of diary_data/
+    # (a .damaged remnant of a restore, a .tmp or any other file is not packed)
+    if parts[0] == "diary_data":
+        if parts == ("diary_data", "fields.json"):
+            return "diary"
+        if len(parts) == 3 and parts[1] == "days" and _DIARY_DAY_RE.fullmatch(parts[2]):
+            return "diary"
+        return None
+
+    # personal (v1.7.9.5, names judged since block P4h): the Personal store — the day files directly in
+    # garmin_data/personal/raw/ and the counter file at the root of garmin_data/personal/ (exactly that name);
+    # personal_source: the source day files directly in garmin_data/personal/source/. Only a real day-file name is
+    # packed (not a stray file, a subfolder, a .bak or a foreign file such as the key file); nothing else of
+    # garmin_data/personal/ is packed. The backup of the store (garmin_data/backup/personal/) is outside these rules.
+    if parts[0] == "garmin_data" and len(parts) > 2 and parts[1] == "personal":
+        if parts == ("garmin_data", "personal", _PERSONAL_COUNTER_FILE):
+            return "personal"
+        if len(parts) == 4 and parts[2] == "raw" and _personal_day_name(parts[3], _PERSONAL_RAW_RE):
+            return "personal"
+        if len(parts) == 4 and parts[2] == "source" and _personal_day_name(parts[3], _PERSONAL_SOURCE_RE):
+            return "personal_source"
+        return None
 
     return None
 

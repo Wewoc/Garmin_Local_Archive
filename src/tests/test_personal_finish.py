@@ -127,6 +127,11 @@ def _by_day(qdata):
     return {e["date"]: e for e in qdata["days"]}
 
 
+def _strip(entry):
+    """An entry without the mark and last_checked (what the catch-up of the marks may change)."""
+    return {k: v for k, v in entry.items() if k not in ("personal", "last_checked")}
+
+
 def _tree(folder):
     """{relative path: bytes} of every file below folder (empty if there is none)."""
     folder = Path(folder)
@@ -243,7 +248,7 @@ with _env("finish_c1"):
         (changed, counts), text = _capture(lambda: fin.apply_personal(q, [d1, d2], pw.list_days()))
     e = _by_day(q)
     check("apply_personal: changed True, counts summaries 2, entries 2, marked 2, nothing failed or skipped",
-          changed is True and counts == {"summaries": 2, "entries": 2, "existing": 0, "marked": 2, "no_entry": 0, "failed_days": 0, "skipped": 0})
+          changed is True and counts == {"summaries": 2, "entries": 2, "existing": 0, "marked": 2, "caught_up": 0, "no_entry": 0, "failed_days": 0, "skipped": 0})
     check("apply_personal: both summary/ files exist now", _summary_path(d1).exists() and _summary_path(d2).exists())
     check("apply_personal: the entry of a pure Personal day: source personal, write False, label from the Personal day, recheck False, no device",
           e[d1]["source"] == "personal" and e[d1]["write"] is False and e[d1]["quality"] == "high" and e[d1]["recheck"] is False
@@ -263,11 +268,11 @@ with _env("finish_c1"):
     n_before = len(q["days"])
     changed2, counts2 = fin.apply_personal(q, [d1, d2], pw.list_days())
     check("apply_personal: a second call with the same days makes no summary and no entry (idempotent), only marks again",
-          counts2 == {"summaries": 0, "entries": 0, "existing": 0, "marked": 2, "no_entry": 0, "failed_days": 0, "skipped": 0}
+          counts2 == {"summaries": 0, "entries": 0, "existing": 0, "marked": 2, "caught_up": 0, "no_entry": 0, "failed_days": 0, "skipped": 0}
           and len(q["days"]) == n_before and _summary_path(d1).read_bytes() == s1)
     changed3, counts3 = fin.apply_personal(q, [], pw.list_days())
     check("apply_personal: with nothing stored, own days that are complete (summary and entry) are not touched at all",
-          changed3 is False and counts3 == {"summaries": 0, "entries": 0, "existing": 0, "marked": 0, "no_entry": 0, "failed_days": 0, "skipped": 0})
+          changed3 is False and counts3 == {"summaries": 0, "entries": 0, "existing": 0, "marked": 0, "caught_up": 0, "no_entry": 0, "failed_days": 0, "skipped": 0})
 
 # ══════════════════════════════════════════════════════════════════════════════
 section("D. apply_personal — what already exists stays")
@@ -322,8 +327,10 @@ with _env("finish_d4"):
     q = _qlog(_entry(d, "failed", "bulk", False, attempts=3, recheck=True))
     orig = json.loads(json.dumps(q["days"][0]))
     changed, counts = fin.apply_personal(q, [], [d])
-    check("apply_personal: an own day with an entry and no summary: the summary is made, the entry is not touched (not relabelled, not marked: it was not stored in this run)",
-          counts["summaries"] == 1 and counts["entries"] == 0 and q["days"] == [orig] and changed is False and _summary_path(d).exists())
+    check("apply_personal: an own day with an entry and no summary: the summary is made, the entry is not relabelled or changed but for the mark of the catch-up (it was not stored in this run)",
+          counts["summaries"] == 1 and counts["entries"] == 0 and counts["caught_up"] == 1 and counts["marked"] == 0
+          and _strip(q["days"][0]) == _strip(orig) and q["days"][0]["personal"] == {"fetched": TODAY_S}
+          and changed is True and _summary_path(d).exists())
     changed, counts = fin.apply_personal(q, [d], [d])
     mine = q["days"][0]
     check("apply_personal: stored this run, with an entry of the bulk source (failed): label and source stay, only the mark is new",
@@ -345,11 +352,62 @@ with _env("finish_d5"):
     check("apply_personal: own days from an earlier run: a day without summary gets it, a day without entry gets it",
           _summary_path(no_summary).exists() and _summary_path(nothing).exists() and no_entry in e and nothing in e
           and counts["summaries"] == 2 and counts["entries"] == 2 and counts["failed_days"] == 0)
-    check("apply_personal: ... the complete day and the day that only lacked its summary stay as they are",
-          e[complete] == orig_complete and e[no_summary] == orig_no_summary and _summary_path(complete).read_text(encoding="utf-8") == "API-SUMMARY-DO-NOT-TOUCH")
-    check("apply_personal: ... the days that just got an entry are marked (new entry), the other two are not: the marks of an earlier run are block P4; changed",
+    check("apply_personal: ... the complete day and the day that only lacked its summary stay as they are (but for the mark of the catch-up)",
+          _strip(e[complete]) == _strip(orig_complete) and _strip(e[no_summary]) == _strip(orig_no_summary)
+          and _summary_path(complete).read_text(encoding="utf-8") == "API-SUMMARY-DO-NOT-TOUCH")
+    check("apply_personal: ... the days that just got an entry are marked (new entry), the other two are made good by the catch-up (a mark of an earlier run that is missing); changed",
           e[no_entry]["personal"] == {"fetched": TODAY_S} and e[nothing]["personal"] == {"fetched": TODAY_S}
-          and "personal" not in e[complete] and "personal" not in e[no_summary] and counts["marked"] == 2 and changed is True)
+          and e[complete]["personal"] == {"fetched": TODAY_S} and e[no_summary]["personal"] == {"fetched": TODAY_S}
+          and counts["marked"] == 2 and counts["caught_up"] == 2 and changed is True)
+
+# the catch-up of the marks (P4d-1): a day of the store that has an entry and no mark is marked; a day that carries the mark is left alone
+with _env("finish_d5b"):
+    unmarked, marked_old, raw_only = D(30), D(31), D(33)
+    for x in (unmarked, marked_old, raw_only):
+        _store(x)
+        _put_summary(x)
+    _put_raw(raw_only)
+    q = _qlog(_entry(unmarked), _entry(marked_old, personal={"fetched": "2020-02-02", "note": "x"}, last_checked="2020-02-02"))
+    orig_unmarked = json.loads(json.dumps(q["days"][0]))
+    orig_marked = json.loads(json.dumps(q["days"][1]))
+    with patch.object(sys.modules["quality._io"], "_save_quality_log") as sv:
+        changed, counts = fin.apply_personal(q, [], [unmarked, marked_old, raw_only])
+    e = _by_day(q)
+    check("apply_personal: catch-up: only the day without a mark is marked: caught_up 1, marked 0, nothing made, nothing failed, changed",
+          counts == {"summaries": 0, "entries": 0, "existing": 0, "marked": 0, "caught_up": 1, "no_entry": 0, "failed_days": 0, "skipped": 0}
+          and changed is True)
+    check("apply_personal: catch-up: the mark is {'fetched': today} and last_checked is today, nothing else of the entry changes",
+          e[unmarked]["personal"] == {"fetched": TODAY_S} and e[unmarked]["last_checked"] == TODAY_S and _strip(e[unmarked]) == _strip(orig_unmarked))
+    check("apply_personal: catch-up: a day that carries the mark keeps it, its other keys and its last_checked (the cache is not made to read it again)",
+          e[marked_old] == orig_marked)
+    check("apply_personal: catch-up: a day of the store without an entry (it has a raw file of the API) gets no entry and no mark",
+          raw_only not in e and len(q["days"]) == 2)
+    check("apply_personal: catch-up: it never saves the log (the caller saves once)", sv.call_count == 0)
+    snapshot = json.loads(json.dumps(q))
+    changed2, counts2 = fin.apply_personal(q, [], [unmarked, marked_old, raw_only])
+    check("apply_personal: catch-up: a second call marks nothing and changes nothing (idempotent), the log is not flagged as changed",
+          changed2 is False and counts2["caught_up"] == 0 and q == snapshot)
+
+# a failed day gets no mark from the catch-up, not even a late one
+with _env("finish_d5c"):
+    d = D(34)
+    _store(d)
+    q = _qlog(_entry(d))
+    with patch.object(gwriter, "rebuild_summary", return_value=False):
+        changed, counts = fin.apply_personal(q, [], [d])
+    check("apply_personal: catch-up: a failed day (its summary cannot be made) has an entry but gets no mark, caught_up 0, not changed",
+          counts["failed_days"] == 1 and counts["caught_up"] == 0 and counts["marked"] == 0 and "personal" not in q["days"][0] and changed is False)
+
+# known limit (pinned): the catch-up marks by the file name; an unreadable Personal file of a day with an entry is marked as well
+with _env("finish_d5d"):
+    d = D(35)
+    _store(d)
+    _put_summary(d)
+    (cfg.PERSONAL_RAW_DIR / f"garmin_personal_{d}.json").write_text("{ damaged", encoding="utf-8")
+    q = _qlog(_entry(d))
+    changed, counts = fin.apply_personal(q, [], [d])
+    check("apply_personal: catch-up, known limit: a day with an entry whose Personal file is unreadable is marked all the same (the mark says 'the day is in the store'); no failed day",
+          counts["caught_up"] == 1 and counts["failed_days"] == 0 and q["days"][0]["personal"] == {"fetched": TODAY_S} and changed is True)
 
 # two entries of one day in the log, a day listed twice
 with _env("finish_d6"):

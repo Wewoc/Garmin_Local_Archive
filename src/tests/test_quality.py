@@ -939,6 +939,75 @@ with _isolated_log_env("personal_mark_survives"):
     check("record_personal_days: a later regular upsert of the same day (Build A fetches again) keeps the mark",
           quality._load_quality_log()["days"][0]["personal"] == {"fetched": _tl_today})
 
+# unmarked_personal_days / catch_up_personal_days (P4d-1) — a personal mark that is missing is made good; never creates an entry, never saves
+_up = json.loads(json.dumps(_tl_orig))
+_up["days"][0]["personal"] = {"fetched": "2026-10-01", "note": "x"}      # marked
+_up["days"][1]["personal"] = "garbage"                                   # not a dict: unmarked
+_up["days"][1]["bulk"] = {"intraday": "2026-10-01"}                      # a bulk mark is no personal mark and must survive
+_up["days"][2]["personal"] = {"fetched": ""}                             # an empty mark counts as unmarked
+_up_orig = json.loads(json.dumps(_up))
+_up_sum_before = quality._compute_checksum(_up)
+_up_asked = [date(2019, 1, 1), "2019-01-02", "2019-01-03", "2030-01-01"]
+check("unmarked_personal_days: lists the days with an entry and no mark (a non-dict, an empty fetched), sorted; a marked day and a day without an entry are not listed",
+      quality.unmarked_personal_days(_up, _up_asked) == ["2019-01-02", "2019-01-03"])
+check("unmarked_personal_days: only looks (the log is unchanged), an empty list and nothing asked give []",
+      _up == _up_orig and quality.unmarked_personal_days(_up, []) == [] and quality.unmarked_personal_days({"days": []}, _up_asked) == [])
+check("unmarked_personal_days: a day that is not asked for is not listed", quality.unmarked_personal_days(_up, ["2019-01-02"]) == ["2019-01-02"])
+check("unmarked_personal_days: sorted by date even when the entries of the log are not; a day listed twice or two entries of a day are listed once",
+      quality.unmarked_personal_days({"days": [{"date": "2019-03-01"}, {"date": "2019-01-01"}, {"date": "2019-01-01"}, {"date": "2019-02-01"}]},
+                                     ["2019-03-01", "2019-01-01", date(2019, 1, 1), "2019-02-01"]) == ["2019-01-01", "2019-02-01", "2019-03-01"])
+_up_many = [f"2019-{m:02d}-{d:02d}" for m in (1, 2, 3, 4) for d in (3, 9, 15, 21, 27)]
+_up_many_r = quality.unmarked_personal_days({"days": [{"date": x} for x in reversed(_up_many)]}, _up_many)
+check("unmarked_personal_days: 20 days in a log of reversed order come back as a sorted list (a set or an unsorted list would not match for any hash seed)",
+      type(_up_many_r) is list and _up_many_r == sorted(_up_many))
+check("unmarked_personal_days: a bulk mark does not count as a personal mark",
+      quality.unmarked_personal_days({"days": [{"date": "2019-05-05", "bulk": {"intraday": "2026-01-01"}}]}, ["2019-05-05"]) == ["2019-05-05"])
+check("unmarked_personal_days: an item of the log's days that is no dict is ignored, it never crashes",
+      quality.unmarked_personal_days({"days": ["x", None, {"date": "2019-06-06"}]}, ["2019-06-06"]) == ["2019-06-06"])
+_up_ok = True
+for _up_bad_days in ({"a": 1}, None, "text", 5):
+    try:
+        quality.unmarked_personal_days({"days": _up_bad_days}, ["2019-01-01"])
+        _up_ok = False
+    except TypeError:
+        pass
+check("unmarked_personal_days: a log whose 'days' is not a list (dict, None, text, number) raises TypeError", _up_ok)
+_up_bad = [_dt_pd.datetime(2026, 1, 1, 10, 0),"2026-W01-1", "20260101", " 2026-01-01", "", None, 3, b"2026-01-01", "2026-02-30"]
+with patch.object(sys.modules["quality._maint"], "log") as _up_log:
+    _up_br = quality.unmarked_personal_days({"days": [{"date": "2026-01-01"}]}, _up_bad)
+_up_msg = " ".join(str(c.args[0]) for c in _up_log.warning.call_args_list)
+check("unmarked_personal_days: items that are no calendar day are skipped (nothing listed) and logged once with the number only",
+      _up_br == [] and _up_log.warning.call_count == 1 and "9" in _up_msg and "2026-W01-1" not in _up_msg and "2026-02-30" not in _up_msg)
+with patch.object(sys.modules["quality._maint"], "log") as _up_log2:
+    quality.unmarked_personal_days({"days": [{"date": "2019-01-01"}]}, ["2019-01-01"])
+check("unmarked_personal_days: nothing is logged when nothing is skipped", _up_log2.warning.call_count == 0)
+with patch.object(sys.modules["quality._io"], "_save_quality_log") as _up_sv:
+    _up_n = quality.catch_up_personal_days(_up, _up_asked)
+    check("catch_up_personal_days: marks the unmarked days and returns their number (2); the day without an entry is not created",
+          _up_n == 2 and len(_up["days"]) == 3 and [e["date"] for e in _up["days"]] == [e["date"] for e in _up_orig["days"]])
+    check("catch_up_personal_days: the marks are {'fetched': today} and last_checked is today",
+          _up["days"][1]["personal"] == {"fetched": _tl_today} and _up["days"][2]["personal"] == {"fetched": _tl_today}
+          and _up["days"][1]["last_checked"] == _tl_today and _up["days"][2]["last_checked"] == _tl_today)
+    check("catch_up_personal_days: a day that was marked already keeps its mark, its other keys and its last_checked (the cache is not made to read it again)",
+          _up["days"][0] == _up_orig["days"][0])
+    check("catch_up_personal_days: nothing but personal and last_checked changes (the bulk mark stays), the log checksum stays the same",
+          all({k: v for k, v in a.items() if k not in ("personal", "last_checked")} == {k: v for k, v in b.items() if k not in ("personal", "last_checked")}
+              for a, b in zip(_up["days"], _up_orig["days"]))
+          and _up["days"][1]["bulk"] == {"intraday": "2026-10-01"} and quality._compute_checksum(_up) == _up_sum_before)
+    _up_snap = json.loads(json.dumps(_up))
+    check("catch_up_personal_days: a second call marks nothing and changes nothing (idempotent)",
+          quality.catch_up_personal_days(_up, _up_asked) == 0 and _up == _up_snap)
+    check("catch_up_personal_days: an empty list marks nothing", quality.catch_up_personal_days(_up, []) == 0 and _up == _up_snap)
+    check("catch_up_personal_days: never saves the log (the caller saves once)", _up_sv.call_count == 0)
+_up_ok = True
+for _up_bad_days in ({"a": 1}, None, "text", 5):
+    try:
+        quality.catch_up_personal_days({"days": _up_bad_days}, ["2019-01-01"])
+        _up_ok = False
+    except TypeError:
+        pass
+check("catch_up_personal_days: a log whose 'days' is not a list raises TypeError", _up_ok)
+
 # record_personal_entries (v1.7.9.4, P3c-2a) — the entry of a day only the personal store holds; never changes an existing entry
 import inspect as _inspect_pe
 _pe_yesterday = date.fromordinal(date.today().toordinal() - 1)
@@ -2812,5 +2881,21 @@ check("K2a a log without any flag, and an empty log: 'recheck' is 0",
 check("K2a a flagged day without a date counts only when it is failed (a date that cannot be read is no open flag)",
       _k2a_stats([{"quality": "standard", "recheck": True}])["recheck"] == 0
       and _k2a_stats([{"quality": "failed", "recheck": True}])["recheck"] == 1)
+
+# P4h: a quality log whose list of days holds anything but entries (dicts) cannot reach the marking functions: the loader
+# answers a fresh log flagged 'log unreadable', and the finish step of the Personal run refuses such a log.
+import garmin_personal_finish as _fin_p4h
+
+for _bad_name, _bad_days in (
+        ("a number", [1]), ("a text", ["2026-12-01"]), ("null", [None]), ("a list", [[]]),
+        ("a good entry and a number", [{"date": "2026-12-01", "quality": "high", "write": True}, 5])):
+    with _isolated_log_env("p4h_nondict"):
+        _put_log({"first_day": "2026-12-01", "devices": [], "days": _bad_days})
+        with patch.object(_q_backup_mod, "restore_quality_log", return_value=None):
+            _nd = quality._load_quality_log()
+        check(f"P4h loader: a days list holding {_bad_name} gives a fresh log (no days) flagged 'log unreadable'",
+              _nd["days"] == [] and _nd["integrity_warnings"] == ["log unreadable"])
+        check(f"P4h finish: such a log (a days list holding {_bad_name}) is not usable, so the Personal run does not extend or save it",
+              _fin_p4h.log_is_usable(_nd, True) is False)
 
 summary()

@@ -15,6 +15,7 @@ isolated temp folder with synthetic days relative to today; the values are chose
 drops a rule cannot pass by chance. Shared setup lives in gla_testenv.py.
 """
 
+import contextlib
 import json
 import logging
 import shutil
@@ -144,9 +145,11 @@ def _capture(fn):
     return result, "\n".join(cap.lines)
 
 
-def _run(script=None, stop_event=None, connect_exc=None, ctor_exc=None, close_exc=None):
-    """(result, log text, box) of one run_personal() with the stand-in for PersonalApi."""
-    box = types.SimpleNamespace(script=script or {}, apis=[], calls=[], events=[])
+def _run(script=None, stop_event=None, connect_exc=None, ctor_exc=None, close_exc=None, spy_backup=True):
+    """(result, log text, box) of one run_personal() with the stand-in for PersonalApi. The backup step (P4a-2b) is replaced by
+    a stand-in that answers ok, so that the other checks do not depend on it; box.backups holds the stop checks it was called with.
+    spy_backup=False: the caller patches orch.bkp.backup_all itself or lets the real backup run."""
+    box = types.SimpleNamespace(script=script or {}, apis=[], calls=[], events=[], backups=[])
 
     def factory(max_calls=None):
         if ctor_exc is not None:
@@ -156,7 +159,12 @@ def _run(script=None, stop_event=None, connect_exc=None, ctor_exc=None, close_ex
         box.apis.append(api)
         return api
 
-    with patch.object(papi, "PersonalApi", factory):
+    def backup_stand_in(should_stop=None):
+        box.backups.append(should_stop)
+        return {"ok": True, "stopped": False}
+
+    with patch.object(papi, "PersonalApi", factory), \
+         (patch.object(orch.bkp, "backup_all", backup_stand_in) if spy_backup else contextlib.nullcontext()):
         result, text = _capture(lambda: orch.run_personal(stop_event))
     return result, text, box
 
@@ -223,7 +231,7 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     check("the result has exactly the documented keys",
           set(result) == {"exit_code", "stop_reason", "message", "selected", "waiting", "given_up_before", "processed", "stored", "empty",
                           "endpoint_failed", "write_failed", "errors", "given_up_now", "counter_unwritable", "stored_incomplete",
-                          "finish", "finish_saved", "had_errors", "had_incomplete"})
+                          "finish", "finish_saved", "had_errors", "had_incomplete", "backup"})
 
     # ══════════════════════════════════════════════════════════════════════════
     section("P2c-2b-2.2 a normal run: order, counts, store, counters, marks")
@@ -255,7 +263,7 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
                   and after[d].get("personal") == {"fetched": TODAY.isoformat()} for d in (D(2), D(4)))
           and all(_strip(after[d]) == _strip(before[d]) for d in before))
     check("finish: 3 summaries, 2 entries made, 3 days marked, none failed, saved",
-          result["finish"] == {"summaries": 3, "entries": 2, "existing": 0, "marked": 3, "no_entry": 0, "failed_days": 0, "skipped": 0}
+          result["finish"] == {"summaries": 3, "entries": 2, "existing": 0, "marked": 3, "caught_up": 0, "no_entry": 0, "failed_days": 0, "skipped": 0}
           and result["finish_saved"] is True)
     check("summary/ holds the three stored days (D1, D2, D4)", sorted(p.name for p in cfg.SUMMARY_DIR.glob("*.json"))
           == sorted(f"garmin_{d}.json" for d in (D(1), D(2), D(4))))
@@ -309,7 +317,7 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     check("every day is in the store: nothing to fetch, exit 0, no PersonalApi", result["message"] == "Nothing to fetch" and result["exit_code"] == 0
           and result["stop_reason"] is None and box.apis == [] and box.events == [])
     check("the finish step still runs on this path: the 3 days of the store get summary, entry and mark (no log existed: it is made)",
-          result["finish"] == {"summaries": 3, "entries": 3, "existing": 0, "marked": 3, "no_entry": 0, "failed_days": 0, "skipped": 0}
+          result["finish"] == {"summaries": 3, "entries": 3, "existing": 0, "marked": 3, "caught_up": 0, "no_entry": 0, "failed_days": 0, "skipped": 0}
           and result["finish_saved"] is True and result["had_errors"] is False and sorted(_qdays()) == sorted(D(a) for a in (1, 2, 3)))
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -670,7 +678,8 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
             box.apis.append(api)
             return api
 
-        with patch.object(papi, "PersonalApi", factory), rng(3):
+        with patch.object(papi, "PersonalApi", factory), rng(3), \
+             patch.object(orch.bkp, "backup_all", lambda should_stop=None: {"ok": True, "stopped": False}):
             interrupted[0] = box
             return _catch(lambda: orch.run_personal())
 
@@ -785,10 +794,11 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     _qlog(D(9))
     with rng(1, to_age=3):
         result, text, box = _run()
-    check("an empty date range (exit 0): the day of an earlier run gets its summary, nothing fetched; its mark is not set here (P4: the silo check)",
+    check("an empty date range (exit 0): the day of an earlier run gets its summary, nothing fetched; its missing mark is made good by the catch-up (P4d-1), the log is saved",
           result["exit_code"] == 0 and "date range is empty" in result["message"] and box.apis == []
-          and result["finish"]["summaries"] == 1 and result["finish"]["marked"] == 0 and result["finish_saved"] is None
-          and (cfg.SUMMARY_DIR / f"garmin_{D(9)}.json").exists() and "personal" not in _qdays()[D(9)])
+          and result["finish"]["summaries"] == 1 and result["finish"]["marked"] == 0 and result["finish"]["caught_up"] == 1
+          and result["finish_saved"] is True and (cfg.SUMMARY_DIR / f"garmin_{D(9)}.json").exists()
+          and _qdays()[D(9)].get("personal") == {"fetched": TODAY.isoformat()} and "1 made good" in text)
     _fresh()
     _put_log({"first_day": None, "devices": [], "days": []})
     _store(D(9))
@@ -843,7 +853,8 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
         box0.apis.append(api)
         return api
 
-    with rng(1), patch.object(papi, "PersonalApi", factory0), patch.object(orch.fin, "apply_personal", spy_apply):
+    with rng(1), patch.object(papi, "PersonalApi", factory0), patch.object(orch.fin, "apply_personal", spy_apply), \
+         patch.object(orch.bkp, "backup_all", lambda should_stop=None: {"ok": True, "stopped": False}):
         orch.run_personal()
     check("apply_personal is called once, with the connection already closed, under the lock, with the stored day",
           order == [(1, True, [D(1)])])
@@ -859,9 +870,20 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     kept = keep.read_bytes()
     with rng(1):
         result, text, box = _run()
-    check("a summary/ file that exists is not made again (it may be the last copy of values); the entry stays, nothing to do, nothing saved",
+    check("a summary/ file that exists is not made again (it may be the last copy of values); the entry stays, only its missing mark is made good (catch-up) and saved",
           keep.read_bytes() == kept and result["finish"]["summaries"] == 0 and result["finish"]["marked"] == 0 and result["finish"]["entries"] == 0
-          and result["finish_saved"] is None)
+          and result["finish"]["caught_up"] == 1 and result["finish_saved"] is True)
+    _fresh()
+    _store(D(1))
+    _qlog(D(1))
+    cfg.SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.SUMMARY_DIR / f"garmin_{D(1)}.json").write_text("{}", encoding="utf-8")
+    _put_log({"first_day": None, "devices": [], "days": [{"date": D(1), "quality": "high", "source": "api", "write": True,
+                                                         "personal": {"fetched": "2020-02-02"}, "last_checked": "2020-02-02"}]})
+    saves = []
+    with rng(1), patch.object(quality, "_save_quality_log", side_effect=lambda *a, **k: saves.append(1)):
+        result, text, box = _run()
+    check("nothing to make (summary, entry and mark are there, no day stored now): the quality log is not saved at all", saves == [] and result["finish_saved"] is None)
     _fresh()
     _store(D(1))
     _qlog(D(1))
@@ -870,15 +892,18 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     saves = []
     with rng(1), patch.object(quality, "_save_quality_log", side_effect=lambda *a, **k: saves.append(1)):
         result, text, box = _run()
-    check("nothing to make (summary and entry are there, no day stored now): the quality log is not saved at all", saves == [] and result["finish_saved"] is None)
+    check("the same without the mark: the mark is made good and the quality log is saved once",
+          saves == [1] and result["finish_saved"] is True and result["finish"]["caught_up"] == 1)
     _fresh()
     _qlog(D(1))
     _store(D(1))
     before = _qdays()
     with rng(1):
         result, text, box = _run()
-    check("a day that has an entry already (here of the API): no second entry, the entry is unchanged (a day of an earlier run is not marked here)",
-          set(_qdays()) == set(before) and _qdays()[D(1)] == before[D(1)] and result["finish"]["summaries"] == 1 and result["finish"]["entries"] == 0)
+    check("a day that has an entry already (here of the API): no second entry, the entry is unchanged but for the mark (the catch-up marks the day of an earlier run)",
+          set(_qdays()) == set(before) and _strip(_qdays()[D(1)]) == _strip(before[D(1)])
+          and _qdays()[D(1)].get("personal") == {"fetched": TODAY.isoformat()}
+          and result["finish"]["summaries"] == 1 and result["finish"]["entries"] == 0 and result["finish"]["caught_up"] == 1)
     _fresh()
     _store(D(4))
     _store(D(5))
@@ -1001,5 +1026,245 @@ with _isolated_log_env("personal_orch") as base, _cfg_values(
     (cfg.PERSONAL_RAW_DIR / "readme.txt").write_text("x", encoding="utf-8")
     (cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}not-a-day.json").write_text("{}", encoding="utf-8")
     check("_own_days: the sorted ISO days of the day files, no other name", orch._own_days() == sorted(D(a) for a in (5, 2, 9, 3, 7, 4)))
+
+    # ══════════════════════════════════════════════════════════════════════════
+    section("P4a-2b the backup step: the last step of every run except a start error")
+    _bk_dirs = {"PERSONAL_BACKUP_DIR": base / "backup_personal", "PERSONAL_RAW_BACKUP_DIR": base / "backup_personal" / "raw",
+                "PERSONAL_SOURCE_BACKUP_DIR": base / "backup_personal" / "source"}
+    _OKB = {"ok": True, "stopped": False}
+
+    def _fresh_bk():
+        _fresh()
+        shutil.rmtree(base / "backup_personal", ignore_errors=True)
+
+    def _bk_run(answer=None, exc=None, **kw):
+        """_run with a backup_all stand-in that answers `answer` (or raises `exc`): (result, text, box, stop checks it got)."""
+        got = []
+
+        def stand_in(should_stop=None):
+            got.append(should_stop)
+            if exc is not None:
+                raise exc
+            return answer
+
+        with patch.object(orch.bkp, "backup_all", stand_in):
+            result, text, box = _run(spy_backup=False, **kw)
+        return result, text, box, got
+
+    class _EvThenRaise:
+        """is_set() answers False for `ok_calls` calls, then raises (the loop asks once per day, the backup after it)."""
+        def __init__(self, ok_calls):
+            self.n, self.ok_calls = 0, ok_calls
+
+        def is_set(self):
+            self.n += 1
+            if self.n > self.ok_calls:
+                raise RuntimeError(SECRET_TEXT)
+            return False
+
+    # every end of a run except a start error: the stand-in is called exactly once, the result carries its answer
+    _fresh()
+    with rng(2):
+        result, text, box = _run({D(1): "rich", D(2): "rich"})
+    check("a normal run: the backup step is called once, result['backup'] is {ok, stopped}", len(box.backups) == 1 and result["backup"] == _OKB)
+    _fresh()
+    _store(D(1))
+    _store(D(2))
+    with rng(2):
+        result, text, box = _run()
+    check("nothing to fetch (all days stored): exit 0, no connect, the backup step runs once",
+          result["exit_code"] == 0 and result["message"] == "Nothing to fetch" and box.events == [] and len(box.backups) == 1 and result["backup"] == _OKB)
+    _fresh()
+    with rng(1, 3):
+        result, text, box = _run()
+    check("an empty date range: exit 0, the backup step runs once", result["exit_code"] == 0 and len(box.backups) == 1 and result["backup"] == _OKB)
+    for label, kw, want_exit in (
+            ("a failed connect (exit 3)", {"connect_exc": RuntimeError(SECRET_TEXT)}, 3),
+            ("a stop error at connect (exit 2)", {"connect_exc": papi.PersonalRateLimited("Garmin answered HTTP 429", 429)}, 2),
+            ("a missing key (exit 2, nothing to close)", {"ctor_exc": papi.PersonalKeyError("No Personal API key is stored")}, 2),
+            ("a stop error in the middle (exit 2)", {"script": {D(1): "rich", D(2): {"sleep_day": papi.PersonalAuthError("Garmin rejected the token", 401)}}}, 2),
+            ("the abort after three days (exit 3)", {"script": {D(i): "fail_all" for i in (1, 2, 3)}}, 3),
+            ("a day with an exception (exit 0)", {"script": {D(1): ("exc", RuntimeError(SECRET_TEXT))}}, 0)):
+        _fresh()
+        with rng(3):
+            result, text, box = _run(**kw)
+        check(f"{label}: exit {want_exit} and the backup step runs once", result["exit_code"] == want_exit and len(box.backups) == 1 and result["backup"] == _OKB)
+    ev = threading.Event()
+    ev.set()
+    _fresh()
+    with rng(3):
+        result, text, box = _run(stop_event=ev)
+    check("a stop by the user (exit 0, reason user): the backup step runs once", result["stop_reason"] == "user" and len(box.backups) == 1)
+    _fresh()
+    _qlog(D(1))
+    seen = []
+    box_k = types.SimpleNamespace(script={D(1): "rich", D(2): ("exc", KeyboardInterrupt())}, apis=[], calls=[], events=[])
+
+    def factory_k(max_calls=None):
+        api = FakeApi(box_k, max_calls, None, None)
+        box_k.apis.append(api)
+        return api
+
+    with rng(3), patch.object(papi, "PersonalApi", factory_k), \
+         patch.object(orch.bkp, "backup_all", lambda should_stop=None: (seen.append(box_k.apis[0].closed), _OKB)[1]):
+        exc = _catch(lambda: orch.run_personal())
+    check("a KeyboardInterrupt in the loop: the backup step still runs once, after the connection is closed, and the interrupt leaves run_personal",
+          isinstance(exc, KeyboardInterrupt) and seen == [1])
+
+    # not after a start error
+    for label, cfg_kw, ev_kw in (("a negative day limit", {"MAX_DAYS_PER_SESSION": -1}, {}),
+                                 ("an unknown sync mode", {"SYNC_MODE": "bogus"}, {}),
+                                 ("a stop_event without is_set", {}, {"stop_event": object()})):
+        _fresh()
+        with _cfg_values(**cfg_kw):
+            result, text, box = _run(**ev_kw)
+        check(f"{label}: exit 1, the backup step does not run, result['backup'] is None",
+              result["exit_code"] == 1 and box.backups == [] and result["backup"] is None)
+
+    # the order: connection closed, finish step, then the backup
+    _fresh()
+    order_log = []
+    real_close, real_finish = orch._close, orch._finish
+    with rng(2), \
+         patch.object(orch, "_close", side_effect=lambda api: (order_log.append("close"), real_close(api))[1]), \
+         patch.object(orch, "_finish", side_effect=lambda r, s: (order_log.append("finish"), real_finish(r, s))[1]), \
+         patch.object(orch.bkp, "backup_all", side_effect=lambda should_stop=None: (order_log.append("backup"), _OKB)[1]):
+        _run({D(1): "rich", D(2): "rich"}, spy_backup=False)
+    check("order: close, finish, backup", order_log == ["close", "finish", "backup"])
+    _fresh()
+    _store(D(1))
+    _store(D(2))
+    order_log.clear()
+    with rng(2), \
+         patch.object(orch, "_finish", side_effect=lambda r, s: (order_log.append("finish"), real_finish(r, s))[1]), \
+         patch.object(orch.bkp, "backup_all", side_effect=lambda should_stop=None: (order_log.append("backup"), _OKB)[1]):
+        _run(spy_backup=False)
+    check("order on the 'nothing to fetch' path: finish, backup", order_log == ["finish", "backup"])
+
+    # the stop check handed to the backup
+    _fresh()
+    with rng(1):
+        result, text, box, got = _bk_run(_OKB, script={D(1): "rich"})
+    check("without a stop_event the backup gets should_stop None", got == [None])
+    _fresh()
+    ev = threading.Event()
+    with rng(1):
+        result, text, box, got = _bk_run(_OKB, script={D(1): "rich"}, stop_event=ev)
+    check("with a stop_event the backup gets its is_set; it follows the event",
+          len(got) == 1 and got[0] == ev.is_set and got[0]() is False and (ev.set() or True) and got[0]() is True)
+
+    # the field: only {ok, stopped}, nothing else of the answer
+    _fresh()
+    answer = {"ok": True, "stopped": True, "raw": {"error": SECRET_TEXT}, "counter": {"copied": 1}}
+    with rng(1):
+        result, text, box, got = _bk_run(answer, script={D(1): "rich"})
+    check("result['backup'] has exactly ok and stopped, nothing else of the answer (no counts, no error text)",
+          result["backup"] == {"ok": True, "stopped": True} and SECRET_TEXT not in str(result) and SECRET_TEXT not in text
+          and result["exit_code"] == 0 and "not everything could be backed up" not in text)
+
+    # a backup that is not ok: one warning, a field, nothing else changes
+    for label, answer in (("ok False", {"ok": False, "stopped": False, "raw": {"error": SECRET_TEXT}}), ("no ok key", {})):
+        _fresh()
+        _qlog(D(1))
+        with rng(1):
+            result, text, box, got = _bk_run(answer, script={D(1): "rich"})
+        check(f"a backup that is not ok ({label}): one warning with a fixed text, result['backup'] = ok False",
+              text.count("Personal backup: not everything could be backed up (see the lines above) — tried again at the next run") == 1
+              and result["backup"] == {"ok": False, "stopped": False})
+        check(f"... ({label}) exit code 0, had_errors False, the day is stored and finished, no error text in result or log",
+              result["exit_code"] == 0 and result["had_errors"] is False and result["finish"]["marked"] == 1 and pw.list_days() == [D(1)]
+              and SECRET_TEXT not in str(result) and SECRET_TEXT not in text)
+
+    # a backup that raises: caught, the type only
+    for label, exc, kind in (("an Exception", RuntimeError(SECRET_TEXT), "RuntimeError"), ("an answer that is no dict", None, "AttributeError")):
+        _fresh()
+        _qlog(D(1))
+        with rng(1):
+            result, text, box, got = _bk_run(None if exc is None else {}, exc=exc, script={D(1): "rich"})
+        check(f"the backup step fails with {label}: one warning with the type only, result['backup'] = ok False, nothing raised",
+              text.count(f"Personal backup failed ({kind})") == 1 and SECRET_TEXT not in text and result["backup"] == {"ok": False, "stopped": False}
+              and result["exit_code"] == 0 and result["had_errors"] is False)
+    _fresh()
+    with rng(1):
+        exc = _catch(lambda: _bk_run(exc=KeyboardInterrupt(), script={D(1): "rich"}))
+    check("a KeyboardInterrupt inside the backup step is no Exception: it leaves run_personal", isinstance(exc, KeyboardInterrupt))
+
+    # the two answers are taken independently; the types are bool; the level is a warning; no lock is held
+    _fresh()
+    with rng(1):
+        result, text, box, got = _bk_run({"ok": False, "stopped": True}, script={D(1): "rich"})
+    check("a backup that failed in one part and was then stopped (ok False, stopped True): both are kept as they are",
+          result["backup"] == {"ok": False, "stopped": True} and text.count("Personal backup: not everything could be backed up") == 1)
+    _fresh()
+    with rng(1):
+        result, text, box, got = _bk_run({"ok": 1, "stopped": 0}, script={D(1): "rich"})
+    check("the field holds real booleans, whatever the answer holds", result["backup"]["ok"] is True and result["backup"]["stopped"] is False)
+    for label, answer, exc, needle in (("not ok", {"ok": False}, None, "Personal backup: not everything could be backed up"),
+                                       ("an Exception", None, RuntimeError(SECRET_TEXT), "Personal backup failed (RuntimeError)")):
+        _fresh()
+        with rng(1), patch.object(orch.log, "warning", wraps=orch.log.warning) as _w, patch.object(orch.log, "error") as _e, \
+             patch.object(orch.log, "info") as _i:
+            _bk_run(answer, exc=exc, script={D(1): "rich"})
+        check(f"the message of a backup that is {label} is logged at warning level, not as error or info",
+              sum(needle in str(c.args[0]) for c in _w.call_args_list) == 1
+              and not any(needle in str(c.args[0]) for c in _e.call_args_list + _i.call_args_list))
+    _fresh()
+    held = []
+
+    def _lock_probe(should_stop=None):
+        held.append(quality.QUALITY_LOCK.locked())
+        return _OKB
+
+    with rng(1), patch.object(orch.bkp, "backup_all", _lock_probe):
+        _run({D(1): "rich"}, spy_backup=False)
+    check("the backup step does not hold the quality lock", held == [False])
+
+    # the real backup in isolated folders
+    _fresh_bk()
+    with _cfg_values(**_bk_dirs), rng(3):
+        result, text, box = _run({D(1): "rich", D(2): "rich", D(3): {}}, spy_backup=False)
+
+    def _names(root):
+        """The day files in a backup folder: the month folder of the current month and the ZIP of a past month, both."""
+        out = {q.name for q in root.rglob("*.json")} if root.exists() else set()
+        for q in (root.glob("*.zip") if root.exists() else []):
+            with zipfile.ZipFile(q) as z:
+                out |= set(z.namelist())
+        return out
+
+    def _tree(root):
+        return {q.relative_to(root).as_posix(): q.read_bytes() for q in sorted(root.rglob("*")) if q.is_file()} if root.exists() else {}
+
+    counter = cfg.PERSONAL_DIR / cfg.PERSONAL_EMPTY_FILE_NAME
+    copy = _bk_dirs["PERSONAL_BACKUP_DIR"] / cfg.PERSONAL_EMPTY_FILE_NAME
+    check("the real backup: the two stored days are in the raw backup and the source backup, the empty day is not",
+          result["backup"] == _OKB
+          and _names(_bk_dirs["PERSONAL_RAW_BACKUP_DIR"]) == {f"{cfg.PERSONAL_FILE_PREFIX}{D(1)}.json", f"{cfg.PERSONAL_FILE_PREFIX}{D(2)}.json"}
+          and _names(_bk_dirs["PERSONAL_SOURCE_BACKUP_DIR"]) == {f"{cfg.PERSONAL_SOURCE_FILE_PREFIX}{D(1)}.json", f"{cfg.PERSONAL_SOURCE_FILE_PREFIX}{D(2)}.json"})
+    check("... and the counter file (the empty day) is a byte-equal copy", counter.is_file() and copy.is_file() and copy.read_bytes() == counter.read_bytes())
+    before = _tree(_bk_dirs["PERSONAL_BACKUP_DIR"])
+    with _cfg_values(**_bk_dirs), rng(2):
+        result, text, box = _run(spy_backup=False)
+    after = _tree(_bk_dirs["PERSONAL_BACKUP_DIR"])
+    check("a second run with nothing to fetch leaves the backup byte-identical, the backup step says ok",
+          result["message"] == "Nothing to fetch" and result["backup"] == _OKB and after == before)
+    _fresh_bk()
+    _store(D(5))
+    ev = threading.Event()
+    ev.set()
+    with _cfg_values(**_bk_dirs), rng(3):
+        result, text, box = _run({D(i): "rich" for i in (1, 2, 3)}, stop_event=ev, spy_backup=False)
+    check("a stop by the user: the backup ends quietly (ok True, stopped True), nothing is copied, the run itself is not an error",
+          result["stop_reason"] == "user" and result["backup"] == {"ok": True, "stopped": True} and result["had_errors"] is False
+          and not _bk_dirs["PERSONAL_BACKUP_DIR"].exists())
+    _fresh_bk()
+    with _cfg_values(**_bk_dirs), rng(1, 3):
+        result, text, box = _run(spy_backup=False)
+    check("without a Personal store the backup step does nothing: ok, no backup folder", result["backup"] == _OKB and not _bk_dirs["PERSONAL_BACKUP_DIR"].exists())
+    _fresh_bk()
+    with _cfg_values(**_bk_dirs), rng(1):
+        result, text, box = _run({D(1): "rich"}, stop_event=_EvThenRaise(1), spy_backup=False)
+    check("a stop_event whose is_set raises an Exception during the backup: counted as a failure of the backup (ok False), not raised, the run is exit 0",
+          result["exit_code"] == 0 and result["backup"]["ok"] is False and result["stored"] == 1)
 
 summary()

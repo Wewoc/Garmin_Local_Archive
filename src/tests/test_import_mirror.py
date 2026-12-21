@@ -780,7 +780,7 @@ with _isolated_log_env("imp2_ctxdelta") as _b:
     _o, _c = _im_logged(_im._analyse_context_delta_container, _paths, _b)
     check("4h2 context delta (container): all files are ordered, only an existing one is logged as overwrite",
           _o == _paths
-          and ("debug", "  import_mirror: context overwrite — context_data/weather/raw/there.json") in _c
+          and ("debug", "  import_mirror: context overwrite — 'context_data/weather/raw/there.json'") in _c
           and not any("new.json" in m for _, m in _c if "overwrite" in m))
 
 # -- 7. loops go on after a bad entry -------------------------------------------------------------------------------
@@ -1789,6 +1789,732 @@ with patch.object(_dyw, "restore_master", return_value={"status": "failed", "rea
     _r, _b = _dy_import("dy_mfailed")
 check("diary import: a field list that cannot be written is an error and told", _r["ok"] is False and _r["errors"] == 1
       and _r["diary_master"] == "refused:write_failed" and _r["diary_days_copied"] == 3)
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  4h5. garmin_import_mirror — the Personal sections of the container (v1.7.9.5, block P4c-2)
+# ══════════════════════════════════════════════════════════════════════════════
+section("4h5. garmin_import_mirror — Personal sections (v1.7.9.5)")
+import contextlib as _ctl5
+import garmin_personal_finish as _fin5
+import garmin_personal_writer as _pw5
+import garmin_writer as _wr5
+from gla_testenv import _cfg_values as _cv5
+
+_PP_D1, _PP_D2, _PP_D3 = "2026-11-10", "2026-11-11", "2026-11-12"
+_PP_PRE = "garmin_data/personal"
+
+
+def _pp_raw(day, steps=4321):
+    """A raw day with heart-rate values: the label is "high"."""
+    return {"date": day, "heart_rates": {"heartRateValues": [[1000, 60], [1001, 61]], "restingHeartRate": 50},
+            "user_summary": {"totalSteps": steps}}
+
+
+def _pp_std(day, steps=777):
+    """A raw day with the step count only: the label is "standard"."""
+    return {"date": day, "user_summary": {"totalSteps": steps}}
+
+
+@_ctl5.contextmanager
+def _pp_env(name):
+    """An isolated archive: log, raw, summary and the Personal silo in a fresh folder."""
+    with _isolated_log_env(name) as _bb:
+        with _cv5(PERSONAL_DIR=_bb / "personal", PERSONAL_RAW_DIR=_bb / "personal" / "raw",
+                  PERSONAL_SOURCE_DIR=_bb / "personal" / "source", SUMMARY_DIR=_bb / "summary"):
+            yield _bb
+
+
+def _pp_make(days, counter=True):
+    """{day: raw dict} -> (raw files, source files, counter bytes), each {container path: bytes}, made by the writer itself."""
+    with _pp_env("pp_make") as _bb:
+        for d, raw in days.items():
+            assert _pw5.write_day(d, {"sleep": {"a": [1, 2, 3, d]}}, raw, fetched_at="2026-11-20T08:00:00") == _pw5.WRITTEN
+        if counter:
+            _pw5.record_empty_answer("2026-11-09")
+        raws = {f"{_PP_PRE}/raw/{cfg.PERSONAL_FILE_PREFIX}{d}.json": (cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}{d}.json").read_bytes() for d in days}
+        srcs = {f"{_PP_PRE}/source/{cfg.PERSONAL_SOURCE_FILE_PREFIX}{d}.json": (cfg.PERSONAL_SOURCE_DIR / f"{cfg.PERSONAL_SOURCE_FILE_PREFIX}{d}.json").read_bytes() for d in days}
+        ctr = (cfg.PERSONAL_DIR / cfg.PERSONAL_EMPTY_FILE_NAME).read_bytes() if counter else None
+    return raws, srcs, ctr
+
+
+def _pp_container(path, entries=(), api_raws=None, p_raw=None, p_src=None, bulk=None):
+    sec = _mirror_sections(days=[], raws=api_raws)
+    sec["quality_log"]["garmin_data/log/quality_log.json"] = _jb({"days": list(entries)})
+    if p_raw is not None:
+        sec["personal"] = dict(p_raw)
+    if p_src is not None:
+        sec["personal_source"] = dict(p_src)
+    if bulk is not None:
+        sec["bulk"] = dict(bulk)
+    _craft_container(path, sec)
+
+
+def _pp_rel(which, day):
+    prefix = cfg.PERSONAL_FILE_PREFIX if which == "raw" else cfg.PERSONAL_SOURCE_FILE_PREFIX
+    return f"{_PP_PRE}/{which}/{prefix}{day}.json"
+
+
+_PP_RAWS, _PP_SRCS, _PP_CTR = _pp_make({_PP_D1: _pp_raw(_PP_D1), _PP_D2: _pp_std(_PP_D2)})
+_PP_CTR_REL = f"{_PP_PRE}/{cfg.PERSONAL_EMPTY_FILE_NAME}"
+_PP_FULL = {**_PP_RAWS, _PP_CTR_REL: _PP_CTR}
+_PP_BASE = {"raw_copied": 0, "raw_skipped": 0, "context_copied": 0, "source_copied": 0, "bulk_copied": 0,
+            "bulk_skipped": 0, "originals_copied": 0, "export_days": 0, "errors": 0, "ok": True}
+_pp_c1 = _M4H / "pp1.gla"
+_pp_container(_pp_c1, p_raw=_PP_FULL, p_src=_PP_SRCS)
+
+
+def _pp_entries():
+    return {e["date"]: e for e in quality._load_quality_log()["days"]}
+
+
+def _pp_tree(root):
+    return {} if not root.exists() else {p.relative_to(root).as_posix(): (p.stat().st_mtime_ns, p.read_bytes()) for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+# -- an empty archive gets the Personal store, byte for byte, and what a Personal run gives its days ---------------------
+_pp_seq = []
+_real_pw_import, _real_raw_import, _real_bulk_import = _pw5.import_day_file, _im._import_raw_from_bytes, _im._import_bulk_from_bytes
+
+
+def _pp_spy_pw(which, day, data):
+    _pp_seq.append(("personal", which, day))
+    return _real_pw_import(which, day, data)
+
+
+def _pp_spy_raw(*a, **k):
+    _pp_seq.append(("raw",))
+    return _real_raw_import(*a, **k)
+
+
+def _pp_spy_bulk(*a, **k):
+    _pp_seq.append(("bulk",))
+    return _real_bulk_import(*a, **k)
+
+
+with _pp_env("pp_empty") as _b:
+    with patch.object(_pw5, "import_day_file", _pp_spy_pw), patch.object(_im, "_import_raw_from_bytes", _pp_spy_raw), \
+            patch.object(_im, "_import_bulk_from_bytes", _pp_spy_bulk):
+        _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 empty archive: ok, 4 day files written, nothing skipped, the base counts unchanged, the two new keys named",
+          _r == {**_PP_BASE, "personal_copied": 4, "personal_skipped": 0})
+    check("4h5 order: bulk first, then the source days, then the raw days of the Personal store, the raw import of the API last",
+          _pp_seq == [("bulk",), ("personal", "source", _PP_D1), ("personal", "source", _PP_D2),
+                      ("personal", "raw", _PP_D1), ("personal", "raw", _PP_D2), ("raw",)])
+    check("4h5 the day files and the counter file are in the store byte for byte",
+          all((cfg.PERSONAL_RAW_DIR / p.rsplit("/", 1)[1]).read_bytes() == b for p, b in _PP_RAWS.items())
+          and all((cfg.PERSONAL_SOURCE_DIR / p.rsplit("/", 1)[1]).read_bytes() == b for p, b in _PP_SRCS.items())
+          and (cfg.PERSONAL_DIR / cfg.PERSONAL_EMPTY_FILE_NAME).read_bytes() == _PP_CTR)
+    _e = _pp_entries()
+    check("4h5 a summary/ file is made for each Personal day",
+          all((cfg.SUMMARY_DIR / f"garmin_{d}.json").is_file() for d in (_PP_D1, _PP_D2)))
+    check("4h5 each Personal day has an entry: source personal, write False, no recheck, the label of the day (high / standard)",
+          set(_e) == {_PP_D1, _PP_D2} and all(_e[d]["source"] == "personal" and _e[d]["write"] is False and _e[d]["recheck"] is False for d in _e)
+          and _e[_PP_D1]["quality"] == "high" and _e[_PP_D2]["quality"] == "standard")
+    check("4h5 each Personal day is marked (entry personal, fetched today)",
+          all(isinstance(_e[d].get("personal"), dict) and _e[d]["personal"].get("fetched") for d in _e))
+
+    # the same container again: nothing changes
+    _before = (_pp_tree(cfg.PERSONAL_DIR), _pp_tree(cfg.SUMMARY_DIR), {d: dict(e) for d, e in _pp_entries().items()})
+    _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 the same container again: 0 written, 4 skipped, no error",
+          _r == {**_PP_BASE, "personal_copied": 0, "personal_skipped": 4})
+    check("4h5 ... the store, summary/ and the entries are as they were (bytes and mtimes), still one entry per day",
+          _before == (_pp_tree(cfg.PERSONAL_DIR), _pp_tree(cfg.SUMMARY_DIR), {d: dict(e) for d, e in _pp_entries().items()})
+          and len(quality._load_quality_log()["days"]) == 2)
+
+# -- the dry run ----------------------------------------------------------------------------------------------------------
+with _pp_env("pp_dry") as _b:
+    _r = _im.run_import_mirror(_pp_c1, _b, "pw", dry_run=True)
+    check("4h5 dry run: personal_to_copy counts the 4 day files missing here by name; nothing is written (no store, no summary)",
+          _r["ok"] is True and _r["personal_to_copy"] == 4 and not cfg.PERSONAL_DIR.exists() and not cfg.SUMMARY_DIR.exists())
+    _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 dry run after the import: 0 left to copy", _im.run_import_mirror(_pp_c1, _b, "pw", dry_run=True)["personal_to_copy"] == 0)
+    _pw5_src_gone = cfg.PERSONAL_SOURCE_DIR / f"{cfg.PERSONAL_SOURCE_FILE_PREFIX}{_PP_D2}.json"
+    _pw5_src_gone.unlink()
+    check("4h5 dry run: counted by the name of the kind and the day (a missing source day counts, the raw day of that day does not)",
+          _im.run_import_mirror(_pp_c1, _b, "pw", dry_run=True)["personal_to_copy"] == 1)
+
+_pp_c_asym = _M4H / "pp_asym.gla"
+_pp_container(_pp_c_asym, p_raw=_PP_RAWS, p_src={_pp_rel("source", _PP_D1): _PP_SRCS[_pp_rel("source", _PP_D1)]})
+with _pp_env("pp_asym") as _b:
+    for _w, _d in (("raw", _PP_D1), ("raw", _PP_D2)):
+        _pw5.import_day_file(_w, _d, _PP_RAWS[_pp_rel("raw", _d)])
+    check("4h5 dry run with different days in the two sections (raw: 2 days here, source: 1 day missing): exactly 1 to copy "
+          "(a mix-up of the kinds gives 2)",
+          _im.run_import_mirror(_pp_c_asym, _b, "pw", dry_run=True)["personal_to_copy"] == 1)
+
+# -- a container without the sections imports as before ---------------------------------------------------------------------
+with _pp_env("pp_none") as _b:
+    with patch.object(_pw5, "import_day_file") as _spy_f, patch.object(_pw5, "import_empty_answers") as _spy_c:
+        _r = _im.run_import_mirror(_arch, _b, "pw")
+        _rd = _im.run_import_mirror(_arch, _b, "pw", dry_run=True)
+    check("4h5 a container without the Personal sections: no personal key in the result or the dry run, the writer is not called, no store made",
+          not any(k.startswith("personal") for k in _r) and not any(k.startswith("personal") for k in _rd)
+          and not _spy_f.called and not _spy_c.called and not cfg.PERSONAL_DIR.exists())
+
+# -- the order sent to the container: only sections that have files ------------------------------------------------------------
+_pp_c_ctr = _M4H / "pp_ctr.gla"
+_pp_container(_pp_c_ctr, p_raw={_PP_CTR_REL: _PP_CTR})
+_real_fulfill = sys.modules["garmin_container"].fulfill_order
+_pp_orders = []
+
+
+def _pp_spy_fulfill(path, password, order, **kw):
+    _pp_orders.append({k: list(v) for k, v in order.items()})
+    return _real_fulfill(path, password, order, **kw)
+
+
+with _pp_env("pp_order") as _b:
+    with patch.object(sys.modules["garmin_container"], "fulfill_order", _pp_spy_fulfill):
+        _im.run_import_mirror(_pp_c1, _b, "pw")
+        _im.run_import_mirror(_pp_c_ctr, _b, "pw")
+        _im.run_import_mirror(_arch, _b, "pw")
+    check("4h5 the order names personal_source and personal when the container has them (the counter file with the raw days)",
+          set(_pp_orders[0]["personal_source"]) == set(_PP_SRCS) and set(_pp_orders[0]["personal"]) == set(_PP_FULL))
+    check("4h5 a container with the counter file only: the order has personal and no personal_source; one without the sections: neither key",
+          set(_pp_orders[1]) >= {"personal"} and "personal_source" not in _pp_orders[1]
+          and not any(k.startswith("personal") for k in _pp_orders[2]))
+
+# -- a container with the counter file only ----------------------------------------------------------------------------------
+with _pp_env("pp_ctr") as _b:
+    _r = _im.run_import_mirror(_pp_c_ctr, _b, "pw")
+    check("4h5 counter file only: ok, no day files, the counter file written, no entry, no summary, the keys are there",
+          _r == {**_PP_BASE, "personal_copied": 0, "personal_skipped": 0}
+          and (cfg.PERSONAL_DIR / cfg.PERSONAL_EMPTY_FILE_NAME).read_bytes() == _PP_CTR
+          and not cfg.SUMMARY_DIR.exists() and quality._load_quality_log()["days"] == [])
+
+# -- a source day without its raw day, a raw day without its source -------------------------------------------------------------
+_pp_c_src = _M4H / "pp_src.gla"
+_pp_container(_pp_c_src, p_src={_pp_rel("source", _PP_D1): _PP_SRCS[_pp_rel("source", _PP_D1)]})
+_pp_c_raw = _M4H / "pp_raw.gla"
+_pp_container(_pp_c_raw, p_raw={_pp_rel("raw", _PP_D1): _PP_RAWS[_pp_rel("raw", _PP_D1)]})
+with _pp_env("pp_srconly") as _b:
+    _r = _im.run_import_mirror(_pp_c_src, _b, "pw")
+    check("4h5 a source day alone: written, but no summary, no entry, no mark (they follow the raw day)",
+          _r["personal_copied"] == 1 and _r["errors"] == 0 and _pw5.list_source_days() == [_PP_D1] and _pw5.list_days() == []
+          and not cfg.SUMMARY_DIR.exists() and quality._load_quality_log()["days"] == [])
+with _pp_env("pp_rawonly") as _b:
+    _r = _im.run_import_mirror(_pp_c_raw, _b, "pw")
+    check("4h5 a raw day alone: written with its summary, entry and mark; no source day made up",
+          _r["personal_copied"] == 1 and _r["errors"] == 0 and _pw5.list_days() == [_PP_D1] and _pw5.list_source_days() == []
+          and _pp_entries()[_PP_D1]["source"] == "personal" and (cfg.SUMMARY_DIR / f"garmin_{_PP_D1}.json").is_file())
+
+# -- names the importer does not know are left out with a warning, never an error ----------------------------------------------
+_pp_c_odd = _M4H / "pp_odd.gla"
+_pp_container(_pp_c_odd, p_raw={**_PP_FULL, f"{_PP_PRE}/raw/notes.txt": b"x", f"{_PP_PRE}/raw/{cfg.PERSONAL_EMPTY_FILE_NAME}": b"{}",
+                                _pp_rel("source", _PP_D3): _PP_SRCS[_pp_rel("source", _PP_D1)]},
+              p_src={**_PP_SRCS, f"{_PP_PRE}/source/stray.bin": b"y", _pp_rel("raw", _PP_D3): _PP_RAWS[_pp_rel("raw", _PP_D1)]})
+with _pp_env("pp_odd") as _b:
+    _r, _calls = _im_logged(_im.run_import_mirror, _pp_c_odd, _b, "pw")
+    _warn = [m for lvl, m in _calls if lvl == "warning" and "skipped" in m]
+    check("4h5 unknown names (a stray file, the counter name in raw/, a source name in personal, a raw name in personal_source): "
+          "five warnings, no error, the valid files are imported",
+          len(_warn) == 5 and _r["errors"] == 0 and _r["ok"] is True and _r["personal_copied"] == 4
+          and _pw5.list_days() == [_PP_D1, _PP_D2] and _pw5.list_source_days() == [_PP_D1, _PP_D2])
+    check("4h5 ... nothing was written for them (no day of the third date, no stray file)",
+          _PP_D3 not in _pw5.list_days() and _PP_D3 not in _pw5.list_source_days()
+          and sorted(p.name for p in cfg.PERSONAL_RAW_DIR.iterdir()) == sorted(p.rsplit("/", 1)[1] for p in _PP_RAWS))
+
+# -- P4e: a file named like the key file is never a day file of the Personal store -------------------------------------------------
+_pp_key_names = [f"{_PP_PRE}/personal_key.enc", f"{_PP_PRE}/raw/personal_key.enc"]
+_pp_c_key = _M4H / "pp_key.gla"
+_pp_container(_pp_c_key, p_raw={**_PP_FULL, **{n: b"SENTINEL-KEY-TEXT" for n in _pp_key_names}},
+              p_src={**_PP_SRCS, f"{_PP_PRE}/source/personal_key.enc": b"SENTINEL-KEY-TEXT"})
+with _pp_env("pp_key") as _b:
+    _r, _calls = _im_logged(_im.run_import_mirror, _pp_c_key, _b, "pw")
+    _warn = [m for lvl, m in _calls if lvl == "warning" and "skipped" in m and "personal_key" in m]
+    check("4h5 P4e files named personal_key.enc in personal (root and raw/) and personal_source: three warnings, no error, the valid files come",
+          len(_warn) == 3 and _r["errors"] == 0 and _r["ok"] is True and _r["personal_copied"] == 4
+          and _pw5.list_days() == [_PP_D1, _PP_D2] and _pw5.list_source_days() == [_PP_D1, _PP_D2])
+    _written = [p for p in _b.rglob("*") if p.is_file()]
+    check("4h5 P4e ... no file of that name and no byte of its content was written anywhere below the archive",
+          not any("personal_key" in p.name for p in _written)
+          and not any(b"SENTINEL-KEY-TEXT" in p.read_bytes() for p in _written))
+
+# -- what the writer refuses or keeps ----------------------------------------------------------------------------------------------
+_bad_head = json.loads(_PP_RAWS[_pp_rel("raw", _PP_D1)].decode("utf-8"))
+_bad_head["origin"] = "gdpr_export"
+_pp_c_bad = _M4H / "pp_bad.gla"
+_pp_container(_pp_c_bad, p_raw={**_PP_FULL, _pp_rel("raw", _PP_D1): _jb(_bad_head)}, p_src=_PP_SRCS)
+with _pp_env("pp_bad") as _b:
+    _r = _im.run_import_mirror(_pp_c_bad, _b, "pw")
+    check("4h5 a raw day with a wrong origin: one error (ok False), the other three day files come, no entry for the refused day",
+          _r["errors"] == 1 and _r["ok"] is False and _r["personal_copied"] == 3
+          and _pw5.list_days() == [_PP_D2] and set(_pp_entries()) == {_PP_D2})
+_newer = json.loads(_PP_RAWS[_pp_rel("raw", _PP_D1)].decode("utf-8"))
+_newer["schema_version"] = 2
+_pp_c_newer = _M4H / "pp_newer.gla"
+_pp_container(_pp_c_newer, p_raw={**_PP_FULL, _pp_rel("raw", _PP_D1): _jb(_newer)}, p_src=_PP_SRCS)
+with _pp_env("pp_newer") as _b:
+    _r = _im.run_import_mirror(_pp_c_newer, _b, "pw")
+    check("4h5 a raw day of a newer schema stays in the container: skipped, no error, nothing written for that day, no entry",
+          _r["errors"] == 0 and _r["ok"] is True and _r["personal_copied"] == 3 and _r["personal_skipped"] == 1
+          and _pw5.list_days() == [_PP_D2] and set(_pp_entries()) == {_PP_D2})
+_pp_full_raws, _pp_full_srcs, _ = _pp_make({_PP_D1: {**_pp_raw(_PP_D1), "user_summary": {"totalSteps": 4321, "totalDistance": 99, "activeKilocalories": 7}}}, counter=False)
+with _pp_env("pp_fuller") as _b:
+    for _k, _v in _pp_full_raws.items():
+        (cfg.PERSONAL_RAW_DIR).mkdir(parents=True, exist_ok=True)
+        (cfg.PERSONAL_RAW_DIR / _k.rsplit("/", 1)[1]).write_bytes(_v)
+    _local_before = _pp_tree(cfg.PERSONAL_RAW_DIR)
+    _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 a fuller day here stays (kept: skipped, no error); the other three files are written",
+          _r["errors"] == 0 and _r["personal_copied"] == 3 and _r["personal_skipped"] == 1
+          and _pp_tree(cfg.PERSONAL_RAW_DIR)[f"{cfg.PERSONAL_FILE_PREFIX}{_PP_D1}.json"] == _local_before[f"{cfg.PERSONAL_FILE_PREFIX}{_PP_D1}.json"])
+
+# -- the counter file ------------------------------------------------------------------------------------------------------------------
+with _pp_env("pp_ctr_local") as _b:
+    cfg.PERSONAL_DIR.mkdir(parents=True, exist_ok=True)
+    _own_ctr = b'{"schema_version":1,"days":{"2026-01-01":{"empty_answers":5}}}'
+    (cfg.PERSONAL_DIR / cfg.PERSONAL_EMPTY_FILE_NAME).write_bytes(_own_ctr)
+    _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 local counters win: the local counter file stays as it was, nothing merged, no error, not counted as a day file",
+          _r["errors"] == 0 and _r["personal_copied"] == 4 and (cfg.PERSONAL_DIR / cfg.PERSONAL_EMPTY_FILE_NAME).read_bytes() == _own_ctr)
+_bad_ctr = _M4H / "pp_badctr.gla"
+_pp_container(_bad_ctr, p_raw={_PP_CTR_REL: b"[1, 2]"})
+with _pp_env("pp_ctr_bad") as _b:
+    _r = _im.run_import_mirror(_bad_ctr, _b, "pw")
+    check("4h5 a counter file that is no counter file: one error, nothing written", _r["errors"] == 1 and _r["ok"] is False and not cfg.PERSONAL_DIR.exists())
+
+# -- an existing summary is not made again; marks for the days written and the catch-up of the missing ones ------------------------------------------------------------
+with _pp_env("pp_summary") as _b:
+    cfg.SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.SUMMARY_DIR / f"garmin_{_PP_D1}.json").write_text("LOCAL-SUMMARY-DO-NOT-TOUCH", encoding="utf-8")
+    _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 a day that has a summary/ file keeps it (the other day gets one), and still gets its entry and mark",
+          (cfg.SUMMARY_DIR / f"garmin_{_PP_D1}.json").read_text(encoding="utf-8") == "LOCAL-SUMMARY-DO-NOT-TOUCH"
+          and (cfg.SUMMARY_DIR / f"garmin_{_PP_D2}.json").read_text(encoding="utf-8") != "LOCAL-SUMMARY-DO-NOT-TOUCH"
+          and _r["errors"] == 0 and "personal" in _pp_entries()[_PP_D1])
+with _pp_env("pp_nomark") as _b:
+    _pw5.import_day_file("raw", _PP_D1, _PP_RAWS[_pp_rel("raw", _PP_D1)])
+    _pw5.import_day_file("source", _PP_D1, _PP_SRCS[_pp_rel("source", _PP_D1)])
+    _put_log({"days": [{"date": _PP_D1, "quality": "high", "source": "personal", "write": False}]})
+    cfg.SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.SUMMARY_DIR / f"garmin_{_PP_D1}.json").write_text("{}", encoding="utf-8")
+    _r, _calls = _im_logged(_im.run_import_mirror, _pp_c1, _b, "pw")
+    check("4h5 a day that was already here unchanged gets its missing mark from the catch-up (P4d-1), as the day that came does; the log line names the one made good",
+          _r["personal_copied"] == 2 and _pp_entries()[_PP_D1].get("personal", {}).get("fetched")
+          and _pp_entries()[_PP_D2].get("personal", {}).get("fetched") and any("1 made good" in m for lvl, m in _calls))
+
+# -- the quality log may not be extended -----------------------------------------------------------------------------------------------------
+with _pp_env("pp_logbad") as _b:
+    cfg.QUALITY_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    cfg.QUALITY_LOG_FILE.write_text("{ this is not json", encoding="utf-8")
+    _r, _calls = _im_logged(_im.run_import_mirror, _pp_c1, _b, "pw")
+    check("4h5 a damaged quality log: the Personal days are stored, but no summary, entry or mark, one error, told loudly",
+          _r["errors"] == 1 and _r["ok"] is False and _r["personal_copied"] == 4 and _pw5.list_days() == [_PP_D1, _PP_D2]
+          and not cfg.SUMMARY_DIR.exists() and any(lvl == "error" and "not usable" in m for lvl, m in _calls)
+          and not any("personal" in e for e in quality._load_quality_log()["days"]))
+with _pp_env("pp_lognew") as _b:
+    check("4h5 no quality log yet (a new archive) may be extended: entries and marks are made",
+          not cfg.QUALITY_LOG_FILE.exists() and _im.run_import_mirror(_pp_c1, _b, "pw")["errors"] == 0 and set(_pp_entries()) == {_PP_D1, _PP_D2})
+
+# -- the day of the API whose import failed is left out ------------------------------------------------------------------------------------------
+_api_entry = {"date": _PP_D1, "quality": "high", "source": "api", "write": True}
+_pp_c_fail = _M4H / "pp_apifail.gla"
+_pp_container(_pp_c_fail, entries=[_api_entry], api_raws={_PP_D1: b"this is not json"}, p_raw=_PP_FULL, p_src=_PP_SRCS)
+_pp_c_ok = _M4H / "pp_apiok.gla"
+_pp_container(_pp_c_ok, entries=[_api_entry], api_raws={_PP_D1: _day_raw(_PP_D1, "high")}, p_raw=_PP_FULL, p_src=_PP_SRCS)
+with _pp_env("pp_apifail") as _b:
+    _r = _im.run_import_mirror(_pp_c_fail, _b, "pw")
+    check("4h5 a raw day of the API that cannot be imported: its error is counted, its Personal day is stored, but it gets no entry, "
+          "no mark and no summary now (the other Personal day does)",
+          _r["errors"] == 1 and _r["personal_copied"] == 4 and _PP_D1 not in _pp_entries() and _PP_D2 in _pp_entries()
+          and not (cfg.SUMMARY_DIR / f"garmin_{_PP_D1}.json").exists())
+    _r, _calls = _im_logged(_im.run_import_mirror, _pp_c_ok, _b, "pw")
+    check("4h5 the next import with a good raw day fetches it: an entry of the API, none made up for it before; "
+          "the Personal day (stored in the import before) is marked by the catch-up now (P4d-1), the log line says 0 marks and 1 made good",
+          _r["errors"] == 0 and _r["raw_copied"] == 1 and _pp_entries()[_PP_D1]["source"] == "api"
+          and _pp_entries()[_PP_D1].get("personal", {}).get("fetched")
+          and any("0 marks, 1 made good" in m for lvl, m in _calls))
+with _pp_env("pp_apiboth") as _b:
+    _r = _im.run_import_mirror(_pp_c_ok, _b, "pw")
+    check("4h5 a day that has a raw day of the API and a Personal day: one entry (the API's), no second entry, the day marked",
+          _r["errors"] == 0 and _r["raw_copied"] == 1 and _r["personal_copied"] == 4
+          and len([e for e in quality._load_quality_log()["days"] if e["date"] == _PP_D1]) == 1
+          and _pp_entries()[_PP_D1]["source"] == "api" and "personal" in _pp_entries()[_PP_D1])
+
+# -- a pure Personal day that is also an entry of the container's log ---------------------------------------------------------------------------------
+_pp_p_entry = {"date": _PP_D2, "quality": "standard", "source": "personal", "write": False, "fields": {"steps": "standard"}}
+_pp_c_ent = _M4H / "pp_entry.gla"
+_pp_container(_pp_c_ent, entries=[_pp_p_entry], p_raw=_PP_FULL, p_src=_PP_SRCS)
+with _pp_env("pp_entry") as _b:
+    _r = _im.run_import_mirror(_pp_c_ent, _b, "pw")
+    check("4h5 the entry of a pure Personal day in the container's log (write False, no raw file): no error, not an export day, one entry, marked",
+          _r["errors"] == 0 and _r["export_days"] == 0 and _r["personal_copied"] == 4
+          and len([e for e in quality._load_quality_log()["days"] if e["date"] == _PP_D2]) == 1
+          and _pp_entries()[_PP_D2]["source"] == "personal" and "personal" in _pp_entries()[_PP_D2])
+_pp_one = _pp_make({_D1: _pp_std(_D1)}, counter=False)
+_pp_c_agg = _M4H / "pp_agg.gla"
+_pp_container(_pp_c_agg, entries=[{"date": _D1, "quality": "standard", "source": "personal", "write": False, "fields": {"day": True}}],
+              p_raw=_pp_one[0], p_src=_pp_one[1], bulk={_REL_D1_A: _BB["agg_d1"]})
+with _pp_env("pp_agg") as _b:
+    _r = _im.run_import_mirror(_pp_c_agg, _b, "pw")
+    check("4h5 the same with daily values in the container: the export-day branch makes the entry, the finish step finds it (existing) and marks: "
+          "exactly one entry, source personal",
+          _r["errors"] == 0 and _r["export_days"] == 1 and _r["personal_copied"] == 2
+          and [e["source"] for e in quality._load_quality_log()["days"] if e["date"] == _D1] == ["personal"] and "personal" in _pp_entries()[_D1])
+
+# -- the import only touches the Personal days it had a part in ---------------------------------------------------------------------------------------------------------
+with _pp_env("pp_scope") as _b:
+    _pw5.write_day(_PP_D3, {"sleep": {"a": [1, 2, 3]}}, _pp_raw(_PP_D3), fetched_at="2026-11-20T08:00:00")
+    _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 a Personal day that is only here (not in the container) is left as it is: no summary, no entry, no mark made for it by the import",
+          _r["errors"] == 0 and _PP_D3 in _pw5.list_days() and not (cfg.SUMMARY_DIR / f"garmin_{_PP_D3}.json").exists()
+          and _PP_D3 not in _pp_entries() and set(_pp_entries()) == {_PP_D1, _PP_D2})
+
+# -- days that were stored before are healed (summary, entry, mark), the order of the steps, a source-only container with a damaged log -----------------------------------
+with _pp_env("pp_heal") as _b:
+    for _d in (_PP_D1, _PP_D2):
+        _pw5.import_day_file("raw", _d, _PP_RAWS[_pp_rel("raw", _d)])
+        _pw5.import_day_file("source", _d, _PP_SRCS[_pp_rel("source", _d)])
+    _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 days that are in the store already (nothing written now) but have no summary, entry or mark get them from the import "
+          "(the days of the container only)",
+          _r["errors"] == 0 and _r["personal_copied"] == 0 and _r["personal_skipped"] == 4
+          and all((cfg.SUMMARY_DIR / f"garmin_{d}.json").is_file() for d in (_PP_D1, _PP_D2))
+          and set(_pp_entries()) == {_PP_D1, _PP_D2} and all("personal" in e for e in _pp_entries().values()))
+_pp_hi = _pp_make({_D1: _pp_raw(_D1)}, counter=False)
+_pp_c_lab = _M4H / "pp_label.gla"
+_pp_container(_pp_c_lab, entries=[{"date": _D1, "quality": "standard", "source": "personal", "write": False, "fields": {"day": True}}],
+              p_raw=_pp_hi[0], p_src=_pp_hi[1], bulk={_REL_D1_A: _BB["agg_d1"]})
+with _pp_env("pp_label") as _b:
+    _r = _im.run_import_mirror(_pp_c_lab, _b, "pw")
+    check("4h5 the export-day branch comes before the finish step: the entry of the container's log (standard) is the one that stays, "
+          "although the Personal day alone would give high",
+          _r["errors"] == 0 and _r["export_days"] == 1 and _pp_entries()[_D1]["quality"] == "standard" and "personal" in _pp_entries()[_D1])
+with _pp_env("pp_srclog") as _b:
+    cfg.QUALITY_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    cfg.QUALITY_LOG_FILE.write_text("{ this is not json", encoding="utf-8")
+    _r = _im.run_import_mirror(_pp_c_src, _b, "pw")
+    check("4h5 a container with a source day only and a damaged quality log: nothing is to be made, so no error (the log gate only counts when a raw day is there)",
+          _r["errors"] == 0 and _r["ok"] is True and _r["personal_copied"] == 1)
+
+# -- failures of the finish step are errors, never silent ---------------------------------------------------------------------------------------------------
+with _pp_env("pp_listfail") as _b:
+    with patch.object(_fin5, "day_files", side_effect=PermissionError("no access: SECRET-PATH")):
+        _r, _calls = _im_logged(_im.run_import_mirror, _pp_c1, _b, "pw")
+    check("4h5 a store that cannot be listed is one error (never 'no day'): the days are stored, no entry, the log names the type only",
+          _r["errors"] == 1 and _r["personal_copied"] == 4 and quality._load_quality_log()["days"] == []
+          and any("PermissionError" in m for _l, m in _calls) and not any("SECRET-PATH" in m for _l, m in _calls))
+_real_listdir = _fin5.os.listdir
+
+
+def _pp_listdir(path="."):
+    if Path(path) == cfg.PERSONAL_RAW_DIR:
+        raise PermissionError("no access")
+    return _real_listdir(path)
+
+
+with _pp_env("pp_listdir") as _b:
+    with patch.object(_fin5.os, "listdir", _pp_listdir):
+        _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 a Personal folder whose listing fails (only that folder; the raw/ listing of the finish step works) is one error, not 'no day': "
+          "no summary, no entry, no mark; the days are stored",
+          _r["errors"] == 1 and _r["personal_copied"] == 4 and quality._load_quality_log()["days"] == [] and not cfg.SUMMARY_DIR.exists())
+with _pp_env("pp_finfail") as _b:
+    with patch.object(_fin5, "apply_personal", side_effect=RuntimeError("boom: SECRET-VALUE")):
+        _r, _calls = _im_logged(_im.run_import_mirror, _pp_c1, _b, "pw")
+    check("4h5 an exception in the finish step is one error, the type only in the log, the import goes on (the Personal days are stored)",
+          _r["errors"] == 1 and _r["personal_copied"] == 4 and any("RuntimeError" in m for _l, m in _calls)
+          and not any("SECRET-VALUE" in m for _l, m in _calls))
+with _pp_env("pp_sumfail") as _b:
+    with patch.object(_wr5, "rebuild_summary", return_value=False):
+        _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 a summary that cannot be made: each such day is one error, it gets no entry and no mark",
+          _r["errors"] == 2 and _r["ok"] is False and quality._load_quality_log()["days"] == [])
+with _pp_env("pp_savefail") as _b:
+    with patch.object(quality, "_save_quality_log", return_value=False):
+        _r, _calls = _im_logged(_im.run_import_mirror, _pp_c1, _b, "pw")
+    check("4h5 a quality log that cannot be saved after the finish step made entries: one error, told",
+          _r["errors"] == 1 and any(lvl == "error" and "could not be saved" in m for lvl, m in _calls))
+with _pp_env("pp_savefail2") as _b:
+    with patch.object(quality, "_save_quality_log", return_value=False):
+        _r = _im.run_import_mirror(_arch, _b, "pw")
+    check("4h5 ... but a failed save without a Personal change adds no error (the earlier behaviour)", _r["errors"] == 0)
+
+# -- bytes that do not come back ----------------------------------------------------------------------------------------------------------------------------------
+_real_f2 = sys.modules["garmin_container"].fulfill_order
+
+
+def _pp_dropping(path, password, order, **kw):
+    got = _real_f2(path, password, order, **kw)
+    got.pop(_pp_rel("raw", _PP_D2), None)
+    got.pop(_PP_CTR_REL, None)
+    return got
+
+
+with _pp_env("pp_drop") as _b:
+    with patch.object(sys.modules["garmin_container"], "fulfill_order", _pp_dropping):
+        _r = _im.run_import_mirror(_pp_c1, _b, "pw")
+    check("4h5 bytes of a day file and of the counter file that are not delivered: one error each, the others come",
+          _r["errors"] == 2 and _r["personal_copied"] == 3 and _pw5.list_days() == [_PP_D1])
+
+# -- progress -----------------------------------------------------------------------------------------------------------------------------------------------------------
+_pp_many = {f"2026-10-{n:02d}": _pp_std(f"2026-10-{n:02d}", 100 + n) for n in range(1, 13)}
+_pp_mr, _pp_ms, _ = _pp_make(_pp_many, counter=False)
+_pp_c_many = _M4H / "pp_many.gla"
+_pp_container(_pp_c_many, p_raw=_pp_mr, p_src=_pp_ms)
+with _pp_env("pp_progress") as _b:
+    _lines = []
+    _r = _im.run_import_mirror(_pp_c_many, _b, "pw", progress=_lines.append)
+    check("4h5 progress: the Personal day files give lines at the tenths, and the sections are announced when decrypted",
+          _r["errors"] == 0 and _r["personal_copied"] == 24 and any("Personal day files" in t for t in _lines)
+          and any("decrypting personal" in t for t in _lines))
+
+# -- the guards of this block --------------------------------------------------------------------------------------------------------------------------------------------
+_pp_src_text = (Path(__file__).parent.parent / "garmin" / "garmin_import_mirror.py").read_text(encoding="utf-8")
+check("4h5 the importer imports the Personal modules only inside functions (the guard of the other modules is not changed by it)",
+      not any(ln.startswith(("import garmin_personal", "from garmin_personal")) for ln in _pp_src_text.splitlines()))
+
+# ══ 4h6 (v1.7.9.5, P4c-2b): names of the context and source sections ═══════════════════════════════════════════════════════════════════════
+# context: only files strictly below context_data/ (context_writer writes wherever it is told); source: only
+# garmin_data/source/garmin_source_YYYY-MM-DD.json with a real date, anything else is left out with a warning.
+_GOOD_SRC6 = _jb({"heart_rates": {"x": 1}})
+
+
+def _raises(fn, *args):
+    try:
+        fn(*args)
+    except Exception as e:                      # noqa: BLE001 - the type is the result
+        return type(e).__name__
+    return None
+
+
+_CTX_BAD6 = ["garmin_data/personal/raw/garmin_personal_2026-01-01.json", "garmin_data/raw/garmin_raw_2026-01-01.json",
+             "garmin_data/log/quality_log.json", "context_data", "context_dat/x.json", "context_data2/x.json",
+             "x/context_data/a.json", "context_data/nul:x.json", "context_data/a.json:s", "context_data/a:b.json"]
+if sys.platform == "win32":
+    _CTX_BAD6.append("context_data\\..\\garmin_data\\x.json")
+for _i6, _bad6 in enumerate(_CTX_BAD6):
+    _c6 = _M4H / f"ctx6_{_i6}.gla"
+    _craft_container(_c6, _mirror_sections(
+        days=[(_D1, "high", "bulk")], raws={_D1: _day_raw(_D1, "high")}, context={_bad6: _jb({"x": 1})}))
+    with _isolated_log_env(f"imp6_ctx{_i6}") as _b:
+        cfg.SUMMARY_DIR = _b / "summary"
+        _archive = _b / "archive"
+        _archive.mkdir()
+        _r = _im.run_import_mirror(_c6, _archive, "pw")
+        _rd = _im.run_import_mirror(_c6, _archive, "pw", dry_run=True)
+        check(f"4h6 context name {_bad6!r} outside context_data/: the whole import stops, nothing is written (also the valid day of the container)",
+              _r["ok"] is False and _r["errors"] == 1 and "rejected container path" in _r["error"]
+              and _r.get("raw_copied", 0) == 0
+              and not (_archive / "garmin_data").exists() and not (_archive / "context_data").exists())
+        check(f"4h6 ... the preview stops in the same way for {_bad6!r}",
+              _rd["ok"] is False and "rejected container path" in _rd["error"])
+
+_c6 = _M4H / "ctx6_second.gla"
+_craft_container(_c6, _mirror_sections(
+    days=[(_D1, "high", "bulk")], raws={_D1: _day_raw(_D1, "high")},
+    context={"context_data/weather/raw/a.json": _jb({"t": 1}), "garmin_data/log/x.json\n2026-12-10 INFO FAKE " + "A" * 300: _jb({"x": 1})}))
+with _isolated_log_env("imp6_ctxsecond") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _archive = _b / "archive"
+    _archive.mkdir()
+    _r, _calls = _im_logged(_im.run_import_mirror, _c6, _archive, "pw")
+    _errs6 = [m for lvl, m in _calls if lvl == "error"]
+    check("4h6 a bad context name after a valid one stops the import too, nothing is written (every name is checked)",
+          _r["ok"] is False and "rejected container path" in _r["error"] and not (_archive / "context_data").exists())
+    check("4h6 ... the abort text (result and log) is one line and cut: a name cannot forge a log line or make the message long",
+          "\n" not in _r["error"] and len(_r["error"]) < 220 and _errs6
+          and all("\n" not in m and len(m) < 260 for m in _errs6))
+
+_c6 = _M4H / "ctx6_good.gla"
+_craft_container(_c6, _mirror_sections(
+    days=[(_D1, "high", "bulk")], raws={_D1: _day_raw(_D1, "high")},
+    context={"context_data/weather/raw/a.json": _jb({"t": 1}), "context_data/_mcp_resync_pending.json": _jb({"p": 1})}))
+with _isolated_log_env("imp6_ctxgood") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _archive = _b / "archive"
+    _archive.mkdir()
+    _r = _im.run_import_mirror(_c6, _archive, "pw")
+    check("4h6 context names strictly below context_data/ (also a file directly in it) are imported as before",
+          _r["ok"] is True and _r["errors"] == 0 and _r["context_copied"] == 2
+          and json.loads((_archive / "context_data" / "weather" / "raw" / "a.json").read_text(encoding="utf-8")) == {"t": 1}
+          and (_archive / "context_data" / "_mcp_resync_pending.json").is_file())
+
+_SRC_JUNK6 = ["garmin_data/source/a.json", "garmin_data/source/garmin_source_2026-13-40.json",
+              "garmin_data/source/garmin_source_2023-02-29.json", "garmin_data/source/garmin_source_2026-01-01.json.bak",
+              "garmin_data/source/garmin_source_..\\x.json", "garmin_data/source/x/garmin_source_2026-01-01.json",
+              "garmin_data/source/garmin_source_\uff12\uff10\uff12\uff16-01-01.json", "garmin_data/source/garmin_source_2026-01-01.JSON"]
+_c6 = _M4H / "src6_mixed.gla"
+_craft_container(_c6, _mirror_sections(
+    days=[(_D1, "high", "bulk")], raws={_D1: _day_raw(_D1, "high")},
+    source={_SRC1: _GOOD_SRC6, **{_n: _jb({"x": 1}) for _n in _SRC_JUNK6}}))
+with _isolated_log_env("imp6_srcmixed") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _archive = _b / "archive"
+    _archive.mkdir()
+    _r, _calls = _im_logged(_im.run_import_mirror, _c6, _archive, "pw")
+    _warn6 = [m for lvl, m in _calls if lvl == "warning" and "unknown file in the source section" in m]
+    check("4h6 a source name that is no day file is left out with one warning each, the valid source day is imported, no error",
+          _r["ok"] is True and _r["errors"] == 0 and len(_warn6) == len(_SRC_JUNK6)
+          and sorted(p.name for p in cfg.SOURCE_DIR.rglob("*")) == ["garmin_source_2024-02-01.json"])
+    check("4h6 ... the warnings carry the name as ascii text, never a content line", all("{\"x\"" not in m for m in _warn6))
+    _rd = _im.run_import_mirror(_c6, _archive, "pw", dry_run=True)
+    check("4h6 the preview counts only the valid source day", _rd.get("source_to_copy") == 1)
+
+with _isolated_log_env("imp6_srcdirect") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _o, _c = _im_logged(_im._analyse_source_delta_container, ["garmin_data/source/a.json", _SRC1], _b)
+    check("4h6 source analysis: only the day file is ordered", _o == [_SRC1])
+    check("4h6 source analysis: a device name still stops it, even next to a name that would only be left out",
+          _raises(_im._analyse_source_delta_container, ["garmin_data/source/a.json", "garmin_data/source/COM3.json"], _b)
+          == "_PathTraversalError")
+    _o, _c = _im_logged(_im._analyse_source_delta_container, ["garmin_data/source/a\nb.json"], _b)
+    check("4h6 source analysis: a name with a line break is one warning on one line",
+          _o == [] and len([m for lvl, m in _c if lvl == "warning"]) == 1
+          and all("\n" not in m for lvl, m in _c) and any("a\\nb.json" in m for lvl, m in _c))
+    _long = "garmin_data/source/" + "y" * 300 + ".json"
+    _o, _c = _im_logged(_im._analyse_source_delta_container, [_long], _b)
+    check("4h6 source analysis: a long name is cut in the warning", _o == [] and all(len(m) < 220 for lvl, m in _c))
+    _res = _im._import_source_from_bytes({"garmin_data/source/a.json": b"{}", _SRC1: _GOOD_SRC6},
+                                         ["garmin_data/source/a.json", _SRC1], _b)
+    check("4h6 source import: a direct call with a name that is no day file is one error, the next one goes through, no file of that name",
+          _res == (1, 1) and sorted(p.name for p in cfg.SOURCE_DIR.rglob("*")) == ["garmin_source_2024-02-01.json"])
+    _res = _im._import_context_from_bytes({"garmin_data/log/x.json": b"{}"}, ["garmin_data/log/x.json"], _b)
+    check("4h6 context import: a direct call with a name outside context_data/ is one error and writes nothing",
+          _res == (0, 1) and not (_b / "garmin_data" / "log" / "x.json").exists())
+
+check("4h6 _source_name_date: a real date gives the date, everything else None",
+      _im._source_name_date("garmin_data/source/garmin_source_2024-02-29.json") == "2024-02-29"
+      and all(_im._source_name_date(_v) is None for _v in (
+          "garmin_data/source/garmin_source_2023-02-29.json", "garmin_data/source/garmin_source_2024-02-29.json\n",
+          "GARMIN_DATA/source/garmin_source_2024-02-29.json", "garmin_data/source/garmin_source_2024-2-29.json",
+          "garmin_source_2024-02-29.json", 5, None, b"garmin_data/source/garmin_source_2024-02-29.json")))
+with _isolated_log_env("imp6_under") as _b:
+    check("4h6 _under_context_dir: strictly below context_data/ only",
+          all(_im._under_context_dir(_b, _b / _r6) for _r6 in ("context_data/a.json", "context_data/weather/raw/a.json"))
+          and not any(_im._under_context_dir(_b, _b / _r6) for _r6 in (
+              "context_data", "context_data/../garmin_data/x.json", "context_dat/x.json", "context_data2/x.json",
+              "x/context_data/a.json", "garmin_data/personal/raw/x.json", "garmin_data/log/quality_log.json")))
+
+# ══ 4h6 (P4f, audit finding F1): a colon in a name — a device behind a colon, a stream, a drive ═════════════════
+with _isolated_log_env("imp6_colon") as _b:
+    _bad_colon = ["nul:x.json", "con:", "NUL:", "a.json:s", "context_data/nul:x.json", "garmin_data/raw/x.json:hidden",
+                  "context_data/a:b.json", "C:/x.json", "context_data/COM1:.json", "context_data/a:b/c.json"]
+    check("4h6 F1 _safe_container_path: a name with a colon is refused (nul:x.json opened a file called nul; file.json:s writes a hidden stream)",
+          all(_im._safe_container_path(_b, _n) is None for _n in _bad_colon))
+    check("4h6 F1 ... and ordinary names still pass (a dollar sign, a umlaut, a dot, a deep path)",
+          all(_im._safe_container_path(_b, _n) is not None for _n in (
+              "context_data/weather/raw/a.json", "garmin_data/raw/garmin_raw_2026-01-01.json", "context_data/a$b.json",
+              "context_data/\u00e4.json", "garmin_data/personal/raw/garmin_personal_2026-11-10.json", "context_data/a.b.c.json")))
+    _src_colon = "garmin_data/source/garmin_source_2026-01-01.json:s"
+    check("4h6 F1 source analysis: a colon in a name stops the import (not only 'left out with a warning'), also behind a valid day name",
+          _raises(_im._analyse_source_delta_container, [_src_colon], _b) == "_PathTraversalError"
+          and _raises(_im._analyse_source_delta_container, ["garmin_data/source/nul:x.json"], _b) == "_PathTraversalError")
+    try:
+        raise _im._PathTraversalError("context_data/nul:x.json")
+    except _im._PathTraversalError as _e7:
+        check("4h6 F1 the error says what was refused: a stream or drive, and keeps the name as ascii text",
+              "stream or drive" in str(_e7) and "'context_data/nul:x.json'" in str(_e7))
+
+# ══ 4h6 (P4f, audit finding F2): every name from a container reaches a log line through _log_name ═══════════════
+check("4h6 F2 _log_name: the ascii form (a quote, no line break, no control character), cut to 100 characters",
+      _im._log_name("context_data/a.json") == "'context_data/a.json'" and _im._log_name("a\nb\x00c") == "'a\\nb\\x00c'"
+      and len(_im._log_name("x" * 300)) == 100 and _im._log_name(None) == "None" and _im._log_name(5) == "5")
+_NL = "\n2026-12-12 INFO FAKE LINE"
+_c6 = _M4H / "log6_names.gla"
+_pp_container(_c6, p_raw={f"garmin_data/personal/raw/x{_NL}.json": b"{}"}, p_src={f"garmin_data/personal/source/y{_NL}.json": b"{}"},
+              bulk={f"garmin_data/bulk/raw/z{_NL}.json": b"{}"})
+with _pp_env("imp6_lognames") as _b:
+    _r, _calls = _im_logged(_im.run_import_mirror, _c6, _b, "pw")
+    _skips6 = [m for lvl, m in _calls if "unknown file in the" in m]
+    check("4h6 F2 unknown names in the personal, personal_source and bulk sections: one warning each, one line each, the name as ascii text",
+          len(_skips6) == 3 and all("\n" not in m and "\\n2026-12-12 INFO FAKE LINE" in m for m in _skips6)
+          and {m.split("in the ")[1].split(" section")[0] for m in _skips6} == {"personal", "personal_source", "bulk"})
+    check("4h6 F2 ... and no line of the whole import carries a raw line break from a name", all("\n" not in m for _, m in _calls))
+with _isolated_log_env("imp6_lognames2") as _b:
+    _o, _c = _im_logged(_im._import_context_from_bytes, {f"garmin_data/log/q{_NL}.json": b"{}"}, [f"garmin_data/log/q{_NL}.json"], _b)
+    check("4h6 F2 context import: a rejected name at write time is one error line with the ascii name",
+          _o == (0, 1) and [m for lvl, m in _c if lvl == "error"] and all("\n" not in m for _, m in _c)
+          and any("rejected path at write time: 'garmin_data/log/q\\n" in m for _, m in _c))
+    _o, _c = _im_logged(_im._import_source_from_bytes, {}, ["garmin_data/source/garmin_source_2024-02-01.json"], _b)
+    check("4h6 F2 source import: bytes missing for a name is a warning with the ascii name",
+          any("source bytes not found: 'garmin_data/source/garmin_source_2024-02-01.json'" in m for _, m in _c))
+
+# the date of an entry of the container's quality log reaches a log line too (found by the Verifier of P4f): also through _log_name
+_BADD = "2026-01-01" + _NL
+with _isolated_log_env("imp6_logdates") as _b:
+    _o, _c = _im_logged(_im._import_raw_from_bytes, {}, [{"date": _BADD, "quality": "high"}], 0, {"days": []}, quality, True)
+    check("4h6 F2 raw import: a date with a line break, bytes missing: one warning on one line with the ascii date",
+          _o == (0, 0, 1) and [lvl for lvl, _m in _c].count("warning") == 1 and all("\n" not in m for _, m in _c)
+          and any("\\n2026-12-12 INFO FAKE LINE" in m for lvl, m in _c if lvl == "warning"))
+    _fl = {f"garmin_data/raw/garmin_raw_{_BADD}.json": b"{not json"}
+    _o, _c = _im_logged(_im._import_raw_from_bytes, _fl, [{"date": _BADD, "quality": "high"}], 0, {"days": []}, quality, True)
+    check("4h6 F2 raw import: a date with a line break, the JSON cannot be read: the error line has the ascii date, one line",
+          [m for lvl, m in _c if lvl == "error"] and all("\n" not in m for _, m in _c)
+          and any("\\n2026-12-12 INFO FAKE LINE" in m for _, m in _c))
+    _bad2 = "2026-13-45" + _NL
+    _fl = {f"garmin_data/raw/garmin_raw_{_bad2}.json": b"{}"}
+    _o, _c = _im_logged(_im._import_raw_from_bytes, _fl, [{"date": _bad2, "quality": "high"}], 0, {"days": []}, quality, True)
+    check("4h6 F2 raw import: no real date, the warning has the ascii date, one line",
+          any("invalid date '2026-13-45\\n2026-12-12 INFO FAKE LINE'" in m for _, m in _c) and all("\n" not in m for _, m in _c))
+    _o, _c = _im_logged(_im._import_export_days, [{"date": _BADD, "quality": "zzz"}], [], {"days": []}, quality)
+    check("4h6 F2 export days: an unknown label next to a date with a line break is one warning on one line",
+          _o == (0, 1) and len(_c) == 1 and "\n" not in _c[0][1] and "\\n2026-12-12 INFO FAKE LINE" in _c[0][1])
+    _o, _c = _im_logged(_im._import_export_days, [{"date": _BADD, "quality": "high"}], [], {"days": []}, quality)
+    check("4h6 F2 export days: a day without daily values here is one info line with the ascii date",
+          _o == (0, 0) and len(_c) == 1 and _c[0][0] == "info" and "\n" not in _c[0][1] and "\\n2026-12-12 INFO FAKE LINE" in _c[0][1])
+
+# ══ 4h7 (P4f, audit finding F3): the Personal silo through the real backup, packer and importer ══════════════════
+section("4h7. garmin_import_mirror — Personal silo round trip with the real backup and the real packer (P4f, audit F3)")
+import garmin_backup_personal as _bp7
+import garmin_container as _gc7
+
+
+@contextlib.contextmanager
+def _pp_layout(name):
+    """_layout_env (the folders of the real archive) plus the Personal folders and their backup folders."""
+    with _layout_env(name) as base:
+        g = base / "garmin_data"
+        with _cv5(PERSONAL_DIR=g / "personal", PERSONAL_RAW_DIR=g / "personal" / "raw", PERSONAL_SOURCE_DIR=g / "personal" / "source",
+                  PERSONAL_BACKUP_DIR=g / "backup" / "personal", PERSONAL_RAW_BACKUP_DIR=g / "backup" / "personal" / "raw",
+                  PERSONAL_SOURCE_BACKUP_DIR=g / "backup" / "personal" / "source"):
+            yield base
+
+
+def _pp_files(base):
+    root = base / "garmin_data" / "personal"
+    return {p.relative_to(base).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+_KEY7 = "SENTINEL-KEY-TEXT-7f3a-DO-NOT-LEAK"
+_rt7 = _M4H / "rt7_personal.gla"
+with _pp_layout("rt7_source") as _a7:
+    for _d7, _raw7 in ((_PP_D1, _pp_raw(_PP_D1)), (_PP_D2, _pp_std(_PP_D2))):
+        assert _pw5.write_day(_d7, {"sleep": {"a": [1, 2, 3, _d7]}}, _raw7, fetched_at="2026-11-20T08:00:00") == _pw5.WRITTEN
+    _pw5.record_empty_answer("2026-11-09")
+    (cfg.LOG_DIR / "personal_key.enc").write_text(_KEY7, encoding="utf-8")
+    _put_log({"days": []})
+    _files7 = _pp_files(_a7)
+    _bk7 = _bp7.backup_all()
+    _mr7 = mirror.run_mirror(_a7, _rt7, "pw")
+    _expect_raw7 = sorted(k for k in _files7 if "/personal/raw/" in k or k.endswith(cfg.PERSONAL_EMPTY_FILE_NAME))
+    _expect_src7 = sorted(k for k in _files7 if "/personal/source/" in k)
+    _sections7 = ("personal", "personal_source", "raw", "summary", "source", "context", "bulk", "bulk_source", "quality_log")
+    check("4h7 the source silo holds the two day files (raw and source each) and the counter file, made by the real writer",
+          len(_files7) == 5 and len(_expect_raw7) == 3 and len(_expect_src7) == 2)
+    check("4h7 the real backup copies the Personal store (ok), nothing is lost on the way", _bk7.get("ok") is True)
+    check("4h7 the real packer makes the container without error", _mr7["ok"] is True and _mr7["errors"] == 0 and _gc7.is_container(_rt7))
+    check("4h7 the container holds exactly the day files and the counter in 'personal' and the source files in 'personal_source'",
+          sorted(_gc7.list_files(_rt7, "personal")) == _expect_raw7 and sorted(_gc7.list_files(_rt7, "personal_source")) == _expect_src7)
+    check("4h7 nothing of the backup folders and no key file is in any section of the container",
+          not any("backup" in n or "personal_key" in n for s in _sections7 for n in _gc7.list_files(_rt7, s)))
+
+with _pp_layout("rt7_target") as _t7:
+    _ir7 = _im.run_import_mirror(_rt7, _t7, "pw")
+    check("4h7 import into an empty archive: ok, four day files and the counter copied, nothing skipped, no error",
+          _ir7["ok"] is True and _ir7["errors"] == 0 and _ir7["personal_copied"] == 4 and _ir7["personal_skipped"] == 0)
+    check("4h7 ... every file of the Personal silo is back byte for byte, the counter file too", _pp_files(_t7) == _files7)
+    _qe7 = {e["date"]: e for e in quality._load_quality_log()["days"]}
+    check("4h7 ... each Personal day has its entry (source personal) with the Personal mark",
+          all(_qe7.get(_d)["source"] == "personal" and isinstance(_qe7[_d].get("personal"), dict) and _qe7[_d]["personal"].get("fetched")
+              for _d in (_PP_D1, _PP_D2)))
+    check("4h7 ... and no key file or backup folder appeared in the target",
+          not (_t7 / "garmin_data" / "log" / "personal_key.enc").exists() and not (_t7 / "garmin_data" / "backup" / "personal").exists())
+    _again7 = _im.run_import_mirror(_rt7, _t7, "pw")
+    check("4h7 a second import changes nothing: all four day files are skipped, the silo is as it was",
+          _again7["ok"] is True and _again7["personal_copied"] == 0 and _again7["personal_skipped"] == 4 and _pp_files(_t7) == _files7)
 
 if _dy_path_added:
     sys.path.remove(_SRC_ROOT_4H)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 dash_runner.py
@@ -53,8 +53,6 @@ def _load_plotters() -> dict:
         "html_mobile":  "dash_plotter_html_mobile",
         "excel":        "dash_plotter_excel",
         "json":         "dash_plotter_json",
-        "pdf":          "dash_plotter_pdf",
-        "word":         "dash_plotter_word",
     }
 
     for fmt, module_name in plotter_map.items():

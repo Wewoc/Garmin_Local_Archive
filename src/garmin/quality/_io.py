@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 garmin/quality/_io.py
@@ -17,6 +17,7 @@ import logging
 import zipfile
 from datetime import date, datetime
 
+import atomic_io as aio
 import garmin_config as cfg
 import garmin_utils as utils
 
@@ -25,6 +26,14 @@ log = logging.getLogger(__name__)
 # Alias — kept here so _load_quality_log can call it without importing _assess
 # (avoids circular: _assess imports _safe_get from here)
 _parse_device_date = utils.parse_device_date
+
+
+def _is_parseable_date(value) -> bool:
+    try:
+        date.fromisoformat(value)
+        return True
+    except (ValueError, TypeError):
+        return False
 
 
 # ── Internal helpers ───────────────────────────────────────────────────────────
@@ -45,15 +54,24 @@ def _safe_get(d, *keys, default=None):
 def _compute_checksum(data: dict) -> str:
     """
     Computes SHA-256 hash over stable core fields of each day entry:
-    date, write, quality, source — always present after a save, never added by migration.
+    date, write, quality, source.
     Extended in v1.5.5 to include quality + source (previously only date + write).
     Migration bridge: _compute_checksum_legacy() detects pre-v1.5.5 checksums on first load.
+
+    'source' defaults to "legacy" when the key is absent (v1.7.4.x fix) — the
+    same default _load_quality_log()'s migration applies to an entry missing
+    'source'. A save that omits 'source' (not "always present" as previously
+    assumed here) must hash the same value the next load's migration would
+    produce, otherwise the recomputed checksum mismatches the stored one and
+    triggers a spurious restore-from-backup for an otherwise healthy entry.
+    'write' needs no such default: its migration default (None) already
+    equals what a plain .get() returns for an absent key.
     """
     stable = [
         {
             "date":    e.get("date"),
             "quality": e.get("quality"),
-            "source":  e.get("source"),
+            "source":  e.get("source", "legacy"),
             "write":   e.get("write"),
         }
         for e in sorted(data.get("days", []), key=lambda e: e.get("date", ""))
@@ -62,7 +80,9 @@ def _compute_checksum(data: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-# TODO: remove after v1.6 — migration bridge for pre-v1.5.5 checksums (date + write only)
+# Migration bridge for pre-v1.5.5 checksums (date + write only) — still
+# called from _load_quality_log() below as of v1.7.1.15. Safe to remove
+# once no archive can still hold a pre-v1.5.5 checksum.
 def _compute_checksum_legacy(data: dict) -> str:
     """
     Replicates the pre-v1.5.5 checksum algorithm (date + write only).
@@ -241,12 +261,59 @@ def _load_quality_log() -> dict:
                             "  garmin_backup not available — skipping auto-restore."
                         )
 
+        # v1.7.4.4: an entry whose date cannot be parsed is flagged here, on every
+        # load — not only during a main() sync run that happens to touch it — so
+        # the Archive Info Panel (or anything else calling _load_quality_log())
+        # sees it reliably, the same way a checksum mismatch already does.
+        if source == cfg.QUALITY_LOG_FILE:
+            bad_dates = sorted({
+                e["date"] for e in data.get("days", [])
+                if "date" in e and not _is_parseable_date(e["date"])
+            })
+            for bad in bad_dates:
+                msg = f"Skipping quality log entry with unparseable date: {bad!r}"
+                log.warning(f"  {msg}")
+                integrity_warnings.append(msg)
+
         data["integrity_warnings"] = integrity_warnings
         return data
 
     except Exception as e:
-        log.warning(f"  Could not read quality log: {e} — starting fresh.")
-        return {"first_day": None, "devices": [], "days": [], "integrity_warnings": []}
+        log.warning(f"  Could not read quality log: {e}")
+
+        # Recovery path only applies to quality_log.json itself — an
+        # unreadable legacy failed_days.json during migration keeps
+        # today's behaviour (out of scope for this roadmap item), including
+        # no integrity_warnings entry.
+        if source == cfg.QUALITY_LOG_FILE:
+            integrity_warnings = ["log unreadable"]
+            _save_unreadable_log(source)
+
+            restored = None
+            try:
+                import garmin_backup as _backup
+                restored = _backup.restore_quality_log()
+            except ImportError:
+                log.warning("  garmin_backup not available — skipping auto-restore.")
+            except Exception as restore_exc:
+                log.warning(f"  Auto-restore from unreadable log failed: {restore_exc}")
+
+            if restored is not None:
+                log.info("  quality_log.json restored from backup after read failure.")
+                restored["integrity_warnings"] = integrity_warnings
+                return restored
+
+            log.warning("  No valid backup found — starting fresh.")
+        else:
+            integrity_warnings = []
+            log.warning("  Starting fresh.")
+
+        return {
+            "first_day": None,
+            "devices": [],
+            "days": [],
+            "integrity_warnings": integrity_warnings,
+        }
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -366,18 +433,19 @@ def save_device_table(quality_data: dict) -> None:
     })
 
     try:
-        cfg.DEVICE_TABLE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cfg.DEVICE_TABLE_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(cfg.DEVICE_TABLE_FILE)
+        # atomic_io: makes the folder, writes device_table.json.tmp (soft fsync), swaps it over the table (tried
+        # again for a moment when the file is locked); a failed write removes its own .tmp.
+        aio.write_atomic(cfg.DEVICE_TABLE_FILE, json.dumps(rows, ensure_ascii=False, indent=2),
+                         fsync=aio.FSYNC_SOFT, attempts=aio.REPLACE_ATTEMPTS)
         log.info(f"  device_table.json written ({len(rows) - 1} device(s))")
     except Exception as e:
         log.warning(f"  Could not write device_table.json: {e}")
 
 
-def _save_quality_log(data: dict, skip_backup: bool = False) -> None:
+def _save_quality_log(data: dict, skip_backup: bool = False) -> bool:
     """
-    Writes quality_log.json atomically via temp file.
+    Writes quality_log.json atomically through atomic_io (quality_log.tmp, fsync where the file system supports
+    it, os.replace, tried up to five times when the file is locked for a moment; a failed write removes its .tmp).
 
     skip_backup=True: suppresses backup trigger (used for filename-migration
       where content is unchanged — no backup needed).
@@ -387,6 +455,11 @@ def _save_quality_log(data: dict, skip_backup: bool = False) -> None:
     Before writing:
       - sorts data['days'] by 'date' ascending (A3)
       - computes and stores SHA-256 checksum of entries (A3)
+
+    Returns True when quality_log.json was written, False when the write
+    failed (v1.7.6.1; the failure is only logged, never raised). A failed
+    backup trigger afterwards does not change the result: the log itself is
+    saved. Callers that ignore the value behave as before.
     """
     try:
         data["days"] = sorted(data.get("days", []), key=lambda e: e.get("date", ""))
@@ -395,18 +468,18 @@ def _save_quality_log(data: dict, skip_backup: bool = False) -> None:
 
     data["_checksum"] = _compute_checksum(data)
 
-    tmp = cfg.QUALITY_LOG_FILE.with_suffix(".tmp")
     try:
-        cfg.LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        tmp.replace(cfg.QUALITY_LOG_FILE)
+        # atomic_io: makes the folder, writes quality_log.tmp (the suffix is replaced; soft fsync), swaps it over the
+        # log (tried again for a moment when the file is locked); a failed write removes its own .tmp.
+        aio.write_atomic(cfg.QUALITY_LOG_FILE, json.dumps(data, ensure_ascii=False, indent=2),
+                         fsync=aio.FSYNC_SOFT, attempts=aio.REPLACE_ATTEMPTS,
+                         tmp=cfg.QUALITY_LOG_FILE.with_suffix(".tmp"))
     except Exception as e:
         log.warning(f"  Could not write quality_log.json: {e}")
-        return
+        return False
 
     if skip_backup:
-        return
+        return True
 
     try:
         import garmin_backup as _backup
@@ -415,6 +488,7 @@ def _save_quality_log(data: dict, skip_backup: bool = False) -> None:
         pass  # garmin_backup not yet available (component B not built)
     except Exception as e:
         log.warning(f"  quality_log backup trigger failed: {e}")
+    return True
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -437,3 +511,24 @@ def _save_defective_log(data: dict) -> None:
         log.info(f"  Defective log saved to: {zip_path.name}")
     except Exception as e:
         log.warning(f"  Could not save defective log: {e}")
+
+
+def _save_unreadable_log(source_path) -> None:
+    """
+    Saves a raw copy of an unreadable quality_log.json (or legacy
+    failed_days.json) to AUTORESTORE_DIR before it gets overwritten by a
+    fresh/restored log. Mirrors _save_defective_log(), but copies the raw
+    bytes as-is rather than a parsed dict, since the source could not be
+    parsed as JSON. Filename: auto-restore-unreadable-YYYY-MM-DD.zip
+    Silently skips on any error — defective state preservation is best-effort.
+    """
+    try:
+        cfg.AUTORESTORE_DIR.mkdir(parents=True, exist_ok=True)
+        ts       = datetime.now().strftime("%Y-%m-%d")
+        zip_path = cfg.AUTORESTORE_DIR / f"auto-restore-unreadable-{ts}.zip"
+        payload  = source_path.read_bytes()
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("quality_log_unreadable.json", payload)
+        log.info(f"  Unreadable log saved to: {zip_path.name}")
+    except Exception as e:
+        log.warning(f"  Could not save unreadable log copy: {e}")

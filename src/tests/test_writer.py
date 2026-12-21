@@ -1326,4 +1326,234 @@ with patch.object(writer, "_stages", side_effect=AssertionError("must not run wi
     _again3b = _capture3b()
 check("P3b.2 without a Personal day neither the stages nor the merge run, and the bytes are still those of P3b.0", _again3b == _GOLD3B)
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  P5d — day_winners: which source each key of the resolved day comes from (v1.7.9.6). Read-only.
+# ══════════════════════════════════════════════════════════════════════════════
+section("P5d garmin_writer — day_winners: which source each key of the resolved day comes from")
+
+_NO5D = {"raw": False, "personal": False, "export": False}
+_LABELS5D = {"raw", "personal", "export", "mixed"}
+_PERS5D = {"user_summary": {"totalSteps": 7777}, "hrv": {"hrvSummary": {"lastNightAvg": 41}}}
+
+
+def _put_raw5d(api):
+    """A raw day through the sole writer (the backup trigger is switched off)."""
+    with patch.object(_gb3b, "backup_raw"):
+        assert writer.write_day(_copy3b.deepcopy(api), {"date": _D3B}, _D3B) is True
+
+
+def _snap5d(base):
+    """Every file of the archive (bytes and modification time) and every folder: what a read-only call must leave alone."""
+    return ({str(p.relative_to(base)): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(base.rglob("*")) if p.is_file()},
+            {str(p.relative_to(base)) for p in base.rglob("*") if p.is_dir()})
+
+
+def _wd5d(**kw):
+    """day_winners with every writing path armed to fail: the call must not reach one."""
+    with patch.object(writer, "log") as _lg, \
+            patch.object(writer.aio, "write_tmp", side_effect=AssertionError("write_tmp")), \
+            patch.object(writer.aio, "write_atomic", side_effect=AssertionError("write_atomic")), \
+            patch.object(writer.aio, "replace_with_retry", side_effect=AssertionError("replace_with_retry")), \
+            patch.object(_gb3b, "backup_raw", side_effect=AssertionError("backup_raw")):
+        res = writer.day_winners(kw.get("date", _D3B))
+    return res, _lg
+
+
+def _shape5d(res):
+    return (set(res) == {"state", "winners", "sources"} and set(res["sources"]) == set(_NO5D)
+            and all(isinstance(v, bool) for v in res["sources"].values()) and set(res["winners"].values()) <= _LABELS5D)
+
+
+# -- raw/ and the Personal day: one winner per key, filled sections are mixed, a tie goes to raw/ -----------------------------
+with _day3b("p5d_rp") as _b5d:
+    _put_raw5d(_API_A)
+    _put3b(_D3B, _PER_A)
+    _before5d = _snap5d(_b5d)
+    _r5d, _lg5d = _wd5d()
+    check("P5d raw/ and Personal day: raw wins by stage but is filled (heart_rates mixed), Personal wins by values but is filled (user_summary mixed), "
+          "a tie goes to raw/ (sleep), a key only the Personal day holds is personal (hrv); the date is left out",
+          _r5d == {"state": "ok",
+                   "winners": {"heart_rates": "mixed", "user_summary": "mixed", "sleep": "raw", "hrv": "personal"},
+                   "sources": {"raw": True, "personal": True, "export": False}})
+    check("P5d the answer has the three keys, bool sources and known labels only", _shape5d(_r5d))
+    check("P5d read-only: no byte, no time stamp, no file and no folder of the archive changed, nothing logged",
+          _snap5d(_b5d) == _before5d and _lg5d.method_calls == [])
+    check("P5d the same call twice gives the same answer", writer.day_winners(_D3B) == _r5d)
+    _rs5d = writer.resolve_preview(_copy3b.deepcopy(_API_A), _D3B)["summary"]
+    check("P5d the labels agree with the summary the resolution gives: sleep is raw/'s 8.0 h, the heart rate maximum comes from the Personal day",
+          _rs5d["sleep"]["duration_h"] == 8.0 and _rs5d["heartrate"]["max_bpm"] == 150)
+    check("P5d the keys are the keys of the resolved day (date and empty keys left out)",
+          set(_r5d["winners"]) == {k for k, v in writer._merge_personal(_API_A, _PER_A).items() if k != "date" and not writer._is_empty(v)})
+
+# -- the Personal day wins a key whole: no field of raw/ is missing in it -----------------------------------------------------
+with _day3b("p5d_whole"):
+    _put_raw5d({"date": _D3B, "user_summary": {"totalSteps": 1000}})
+    _put3b(_D3B, {"user_summary": {"totalSteps": 9000, "totalKilocalories": 2500}})
+    check("P5d the Personal day has more real values and nothing is filled from raw/: personal",
+          _wd5d()[0]["winners"] == {"user_summary": "personal"})
+
+# -- all three sides ------------------------------------------------------------------------------------------------------------
+with _day3b("p5d_all", aggregates=True) as _b5d3:
+    _put_raw5d(_API3B)
+    _put3b(_D3B, _PERS5D)
+    _before5d3 = _snap5d(_b5d3)
+    _r5d3, _lg5d3 = _wd5d()
+    check("P5d raw/, Personal day and export: raw/ keeps sleep and heart_rates (the export only holds what raw/ already has), user_summary is filled "
+          "from the export (mixed), the Personal day holds hrv, the export holds stress and training_readiness",
+          _r5d3 == {"state": "ok",
+                    "winners": {"sleep": "raw", "heart_rates": "raw", "user_summary": "mixed", "hrv": "personal",
+                                "stress": "export", "training_readiness": "export"},
+                    "sources": {"raw": True, "personal": True, "export": True}})
+    check("P5d all three sides: read-only and silent", _snap5d(_b5d3) == _before5d3 and _lg5d3.method_calls == [] and _shape5d(_r5d3))
+    check("P5d all three sides: the keys are the keys of the resolved day",
+          set(_r5d3["winners"]) == {k for k, v in writer._resolve(writer._merge_personal(_API3B, _PERS5D), _AGGS3B).items()
+                                    if k != "date" and not writer._is_empty(v)})
+    _s5d3 = writer.resolve_preview(_copy3b.deepcopy(_API3B), _D3B)["summary"]
+    check("P5d all three sides: the summary agrees (stress from the export, hrv from the Personal day, steps 1000 from raw/)",
+          _s5d3["stress"]["stress_avg"] == 30 and _s5d3["sleep"]["hrv_last_night_ms"] == 41 and _s5d3["day"]["steps"] == 1000)
+
+# -- one side only --------------------------------------------------------------------------------------------------------------
+with _day3b("p5d_raw_only"):
+    _put_raw5d(_API_A)
+    check("P5d only raw/: every key is raw, only the raw side is a source",
+          _wd5d()[0] == {"state": "ok", "winners": {k: "raw" for k in ("heart_rates", "user_summary", "sleep")},
+                         "sources": {"raw": True, "personal": False, "export": False}})
+with _day3b("p5d_pers_only"):
+    _put3b(_D3B, _PER_A)
+    check("P5d only the Personal day (no raw/ file): every key is personal",
+          _wd5d()[0] == {"state": "ok", "winners": {k: "personal" for k in ("heart_rates", "hrv", "user_summary", "sleep")},
+                         "sources": {"raw": False, "personal": True, "export": False}})
+with _day3b("p5d_exp_only", aggregates=True):
+    check("P5d only the export (no raw/ file, no Personal day): every key is export, the normalised export includes heart_rates",
+          _wd5d()[0] == {"state": "ok",
+                         "winners": {k: "export" for k in ("user_summary", "stress", "sleep", "training_readiness", "heart_rates")},
+                         "sources": {"raw": False, "personal": False, "export": True}})
+
+# -- ties go to the earlier side ------------------------------------------------------------------------------------------------
+with _day3b("p5d_tie_rp"):
+    _put_raw5d({"date": _D3B, "sleep": {"dailySleepDTO": {"sleepTimeSeconds": 28800}}})
+    _put3b(_D3B, {"sleep": {"dailySleepDTO": {"sleepTimeSeconds": 28800}}})
+    check("P5d the same value in raw/ and in the Personal day: raw", _wd5d()[0]["winners"] == {"sleep": "raw"})
+with _day3b("p5d_tie_pe", aggregates=True):
+    _put3b(_D3B, {"stress": {"averageStressLevel": 30, "maxStressLevel": 80}})
+    check("P5d the same value in the Personal day and in the export (no raw/): personal, the rest of the export is export",
+          _wd5d()[0]["winners"] == {"stress": "personal", "user_summary": "export", "sleep": "export",
+                                    "training_readiness": "export", "heart_rates": "export"})
+
+# -- body_battery and activities: raw/ wins whenever it holds anything; 0 is a value; an empty key is left out -----------------
+_pb5d = [[1, 40], [2, 41], [3, 42]]
+_ab5d = {"bodyBatteryValuesArray": [[1, "x", 50]]}
+with _day3b("p5d_bb_raw"):
+    _put_raw5d({"date": _D3B, "body_battery": _ab5d, "activities": [{"activityName": "a"}]})
+    _put3b(_D3B, {"body_battery": _pb5d, "activities": [{"activityName": "p", "duration": 1, "distance": 2, "calories": 3}]})
+    check("P5d body_battery and activities: raw/ holds something, raw wins although the Personal day has more values",
+          _wd5d()[0]["winners"] == {"body_battery": "raw", "activities": "raw"})
+with _day3b("p5d_bb_empty"):
+    _put_raw5d({"date": _D3B, "body_battery": [], "activities": []})
+    _put3b(_D3B, {"body_battery": _pb5d})
+    check("P5d an empty body_battery of raw/ is filled from the Personal day (personal); an empty activities key nobody holds is left out",
+          _wd5d()[0]["winners"] == {"body_battery": "personal"})
+with _day3b("p5d_bb_zero"):
+    _put_raw5d({"date": _D3B, "body_battery": 0})
+    _put3b(_D3B, {"body_battery": _pb5d})
+    check("P5d 0 is a value: a body_battery of 0 in raw/ stays raw", _wd5d()[0]["winners"] == {"body_battery": "raw"})
+
+# -- the states -----------------------------------------------------------------------------------------------------------------
+with _day3b("p5d_nothing"):
+    _rn5d, _lgn5d = _wd5d()
+    check("P5d nothing in the archive: state 'nothing', no winners, no source", _rn5d == {"state": "nothing", "winners": {}, "sources": _NO5D})
+    check("P5d nothing: no raw file, no folder and no message was made", not list(cfg.RAW_DIR.glob("*")) and _lgn5d.method_calls == [])
+    _hand3b(_D3B, schema_version=2)
+    check("P5d a Personal day of a newer schema counts as none: state 'nothing'", _wd5d()[0] == {"state": "nothing", "winners": {}, "sources": _NO5D})
+    _put_raw5d(_API_A)
+    with patch.object(writer, "log") as _lgs5d:
+        _rs5d2 = writer.day_winners(_D3B)
+    check("P5d a Personal day not usable beside raw/: ignored, raw/ alone (one warning, no value in it)",
+          _rs5d2 == {"state": "ok", "winners": {k: "raw" for k in ("heart_rates", "user_summary", "sleep")},
+                     "sources": {"raw": True, "personal": False, "export": False}}
+          and len(_lgs5d.warning.call_args_list) == 1 and "28800" not in str(_lgs5d.method_calls))
+
+with _day3b("p5d_bad_agg", aggregates=True):
+    cfg.BULK_AGG_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.BULK_AGG_DIR / f"garmin_bulk_agg_{_D3B}.json").write_text("{ not json", encoding="utf-8")
+    _put_raw5d(_API_A)
+    check("P5d damaged aggregates count as none: raw/ alone", _wd5d()[0]["sources"] == {"raw": True, "personal": False, "export": False})
+
+with _day3b("p5d_unreadable", aggregates=True) as _bu5d:
+    _put_raw5d(_API_A)
+    _put3b(_D3B, _PER_A)
+    _bu_before5d = _snap5d(_bu5d)
+    _pf5d = cfg.PERSONAL_RAW_DIR / f"{cfg.PERSONAL_FILE_PREFIX}{_D3B}.json"
+    _af5d = cfg.BULK_AGG_DIR / f"garmin_bulk_agg_{_D3B}.json"
+    _real_rt5d = Path.read_text
+
+    def _lock5d(target):
+        def _locked(self, *a, **k):
+            if self == target:
+                raise PermissionError("locked by another process")
+            return _real_rt5d(self, *a, **k)
+        return _locked
+
+    _unread5d = {"state": "unreadable", "winners": {}, "sources": _NO5D}
+    with patch.object(Path, "read_text", _lock5d(_pf5d)):
+        check("P5d the Personal day cannot be read: state 'unreadable', nothing resolved", _wd5d()[0] == _unread5d)
+    with patch.object(Path, "read_text", _lock5d(_af5d)):
+        check("P5d the aggregates cannot be read: state 'unreadable', nothing resolved", _wd5d()[0] == _unread5d)
+    _rawf5d = _paths3b(_D3B)[0]
+    _rawf5d.write_text("{ not json", encoding="utf-8")
+    _bu_before5d = _snap5d(_bu5d)
+    check("P5d raw/ cannot be read (damaged file): state 'unreadable', nothing resolved", _wd5d()[0] == _unread5d)
+    check("P5d unreadable: nothing in the archive changed", _snap5d(_bu5d) == _bu_before5d)
+
+# -- a raw file that holds no dict (damaged content that is still valid JSON) is no side -------------------------------------
+with _day3b("p5d_raw_list"):
+    _put3b(_D3B, _PER_A)
+    _paths3b(_D3B)[0].parent.mkdir(parents=True, exist_ok=True)
+    _paths3b(_D3B)[0].write_text("[1, 2]", encoding="utf-8")
+    check("P5d a raw file holding a list is no raw side: the Personal day alone, sources raw False",
+          _wd5d()[0] == {"state": "ok", "winners": {k: "personal" for k in ("heart_rates", "hrv", "user_summary", "sleep")},
+                         "sources": {"raw": False, "personal": True, "export": False}})
+
+# -- a date that is no date: nothing is read ------------------------------------------------------------------------------------
+with patch.object(writer, "_usable_aggregates", side_effect=AssertionError("read")), \
+        patch.object(writer, "_usable_personal", side_effect=AssertionError("read")), \
+        patch.object(writer, "_raw_for_resolve", side_effect=AssertionError("read")):
+    _bad5d = ["x", "", "2024-13-40", "../x", "2024-05-10/..", None, 20240510, [], b"2024-05-10"]
+    check("P5d a date that is no date (text, empty, impossible, path, None, number, list, bytes): state 'bad_date', nothing read",
+          all(writer.day_winners(d) == {"state": "bad_date", "winners": {}, "sources": _NO5D} for d in _bad5d))
+
+# -- loud errors ----------------------------------------------------------------------------------------------------------------
+with _day3b("p5d_loud", aggregates=True):
+    _put_raw5d(_API_A)
+    _put3b(_D3B, _PER_A)
+    for _mod5d in ("garmin_personal_writer", "garmin_bulk_writer"):
+        _raised5d = False
+        with patch.dict(sys.modules, {_mod5d: None}):
+            try:
+                writer.day_winners(_D3B)
+            except ImportError:
+                _raised5d = True
+        check(f"P5d a missing {_mod5d} is an ImportError (loud, not 'nothing')", _raised5d)
+    for _fn5d in ("_merge_personal", "_resolve"):
+        _raised5d = False
+        with patch.object(writer, _fn5d, side_effect=RuntimeError("boom")):
+            try:
+                writer.day_winners(_D3B)
+            except RuntimeError:
+                _raised5d = True
+        check(f"P5d an unexpected error in {_fn5d} is not caught", _raised5d)
+
+# -- the display of a force refetch: the answer follows a forced new Personal day -------------------------------------------------
+with _day3b("p5d_force"):
+    _put_raw5d(_API_A)
+    _put3b(_D3B, _PER_A)
+    _fb5d = writer.day_winners(_D3B)
+    check("P5d before the force: the Personal day wins user_summary (filled, mixed) and holds hrv", _fb5d["winners"]["user_summary"] == "mixed" and _fb5d["winners"]["hrv"] == "personal")
+    _fw5d = _pw3b.force_write_day(_D3B, {"hrv_day": {"v": 1}}, {"date": _D3B, "hrv": {"hrvSummary": {"lastNightAvg": 40}}})
+    _fa5d = writer.day_winners(_D3B)
+    check("P5d a forced new Personal day with fewer values is written", _fw5d == _pw3b.WRITTEN)
+    check("P5d after the force the answer follows the stored day: user_summary is raw/'s again, hrv stays personal",
+          _fa5d["winners"] == {"heart_rates": "raw", "user_summary": "raw", "sleep": "raw", "hrv": "personal"} and _fa5d != _fb5d)
+
+
 summary()

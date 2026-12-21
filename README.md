@@ -1,32 +1,92 @@
-![Garmin Local Archive](src/screenshots/Banner_2.png)
+![Garmin Local Archive](src/screenshots/Banner_2.jpg)
 
-## What you'll find here
+![Platform](https://img.shields.io/badge/platform-Windows-blue)
+![License](https://img.shields.io/badge/license-GPLv3-green)
+![No Cloud](https://img.shields.io/badge/cloud-none-brightgreen)
+![Release](https://img.shields.io/github/v/release/Wewoc/Garmin_Local_Archive)
+[![Tests](https://github.com/Wewoc/Garmin_Local_Archive/actions/workflows/test-suite.yml/badge.svg)](https://github.com/Wewoc/Garmin_Local_Archive/actions/workflows/test-suite.yml)
+[![Garmin Local Archive MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/Wewoc/Garmin_Local_Archive/badges/score.svg)](https://glama.ai/mcp/servers/Wewoc/Garmin_Local_Archive)
 
-**[↓ Why this exists](#why-this-exists)** — the data loss problem that started this  
-**[↓ Download](#download)** — standalone EXE, no setup needed, Windows only  
-**[↓ Dashboards](#how-it-works)** — HRV, sleep, Body Battery, stress, intraday timeseries  
-**[↓ Bulk Import](#recovering-your-history--bulk-import)** — recover your full Garmin history from a GDPR export  
-**[↓ AI chat](#step-11--ai-assisted-analysis-optional)** — built-in Ollama chat, plus Open WebUI / AnythingLLM for advanced RAG  
-**[↓ MCP Server](#mcp-server)** — local LLM tool access via Claude Desktop, Open WebUI, or any MCP client — query your archive directly, no export step  
-**[↓ Architecture](#what-is-included)** — pipeline overview, all modules
+**Archive and analyze your Garmin Health data locally.**
 
-**Platform:** Windows · **No cloud** · **No subscription** · **No Python needed** · **Standalone EXE**
+Garmin Local Archive is a free, open-source Windows app (full Python source included) that keeps a complete, permanent copy of your Garmin Connect data on your own computer. It pulls recent days from Garmin Connect, imports your full history from the Garmin data export, and stores everything in open formats (JSON, Excel). On top of the archive you get dashboards, several export formats (JSON, CSV, InfluxDB) and an MCP server for AI analysis.
+
+*Privacy first — inspired by European principles.*
 
 ---
 
-# Garmin Local Archive
+## A look at the app
 
-Archive and analyze your Garmin Connect data **locally on your machine** — `create your own backup and save your data from decay` — no cloud, no third parties, no subscriptions. Everything runs locally under your control.
+<a href="src/screenshots/GUI-Page_1.jpg"><img src="src/screenshots/GUI-Page_1.jpg" width="800" alt="Garmin Local Archive — Home tab" title="Home tab — fixed top area with connection status, archive stats by device, and Daily Actions (Sync / Mirror / Timer); dashboard viewer below."></a>
+<br><sub>Home — connection status, archive stats by device and Daily Actions (Sync / Mirror / Timer); the dashboard viewer below.</sub>
 
-*Privacy first — inspired by European principles.*
+<a href="src/screenshots/GUI-Page_2.jpg"><img src="src/screenshots/GUI-Page_2.jpg" width="200" alt="Garmin Local Archive — Files tab" title="Files tab — in-app XLSX viewer with date, steps, resting HR, body battery, sleep duration and quality per day."></a>
+<a href="src/screenshots/GUI-Page_3.jpg"><img src="src/screenshots/GUI-Page_3.jpg" width="200" alt="Garmin Local Archive — Settings tab" title="Settings tab — two-column layout: credentials, paths, and sync config on the left; sync controls, timer, mirror, and output options on the right."></a>
+<a href="src/screenshots/GUI-Page_4.jpg"><img src="src/screenshots/GUI-Page_4.jpg" width="200" alt="Garmin Local Archive — Chat tab" title="Chat tab — chat against a local Ollama model or a Cloud LLM (Anthropic/OpenAI), with optional live tool-calling against your archive via the MCP server for questions the daily summary alone can't answer. Chat sessions can be saved and resumed."></a>
+<a href="src/screenshots/GUI-Page_5.jpg"><img src="src/screenshots/GUI-Page_5.jpg" width="200" alt="Garmin Local Archive — MCP Server tab" title="MCP Server tab — backend, port and headless-mode selection, Save Settings and Start MCP Server buttons."></a>
+<a href="src/screenshots/GUI-Page_6.jpg"><img src="src/screenshots/GUI-Page_6.jpg" width="200" alt="Garmin Local Archive — Diary tab" title="Diary tab — a calendar with a dot on every day that has content, a note per day, and your own fields (numbers with units, yes/no, text, optional time, alternatives such as steps or distance) typed by hand; History, Restore from backup and a search in the notes."></a>
+
+<sub>Files · Settings · Chat · MCP Server · Diary — click any picture to view full size.</sub>
+
+---
+
+## Download
+
+| Version | Description | Requires |
+|---|---|---|
+| [Garmin_Local_Archive_Standalone.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | **Recommended — no setup needed** | Nothing |
+| [Garmin_Local_Archive.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Standard version | Python 3.10+ |
+
+No install, no terminal. Download, unzip, run.
+Standard version: install dependencies first — `pip install -r requirements.txt`.
+
+The app checks GitHub for a new version on startup. Updates can be
+downloaded and applied automatically; on the Standalone version this
+includes a restart, on the standard version you start it again yourself.
+
+---
+
+## Try it first
+
+No Garmin account yet, or just want to see it in action? A synthetic
+180-day demo archive (fictional data, clearly marked as such) lets you
+explore dashboards, Chat and the MCP server without connecting a real
+account. See [QUICKSTART.txt](src/docs/QUICKSTART.txt), "Try it first".
+
+---
+
+## Project status & disclaimer
+
+> GNU General Public License v3.0 — provided as-is, without warranty of any kind, express or implied.
+
+- **Not an official Garmin product:** This tool is not affiliated with, endorsed, or supported by Garmin.
+- **Not medical advice:** All health metrics, reference ranges, and dashboard data are for personal informational use only — not a substitute for medical advice.
+- **AI and health data — handle with care:** If you use an external AI service (ChatGPT, Claude, Gemini) to interpret your data: never upload documents containing your name, date of birth, or other identifying information. Cloud AI services store what you send — linked to your account. Use a local model (Ollama) or at minimum a session without login. This includes the app's own in-app **Chat** tab — its optional Cloud backend (Anthropic/OpenAI) sends your question and any archive data the model requests to that provider's API, same as pasting into their website; with the Ollama backend, local models stay fully local, while an Ollama cloud model (name ending in `-cloud`) is processed on Ollama's servers. AI responses on health topics are statistically generated — not medically validated. Treat them as a first orientation, not a conclusion.
+- **Context data:** Weather data is provided by Open-Meteo and Brightsky (DWD), pollen data and air quality data by Open-Meteo — accuracy and availability are not guaranteed. Air quality data (CAMS dataset) is available from approximately 2020 onwards.
+- **Early stage:** Core functionality is stable. APIs and internal structure may still change.
+- **No guaranteed support:** Development happens when time and interest allow.
+- **Use at your own risk:** I am not responsible for data loss or Garmin account issues.
+- **Feedback welcome:** If something feels off — logic, structure, results — open an issue.
+
+**Scope & limitations:** Local-first, personal use, no enterprise ambitions.
+- Relies on python-garminconnect. Since Garmin does not offer a public API for personal use, moste non-commercial tools share this dependency. To mitigate unannounced upstream changes, GLA automatically detects and logs structural API shifts.
+- Local test suites cover the full pipeline plus a separate build-output validation suite. The full suite also runs automatically via GitHub Actions on every push to main (Windows runner), alongside dead-code and CVE-relevance checks; CodeQL security scanning runs on every push/PR to main
+- HTML dashboards require a one-time internet connection to download Plotly (~3 MB) — cached locally after that
+- Per-day checkpointing: an interrupted sync resumes from the last completed day, no full re-sync required
+- Historical data quality depends on Garmin servers
+
+This project is built for my own use. If it happens to be useful to others, feel free to use it — but evaluate it like any other unverified open-source tool.
+
+**What this is not:**
+Garmin Connect is still required — the app pulls data from there via API.
+
+**A note on cloud folders:** the archive itself is stored as plaintext on disk — if `garmin_data/` lives inside a cloud-synced folder, that data gets uploaded automatically. See [SECURITY.md](SECURITY.md#container-security) for details and the encrypted Mirror alternative. This tool does not replace Connect, the Garmin app, or your device sync. It has no cloud component, no remote access, and no sharing features. The GUI and EXE are Windows-only.
 
 ---
 
 ## Why this exists
 
 I wanted to ask an AI questions about my health data without sending that data to another cloud service. So I built a local alternative instead.
-
-There's a second reason that matters more over time: Garmin silently degrades intraday data resolution. Empirical analysis of archive data (April 2026) shows the threshold at approximately 135 days. Once full resolution is lost, it's gone permanently. This tool exists to capture it while it's still available.
 
 What "intraday resolution" actually means in practice:
 
@@ -37,8 +97,6 @@ What "intraday resolution" actually means in practice:
 | Body Battery | ~15 minutes | up to 96 |
 | SpO2 | ~1 hour | up to 24 |
 | Respiration | variable | variable |
-
-After ~135 days, Garmin stops serving this data entirely. The daily summary (resting HR, average stress, etc.) remains — but the curves, the detail, the full timeline: gone. GLA captures it while it's still there.
 
 *→ For the full story, see [MINDSET.md](src/docs/MINDSET.md).*
 
@@ -60,75 +118,41 @@ local copy of your Garmin data over time. Your data stays in open formats, reada
 
 ---
 
-## Download
+## AI-assisted development
 
-| Version | Description | Requires |
-|---|---|---|
-| [Garmin_Local_Archive_Standalone.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | **Recommended — no setup needed** | Nothing |
-| [Garmin_Local_Archive.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Standard version | Python 3.10+ |
+I can't write Python. The architecture, module boundaries, and decisions are mine. Every line of code is Claude's.
 
-No install, no terminal. Download, unzip, run.
-Standard version: install dependencies first — `pip install -r requirements.txt`.
-
----
-
-<img src="src/screenshots/GUI-Page_1.jpg" width="800" alt="Garmin Local Archive — Home Tab">
-<br><sub>Home tab — fixed top area with connection status, archive stats by device, and Daily Actions (Sync / Mirror / Timer); dashboard viewer below.</sub>
-
-<img src="src/screenshots/GUI-Page_2.jpg" width="800" alt="Garmin Local Archive — Files Tab">
-<br><sub>Files tab — in-app XLSX viewer with date, steps, resting HR, body battery, sleep duration and quality per day.</sub>
-
-<img src="src/screenshots/GUI-Page_3.jpg" width="800" alt="Garmin Local Archive — Settings Tab">
-<br><sub>Settings tab — two-column layout: credentials, paths, and sync config on the left; sync controls, timer, mirror, and output options on the right.</sub>
-
-<img src="src/screenshots/GUI-Page_4.jpg" width="800" alt="Garmin Local Archive — Ollama-Chat Tab">
-<br><sub>Ollama-Chat tab — native chat against a local Ollama model, working from your archived daily summary data (HRV, sleep, Body Battery, resting HR). Minute-level intraday detail is planned for v1.9.</sub>
-
-**What this is not:**
-Garmin Connect is still required — the app pulls data from there via API.
-
-**A note on cloud folders:** the archive itself is stored as plaintext on disk — if `garmin_data/` lives inside a cloud-synced folder, that data gets uploaded automatically. See [SECURITY.md](SECURITY.md#container-security) for details and the encrypted Mirror alternative. This tool does not replace Connect, the Garmin app, or your device sync. It has no cloud component, no remote access, and no sharing features. The GUI and EXE are Windows-only.
-
----
-
-## MCP Server — local LLM access to your archive
-
-Garmin Local Archive exposes your archive to local LLMs via the [Model
-Context Protocol](https://modelcontextprotocol.io/) — ask an LLM about your
-health and context data directly, without exporting files or copy-pasting
-into a chat window. Runs as its own standalone process, independent of the
-main app.
-
-Two ways to run it: a **▶️ Start MCP Server** button on the app's own
-**MCP Server** tab (uses the same archive path and settings as the rest of
-the app), or the standalone `mcp_server.exe` — a self-contained tool with
-its own small window, usable even without the main app installed.
-
-<img src="src/screenshots/GUI-Page_5.jpg" width="800" alt="Garmin Local Archive — MCP Server Tab">
-<br><sub>MCP Server tab — backend, port and headless-mode selection, Save Settings and Start MCP Server buttons.</sub>
-
-<img src="src/screenshots/GUI-MCP_1.jpg" width="500" alt="Garmin Local Archive — Standalone MCP Server">
-<br><sub>Standalone MCP server window (<code>mcp_server.exe</code>) — runs independently of the main app, with its own archive path, backend selection, and live log.</sub>
-
-
-Running Open WebUI (or any other MCP client) inside Docker? An opt-in
-"Extra allowed hosts" field on the MCP Server tab (v1.7.0.2) lets you add
-`host.docker.internal` — pre-filled by default — to the server's allowed-
-host list, since the underlying MCP SDK otherwise rejects connections
-that don't arrive as `127.0.0.1`/`localhost`.
-
-Works with Ollama (fully local, default) or an optional cloud LLM backend —
-your choice, no default push toward either. Point your MCP-compatible
-client (Claude Desktop, Open WebUI, or similar) at the server and start
-asking questions.
+*→ How this collaboration actually worked — who had which idea, where Claude was wrong — is documented in [MINDSET.md](src/docs/MINDSET.md).*
 
 ---
 
 ## How it works
 
-The app works in two modes: **live sync** pulls recent data directly from Garmin Connect via API; **Bulk Import** loads your complete history from a Garmin GDPR export ZIP — this is the primary path for recovering years of data that the API no longer serves.
+The app works in two modes: **live sync** pulls recent data directly from Garmin Connect via API; **Bulk Import** loads your complete history from a Garmin GDPR export ZIP (the daily values and, since v1.7.6, the heart-rate series over the day) — this is the primary path for recovering years of data that the API no longer serves.
 
 Everything is stored locally in structured formats (JSON, Excel, HTML dashboards). Once downloaded, nothing is transmitted anywhere.
+
+---
+
+### Bulk Import
+
+The GDPR export from Garmin contains your complete daily history.
+
+The **Bulk Import** feature fills in the rest: request your full data export from Garmin (typically ready in 20–30 minutes), point the app at the ZIP, and your complete daily history is stored locally. The daily files in `summary/` are made from the export for every day Garmin's API did not deliver, and completed from it where the API data has gaps — what the API delivered always wins.
+
+The import dialog offers two parts: **Daily values (JSON)** and, since v1.7.6, **Heart-rate series (FIT files)** — the heart-rate curve over the day from the FIT files of the export. Both are stored in their own folder, `garmin_data/bulk/`, next to the archive, not in `raw/`: `raw/` holds only what came from the Garmin API. A **Preview** shows what would be imported without writing anything, for both parts. AI queries (MCP) and the dashboards use the stored series for days that have no heart-rate series from the live sync, and since v1.7.6.1 the time per day in the four stress zones (rest, low, medium, high) from the export is available as well. Existing API data is never overwritten (the quality log gets a marker per imported day); since v1.7.6.2 the folder is part of the backup (`backup/bulk/`) and of the mirror.
+
+**Export Scan** (v1.7.7, v1.7.7.1): before or after an import, the window "📂 Export Scan" (Settings → Data Collection) shows what your own export holds and how complete it is — by topic, as a table or a graph, down to one field (by month or year, its numbers over time or as a distribution), up to 12 fields side by side by date (a table, or one chart per number column) and the heart rate of any single day. It reads only and shows no file name; values stay in memory and are not written to any report or log. A short guide opens from its Help button (`src/docs/README_EXPORT_SCAN.md`).
+
+---
+
+### Personal API (in preparation)
+
+Garmin offers an official Personal API next to the library the app uses today. Since v1.7.9.2 the app has the building blocks to use it as a second source: the key you create at Garmin is stored encrypted (never in a log, mirror or backup), the answers of a day are kept in their own folder `garmin_data/personal/` and are never mixed into `raw/`, and where a day exists in both sources the one with more content is used. The store is backed up, carried by the mirror container and restored by the mirror import, and the Archive check reports damaged files of the store. A Force-Refetch for the store (fetch days again, show what would change, write only what you confirm, with a safety copy and a way back) is built as well. Nothing of this starts from the app yet — there is no switch, key input or schedule in this version; they follow in the next steps of the line.
+
+---
+
+### Dashboards
 
 The built-in dashboards cover roughly 90% of what most users are looking for — without any AI at all. For deeper analysis, your data is prepared in a format any local AI can work with directly.
 
@@ -145,7 +169,7 @@ The built-in dashboards cover roughly 90% of what most users are looking for —
 | **Custom Dashboard** | Pick any combination of Garmin daily fields and Context fields, set a date range, and build a one-off dashboard — no fixed field list, no specialist file written to disk. Field selections can be saved as named presets for reuse. Optional AES-256 encryption for the HTML output. | HTML, Excel |
 
 <img src="src/screenshots/Create_report.jpg" width="800" alt="Garmin Local Archive — Create Report">
-<br><sub>Create Reports — select dashboards and export as HTML, Excel or JSON.</sub>
+<br><sub>Create Dashboards — select dashboards and export as HTML, Excel or JSON.</sub>
 
 <img src="src/screenshots/Dashboard.jpg" width="800" alt="Garmin Health Analysis Dashboard">
 <br><sub>Analysis dashboard — daily values vs 90-day personal baseline vs age/fitness-adjusted reference ranges.</sub>
@@ -156,59 +180,128 @@ The built-in dashboards cover roughly 90% of what most users are looking for —
 <img src="src/screenshots/dashboard_mobile_landscape.jpg" width="800" alt="Garmin Health Analysis Dashboard">
 <br><sub>Analysis dashboard mobile version — daily values vs 90-day personal baseline vs age/fitness-adjusted reference ranges.</sub>
 
-**Live Tracking** (v1.6.5) — a separate, always-current view: today's progression (Body Battery, Heart Rate, Steps, Stress) plus last night's sleep summary, refreshed automatically after every sync and on demand via an "Update Live" button in the Home tab. Not part of the Create Reports selection above — it has its own trigger, by design.
-
-A native chat panel is built directly into the app (**Ollama-Chat** tab, v1.6.6) — no separate setup beyond having Ollama itself installed and a model pulled. It currently works against summary data only; full intraday resolution is planned for v1.9. For more advanced workflows — document upload, knowledge-base RAG — the external options below (Open WebUI, AnythingLLM) are still available and explained in the [local AI guide](#step-11--ai-assisted-analysis-optional).
+**Live Tracking** — a separate, always-current view: today's progression (Body Battery, Heart Rate, Steps, Stress) plus last night's sleep summary, refreshed automatically after every sync and on demand via an "Update Live" button in the Home tab. Not part of the Create Dashboards selection above — it has its own trigger, by design.
 
 ---
 
-## AI-assisted development
+### Export
 
-I can't write Python. The architecture, module boundaries, and decisions are mine. Every line of code is Claude's.
+Export Data writes your archive to external formats for other tools to
+consume — a separate layer from the dashboards above, reading the same
+broker data. Available from the **Dashboards** section's "Export Data"
+button, per-adapter grid (toggle Health/Context/Metadata independently
+per format):
 
-*→ How this collaboration actually worked — who had which idea, where Claude was wrong — is documented in [MINDSET.md](src/docs/MINDSET.md).*
+| Adapter | Format | Notes |
+|---|---|---|
+| JSON | `.json` | Full archive, 1:1 broker output |
+| CSV | `.csv` | One row per day, `health_<field>`/`context_<source>_<field>` columns — built for Excel/LibreOffice. Intraday/series fields excluded (too large for a usable spreadsheet). Metadata in a separate file. Delimiter (`;`/`,`) and decimal separator chosen together, so German Excel opens it correctly. |
+| InfluxDB Line Protocol | `.txt` | Full resolution incl. intraday/series data — for feeding [garmin-grafana](https://github.com/arpanghosh8453/garmin-grafana) or similar tools without a Garmin API call of their own. |
 
----
+"Save & Add to Daily Sync" persists your selection and runs it
+automatically as part of every daily sync — no need to export by hand
+after each sync.
 
-## Project status & disclaimer
-
-> GNU General Public License v3.0 — provided as-is.
-
-- **Not an official Garmin product:** This tool is not affiliated with, endorsed, or supported by Garmin.
-- **Unofficial API:** Garmin Local Archive uses Garmin's unofficial API — it may change or break without notice.
-- **Not medical advice:** All health metrics, reference ranges, and dashboard data are for personal informational use only — not a substitute for medical advice.
-- **AI and health data — handle with care:** If you use an external AI service (ChatGPT, Claude, Gemini) to interpret your data: never upload documents containing your name, date of birth, or other identifying information. Cloud AI services store what you send — linked to your account. Use a local model (Ollama) or at minimum a session without login. AI responses on health topics are statistically generated — not medically validated. Treat them as a first orientation, not a conclusion.
-- **Context data:** Weather data is provided by Open-Meteo and Brightsky (DWD), pollen data and air quality data by Open-Meteo — accuracy and availability are not guaranteed. Air quality data (CAMS dataset) is available from approximately 2020 onwards.
-- **Early stage:** Core functionality is stable. APIs and internal structure may still change.
-- **No guaranteed support:** Development happens when time and interest allow.
-- **Use at your own risk:** I am not responsible for data loss or Garmin account issues.
-- **Feedback welcome:** If something feels off — logic, structure, results — open an issue.
-
----
-
-## Recovering your history — Bulk Import
-
-The GDPR export from Garmin contains your complete daily history — but in our testing, no intraday data was found (no heart rate curves, no stress timelines, no body battery graphs). That resolution appears to be available only through the API, and only for recent days (see above).
-
-The **Bulk Import** feature fills in the rest: request your full data export from Garmin (typically ready in 20–30 minutes), point the app at the ZIP, and your complete daily history lands in the local archive — in the same format as live API data. Days already present with good quality are skipped automatically.
+<img src="src/screenshots/export_data.jpg" width="800" alt="Garmin Local Archive — Export Data">
+<br><sub>Export Data — per-adapter grid for Health/Context/Metadata, JSON/CSV/InfluxDB.</sub>
 
 ---
 
-## Scope & limitations
+### Diary
 
-Local-first, personal use, no enterprise ambitions.
-
-- Relies on Garmin's unofficial API — may change without notice. Structural changes are detected and logged automatically (v1.3.4)
-- Local test suites cover the full pipeline plus a separate build-output validation suite — no automated build/test CI yet; CodeQL security scanning runs via GitHub Actions on every push/PR to main
-- HTML dashboards require a one-time internet connection to download Plotly (~3 MB) — cached locally after that
-- Per-day checkpointing: an interrupted sync resumes from the last completed day, no full re-sync required
-- Historical data quality depends on Garmin servers
-
-This project is built for my own use. If it happens to be useful to others, feel free to use it — but evaluate it like any other unverified open-source tool.
+The **Diary** tab (v1.7.8) keeps what you type by hand: a note per day and your own values — blood pressure, hydration, weight, medication, cycle, anything you define — with numbers, yes/no or text, an optional time and alternatives such as steps or distance. The values sit next to the Garmin values and never replace them. Earlier days can be changed (the state before is kept in a history you can put back), the notes can be searched, a backup copy of the diary is kept (and restored when a file is damaged), and the mirror container carries it too. The diary is shown in the **Sleep** and **Explorer** dashboards (the note and the entries of the day you pick; the pages are local HTML files). **By default nothing of it leaves the program:** the MCP server, a cloud model and the data export cannot see it. Two switches in the MCP Server tab, both off by default, change that. **"Diary in MCP"** lets every client connected to the MCP server read your whole diary through three extra tools (`list_diary_fields`, `query_diary`, `search_diary_notes`), a cloud model included if you use the cloud chat; chats that used the diary are saved in plain text. **"Diary in data export"** (only available with the first switch on) adds the diary to the JSON export. Reference: [`src/docs/REFERENCE_DIARY.md`](src/docs/REFERENCE_DIARY.md).
 
 ---
 
-## Token security & Login
+### Chat
+
+A native chat panel is built into the app (**Chat** tab, renamed
+from "Ollama-Chat") — no separate setup beyond having Ollama
+itself installed and a model pulled, or a Cloud API key configured. Two
+independent choices, made before Start:
+
+- **Backend** — a local Ollama model (fully local, no setup beyond Ollama
+  itself), or a Cloud LLM (Anthropic or OpenAI — requires an API
+  key, configured on the **MCP Server** tab; see the AI disclaimer above
+  for what that means for your data).
+- **Source** — the archived daily-summary snapshot (fast, no live query,
+  the original behavior), or live **MCP tool-calling** —
+  the model queries your archive on demand via the same MCP server external
+  tools use, for questions the daily snapshot alone can't answer.
+
+Replies stream in as they're generated for every combination except
+Ollama + MCP tool-calling (Ollama's own streaming support for tool-calling
+is not yet reliable upstream, so that one path waits for the complete
+answer). Chat sessions auto-save and can be reloaded later via the
+**Chat History** button — a session using live MCP data can always be
+resumed; a session using the daily snapshot can only be resumed if that
+snapshot hasn't changed since, otherwise it opens read-only. For connecting
+external tools (Open WebUI, AnythingLLM, Claude Desktop) for more advanced
+document/RAG workflows instead, see [`docs/README_APP.md`](src/docs/README_APP.md) and the **MCP
+Server** section below.
+
+---
+
+### MCP Server
+
+Garmin Local Archive exposes your archive to local LLMs via the [Model
+Context Protocol](https://modelcontextprotocol.io/) — ask an LLM about your
+health and context data directly, without exporting files or copy-pasting
+into a chat window. Runs as its own standalone process, independent of the
+main app.
+
+Two ways to run it: a **▶️ Start MCP Server** button on the app's own
+**MCP Server** tab (uses the same archive path and settings as the rest of
+the app), or the standalone `mcp_server.exe` — a self-contained tool with
+its own small window, usable even without the main app installed.
+
+<img src="src/screenshots/GUI-MCP_1.jpg" width="500" alt="Garmin Local Archive — Standalone MCP Server">
+<br><sub>Standalone MCP server window (<code>mcp_server.exe</code>) — runs independently of the main app, with its own archive path, backend selection, and live log.</sub>
+
+Running Open WebUI (or any other MCP client) inside Docker? An opt-in
+"Extra allowed hosts" field on the MCP Server tab lets you add
+`host.docker.internal` — pre-filled by default — to the server's allowed-
+host list, since the underlying MCP SDK otherwise rejects connections
+that don't arrive as `127.0.0.1`/`localhost`.
+
+Works with Ollama (local models, default) or an optional cloud LLM backend —
+your choice, no default push toward either. Point your MCP-compatible
+client (Claude Desktop, Open WebUI, or similar) at the server and start
+asking questions.
+
+**Connect:** Streamable HTTP at `http://127.0.0.1:<port>/mcp` (default
+port `8756`, configurable on the MCP Server tab) — bound to localhost
+only, not reachable from other machines by default. See "Extra allowed
+hosts" above for Docker clients.
+
+**Tools exposed** (see [`docs/REFERENCE_MCP.md`](src/docs/REFERENCE_MCP.md) for full signatures):
+
+| Tool | What it does |
+|---|---|
+| `query_health` | Daily health metrics (e.g. sleep, stress, heart rate, body battery) for a date or date range |
+| `query_context` | Weather, pollen and air-quality data for a date or date range |
+| `query_fit_activities` | FIT activity data — *planned, not yet available* (see `docs/ROADMAP.md`, "FIT Pipeline") |
+| `query_raw` | Archived data as stored in `raw/`, without value extraction — for list and event fields (e.g. nutrition logs, lifestyle logging) that the other tools cannot reduce to a daily value; health domain only. Floors, weigh-ins and intensity minutes exist both ways: `query_health` holds the daily value, and the two tools point to each other |
+| `get_archive_metadata` | Archive coverage and quality info (date ranges, missing days, data quality) |
+| `list_available_fields` | Which fields the archive actually contains, per domain |
+| `refresh_cache` | Rebuilds the server's local query cache on demand, e.g. right after a sync |
+| `baselines` | A health field's rolling 90-day average and normal range, day by day |
+| `anomalies` | Days (or multi-day streaks) where a health field broke from its own recent pattern |
+| `gaps` | Days with no usable data in a given domain and date range |
+| `correlate` | How closely two fields move together over time — any combination of health and context, with optional lag (e.g. "does X today predict Y a few days later") |
+
+With "Diary in MCP" switched on (off by default), three more tools read your own diary: `list_diary_fields`, `query_diary`, `search_diary_notes` — see [Diary](#diary).
+
+Example: *"How did my sleep and stress compare over the last two weeks?"*
+— the model calls the tools above itself and answers from your real
+archive, no manual export needed. No archive yet? See
+[Try it first](#try-it-first) above.
+
+---
+
+## Architecture
+
+### Token security & Login
 
 Garmin login works via SSO — logging in with email and password on every
 run triggers Captcha or MFA. The solution: log in once manually, and
@@ -218,510 +311,97 @@ and must not sit unprotected on disk.
 
 The token is encrypted at rest. Details on the encryption design and threat model: [SECURITY.md](SECURITY.md)
 
+The Garmin library renews the token by itself while it runs; since v1.7.8.3 the app saves the renewed token as well (before, it was discarded and the saved one could be refused after a few days). `garmin_token_log.json` shows each renewal as a `refreshed` entry, and since v1.7.8.4 the run log says after every login that the token is being watched.
+
 ---
 
-## How it works (simplified)
-```
-[ Garmin API ]
-      │
-      ▼
-[ garmin_api ]         – token check → SSO login → fetch all endpoints
-      │
-      ▼
-[ garmin_security ]    – encrypt/decrypt OAuth token (AES-256-GCM + WCM key)
-      │
-      ▼
-[ garmin_validator ]   – structural check against garmin_dataformat.json
-      │
-      ▼
-[ garmin_normalizer ]  – unified schema for any source + summary extraction
-      │
-      ▼
-[ garmin_quality ]     – assess + register in quality_log.json
-      │
-      ▼
-[ garmin_sync ]        – which days are missing?
-      │
-      ▼
-[ garmin_collector ]   – orchestrator → decides → delegates
-      │
-      ▼
-[ Local Archive ]
-      │
-      ▼
-[ garmin_writer ]      – sole owner of raw/ + summary/
-      │
-      ▼
- [ garmin_data/ ]
+### Pipeline
 
-
-[ Open-Meteo API ]
-      │
-      ▼
-[ context_api ]        – fetches weather + pollen via plugin metadata
-      │
-      ▼
-[ context_writer ]     – sole owner of context_data/
-      │
-      ▼
- [ context_data/ ]
-
-
- [ garmin_data/ ]   [ context_data/ ]
-        │                  │
-        ▼                  ▼
-[ health_map /             [ context_map /
-   garmin_health_map ]        weather_map /
-                               pollen_map /
-                               brightsky_map ]
-        │                  │
-        └─────────┬─────────┘
-                  ▼
-          [ dash_runner ]    – Auto-Discovery → popup → orchestrate
-                  │
-          ┌───────┼───────┐
-          ▼       ▼       ▼
-       [HTML]  [Excel]  [JSON + Prompt]
-```
-```
-[ Garmin GDPR Export ZIP ]
-      │
-      ▼
-[ garmin_import ]      – reads ZIP or folder, maps export fields to canonical schema
-      │
-      ▼
-[ garmin_validator ]   – structural check against garmin_dataformat.json
-      │
-      ▼
-[ garmin_normalizer ]  – pure transformation, unified schema
-      │
-      ▼
-[ garmin_quality ]     – assess + register (source: bulk, recheck: false)
-      │
-      ▼
-[ garmin_collector ]   – skip if API high/standard already present
-      │
-      ▼
-[ garmin_writer ]      – sole owner of raw/ + summary/
-      │
-      ▼
- [ Local Archive ]     – same format as API data, fully compatible
-```
+Live sync flows through the validation and quality pipeline before anything lands in the local archive; the daily values of the Bulk Import are validated and quality-checked the same way but are stored in `garmin_data/bulk/aggregates` and only joined with the API data in `summary/` (the heart-rate series from the FIT files take their own path into `garmin_data/bulk/`) — the diagram below shows the full picture of the live pipeline.
 
 > [!TIP]
 > **Pipeline Architecture:** For a detailed view of the v1.3.4 data flow including the validation layer and self-healing loop, open [screenshots/flowchart_v134.html](src/screenshots/flowchart_v134.html) in your browser.
 
 ---
 
-## System Architecture
+### System Architecture
 
-The diagram below shows how all components relate to each other as of v1.6.x — from API ingestion and context collection through the broker layer to dashboard export. The broker layer also includes `gateway_map` (v1.6.7), a cross-domain routing layer used by the local MCP server (v1.7, see above) among other consumers — existing dashboards are unaffected and continue to query `health_map`/`context_map` directly.
+The diagram below shows how all components relate to each other as of v1.7.x — from API ingestion and context collection through the broker layer to dashboard export. The broker layer also includes `gateway_map`, a cross-domain routing layer used by the local MCP server among other consumers — existing dashboards are unaffected and continue to query `health_map`/`context_map` directly.
 
-![System Architecture v1.6.x](src/screenshots/data_flow.png)
+![System Architecture v1.7.x](src/screenshots/data_flow.png)
 
 ---
 
-## What is included
+### What is included
 
-The project is structured into five focused layers. Each layer has a single responsibility — collect, validate, assess, broker, or render. No crossover between layers.
+The project is structured into six focused layers — Garmin pipeline, Context pipeline, Data brokers, Dashboard layer, Export/MCP layer, Desktop app. Each layer has a single responsibility — collect, validate, assess, broker, or render. No crossover between layers.
 
-**Garmin pipeline** — `garmin/`
+The diagram above shows how the layers connect. Each module is self-contained and designed to be extended — for a script-by-script reference (what each module does, owns, and how to add new ones), see [`docs/MAINTENANCE_GLOBAL.md`](src/docs/MAINTENANCE_GLOBAL.md).
 
-| Script | What it does |
-|---|---|
-| `garmin_collector.py` | Orchestrator — decides, delegates, coordinates the full pipeline |
-| `garmin_api_capability.py` | Sole owner of the API capability scan config — discovers which optional Garmin endpoints (beyond the standard fields) return real data for your account, and lets you selectively enable them. (v1.6.8) |
-| `garmin_config.py` | All configuration — ENV variables, paths, constants |
-| `garmin_utils.py` | Shared utilities — date parsing, no project-module dependencies |
-| `garmin_api.py` | Login and all Garmin Connect API calls |
-| `garmin_security.py` | Token encryption/decryption — AES-256-GCM, key stored in Windows Credential Manager |
-| `garmin_validator.py` | Structural validation against `garmin_dataformat.json` — detects API changes before they reach the normalizer |
-| `garmin_normalizer.py` | Unified data schema across sources + summary extraction |
-| `garmin_quality.py` | Quality assessment — sole owner of `quality_log.json`. Checksum-protected, auto-restore on mismatch |
-| `garmin_sync.py` | Determines which days are missing |
-| `garmin_writer.py` | Sole owner of `raw/` and `summary/` — all file writes go through here |
-| `garmin_import.py` | Garmin GDPR export importer — reads ZIP or folder, feeds each day through the pipeline |
-| `garmin_backup.py` | Sole owner of `garmin_data/backup/` — incremental raw backup, quality log snapshots, restore |
-| `garmin_mirror.py` | Mirror operation — copies full archive to a second location (NAS, USB, OneDrive). Writes `mirror_meta.json` on success |
-| `garmin_import_mirror.py` | Mirror import — selective import from a mirror folder into the local archive. Quality-rank delta, dry-run dialog, timer-safe |
-| `garmin_source_quality.py` | Source quality assessment — determines whether a raw API response contains intraday data. Guards `source/` files from being overwritten by degraded responses. |
-| `garmin_source_writer.py` | Sole owner of `garmin_data/source/` — stores unmodified API responses before any pipeline processing. Sole owner of `source_api_log.json`. |
-| `garmin_backup_source.py` | Sole owner of `garmin_data/backup/source/` — backs up source files after each write. Provides one-time backfill for existing source files. |
-| `garmin_live_fetch.py` | Sole owner of `garmin_data/live/` — lightweight fetch of today's intraday data + last night's sleep for the Live Tracking view. Single-file snapshot, no history, overwritten on every fetch. (v1.6.5) |
-| `garmin_silo_check.py` | Read-only silo drift detection — scans raw/, summary/, source/, and quality_log.json for inconsistencies. Surfaces gaps that the live pipeline does not catch: orphan files, missing summaries, unlogged raw days, source files without raw. Repair delegated to existing tools. |
-| `garmin_merge.py` | Additive field merge for backfill operations — never overwrites an already-populated field. Used to retroactively add newly supported data fields (like step count) to already-archived days. |
+The desktop app includes a **Background Timer** — once started, it automatically repairs failed/incomplete days, upgrades bulk-imported days within its 130-day retry window, fills missing days, keeps a raw API-response backup current, retroactively adds newly supported data fields (like step count) to already-archived days, and re-fetches bulk-imported days for the handful of data fields the official Garmin export never contains at all (HRV, SpO2, Body Battery, respiration, training status, race predictions, max metrics) — regardless of how old the day is, since that gap has nothing to do with intraday resolution — with no further manual steps in between. The timer must be started manually and only runs while the app is open — it does not resume automatically after a restart.
 
-**Context pipeline** — `context/`
+Data is stored in three root folders:
 
-| Script | What it does |
-|---|---|
-| `context_collector.py` | Orchestrates external API collect — date range, location, plugin loop |
-| `context_api.py` | Fetches external context data based on plugin metadata — supports Open-Meteo and Brightsky adapters |
-| `context_writer.py` | Sole owner of `context_data/` — all file writes go through here |
-| `weather_plugin.py` | Plugin metadata — Open-Meteo Weather API fields, endpoints, file prefix |
-| `pollen_plugin.py` | Plugin metadata — Open-Meteo Air Quality API fields, endpoints, aggregation |
-| `brightsky_plugin.py` | Plugin metadata — Brightsky DWD Weather API fields, endpoints, field-specific aggregation |
-| `airquality_plugin.py` | Plugin metadata — Open-Meteo Air Quality API fields (PM2.5, PM10, AQI, NO₂, Ozone), daily mean aggregation |
-
-**Data brokers** — `maps/`
-
-| Script | What it does |
-|---|---|
-| `health_map.py` + `garmin_health_map.py` | Routes dashboard requests to Garmin data — reads `garmin_data/` |
-| `context_map.py` + `weather_map.py` + `pollen_map.py` + `brightsky_map.py` + `airquality_map.py` | Routes dashboard requests to context archive — reads `context_data/` |
-| `gateway_map.py` | Cross-domain routing broker (v1.6.7) — pass-through to `health_map`/`context_map` (and the future `fit_map`, v1.8) for consumers that need more than one domain in a single query, e.g. the MCP server (v1.7, see above). Not used by any of the named dashboard specialists above — they query their domain broker directly. |
-| `metadata_map.py` | Archive-state introspection broker (v1.6.9.1) — coverage stats, device table, quality log, token event log, capability config, and session logs, reached via `gateway_map.get_metadata()`. Deliberately separate from the time-series brokers above — archive-state snapshots have no `date_from`/`date_to`/`resolution` concept. Reads its own files directly rather than routing to sibling `*_map.py` modules. Session-log reads pass through a sanitizer first — recognized secrets are dropped, recognized personal data (email, IP, GPS) is masked. |
-
-**Building your own tool on top of your archive?** `gateway_map.py` is the
-recommended entry point — a single import instead of learning the
-`health_map`/`context_map` contracts separately. Request/response reference
-and usage examples: [`docs/REFERENCE_BROKER.md`](docs/REFERENCE_BROKER.md).
-
-**Dashboard layer** — `dashboards/` + `layouts/`
-
-| Script | What it does |
-|---|---|
-| `dash_runner.py` | Auto-discovers specialists, builds report selection popup, orchestrates build |
-| `*_dash.py` | Dashboard specialists — fetch data via brokers, return neutral dict for renderers |
-| `dash_plotter_*.py` | Format renderers — HTML (Plotly), Excel, JSON + Markdown prompt |
-| `dash_layout*.py` | Passive resources — color tokens, CSS variables, disclaimer, prompt templates |
-| `garmin_mobile_landing.py` | Mobile landing page generator — writes `index.html` with archive status to `dashboards/` after every sync |
-
-**Desktop app**
-
-| Script | What it does |
-|---|---|
-| `garmin_app_base.py` | Assembler — fixed top (panel_home) + QTabWidget: Home / Files / Settings / Ollama-Chat / MCP Server. PyQt6 QMainWindow. |
-| `app/garmin_app_settings.py` | Settings persistence, keyring helpers, constants. No GUI — importable in any context. |
-| `app/garmin_app_controller.py` | Application logic — ENV construction, archive stats, connection checks, timer calculations. No GUI. |
-| `app/panel_home.py` | Fixed top area: connection indicators, archive status, device table, Daily Actions (Daily Sync / Mirror / Timer / Documentation). Home tab: Dashboard viewer. (v1.6.0+) |
-| `app/panel_settings.py` | Settings panel — credentials, paths, sync config, context location. |
-| `app/panel_connection.py` | Connection panel — connection test, data management (Export to Mirror / Import from Mirror / Restore / Silo-Check / Repair / Reset Token), dialogs. Indicators delegated to panel_home. |
-| `app/panel_archive.py` | Archive panel — integrity check, restore, clean archive, mirror operation. |
-| `app/panel_timer.py` | Timer panel — background timer UI, loop, controller delegates. |
-| `app/panel_outputs.py` | Outputs panel — sync, import, context sync, dashboard build, output buttons. |
-| `app/panel_chat.py` | Ollama-Chat panel — native chat against a local Ollama instance, no external tool required. Model dropdown, chat history, "Neuer Chat" reset. (v1.6.6) |
-| `clients/ollama_client.py` | Leaf-Node HTTP client for the local Ollama API (`localhost:11434`) — used exclusively by `app/panel_chat.py`. (v1.6.6) |
-| `app/panel_mcp.py` | MCP Server panel — backend, port, headless-mode and extra-allowed-hosts selection (the latter for Docker-hosted MCP clients, v1.7.0.2), Save Settings, Start MCP Server (with duplicate-instance protection). (v1.7) |
-| `maps/mcp_map.py` | Read-only MCP protocol translator on top of `gateway_map` — three domain query functions plus archive-metadata introspection. (v1.7) |
-| `clients/mcp_server.py` | Standalone MCP server process (streamable-http transport, `127.0.0.1` only — v1.7.0.1) — can run independently of the main app. Optional transport-security allowlist extension for non-localhost MCP clients, e.g. Docker's `host.docker.internal` (v1.7.0.2). Seven MCP tools as of v1.7.1, including a manual `refresh_cache()` trigger for the SQLite proxy below. |
-| `clients/mcp_server_gui.py` | Tkinter configuration/log window for the standalone server — backend and archive-path setup, live log, Start/Restart, same extra-allowed-hosts field as the app's own MCP Server tab (v1.7.0.2). (v1.7) |
-| `clients/mcp_sql.py` | SQLite aggregation-cache access layer for the MCP server (v1.7.1) — a local, always-reconstructible cache that speeds up date-range queries over the archive. Pure consumer, never a source: `garmin_backup.py`/`garmin_mirror.py` never touch it, and a lost cache file just triggers a rebuild on the next sync. |
-| `clients/mcp_update.py` | Delta-sync logic for the SQLite cache above (v1.7.1) — runs automatically at server startup and on demand via the `refresh_cache()` MCP tool, so an LLM can ask for fresher data without restarting the server. |
-| `garmin_app.py` + `build.py` | Desktop GUI entry point + standard EXE build (Python required on target) |
-| `garmin_app_standalone.py` + `build_standalone.py` | Desktop GUI entry point + standalone EXE build (no Python required) |
-| `daily_update.py` / `daily_update.exe` | Headless daily sync — runs without the GUI, designed for Windows Task Scheduler automation |
-| `version.py` | Single source of truth for `APP_VERSION` — no dependencies, safe for all build targets |
-
-Each module is self-contained and designed to be extended. Add new fields, metrics, or dashboard specialists without touching the rest of the system. See `docs/MAINTENANCE_GLOBAL.md` for how.
-
-The desktop app includes a **Background Timer** — once started, it automatically repairs failed/incomplete days, upgrades bulk-imported days within Garmin's intraday resolution window (~135 days), fills missing days, keeps a raw API-response backup current, and retroactively adds newly supported data fields (like step count) to already-archived days, with no further manual steps in between. The timer must be started manually and only runs while the app is open — it does not resume automatically after a restart.
- 
-Data is stored in two root folders:
- 
 ```
 garmin_data/
 ├── raw/        – complete API dumps (~500 KB/day) — permanent archive / basis for dashboards and analysis
 ├── source/     – unmodified API responses (~250 KB/day) — replay-safe intraday backup
-├── summary/    – compact daily JSONs (~2 KB/day)  — basis for dashboards and analysis
-└── log/        – session logs, quality register, encrypted token
- 
+├── summary/    – compact daily JSONs (~2 KB/day)  — basis for dashboards and analysis; for export days API data first, the export fills the gaps (v1.7.6.1)
+├── bulk/       – data from the Garmin export: heart-rate series (one JSON per day), daily values (bulk/aggregates, v1.7.6.1) + the unchanged export files — separate from the API archive (v1.7.6); backed up in backup/bulk/ and carried by the mirror (v1.7.6.2)
+├── personal/   – answers of the official Garmin Connect Personal API (v1.7.9.x, in preparation: not started by the app yet); backed up in backup/personal/ and carried by the mirror
+└── log/        – session logs, quality register, encrypted token (and, once you use the Personal API, its encrypted key)
+
 context_data/
-├── weather/raw/    – daily weather archive (Open-Meteo)
-├── pollen/raw/     – daily pollen archive (Open-Meteo Air Quality)
-└── brightsky/raw/  – daily weather archive (Brightsky DWD)
-```
+├── weather/summary/     – daily weather archive (Open-Meteo)
+├── pollen/summary|raw/  – daily / hourly pollen archive (Open-Meteo Air Quality)
+├── brightsky/summary|raw/    – daily / hourly weather archive (Brightsky DWD)
+└── airquality/summary|raw/   – daily / hourly air quality archive (Open-Meteo Air Quality)
 
-
----
-
-## Quickstart — which version should I download?
-
-There are three ways to run Garmin Local Archive:
-
-| | Who it's for | Requirements |
-|---|---|---|
-| **Standalone EXE** | Anyone — no setup needed | Nothing |
-| **Standard EXE** | Users comfortable with Python | Python + libraries installed |
-| **Scripts only** | Developers | Python + libraries installed |
-
-### Option 1 — Standalone EXE (recommended for most users)
-
-**[⬇ Download Garmin_Local_Archive_Standalone.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest/download/Garmin_Local_Archive_Standalone.zip)**
-
-Extract and double-click `Garmin_Local_Archive_Standalone.exe`.
-
-```
-Garmin_Local_Archive_Standalone.exe     ← double-click to launch the GUI
-daily_update.exe                        ← headless daily sync for Task Scheduler
-info/                                   ← documentation + Task Scheduler XML template
-```
-
-No Python, no terminal, no dependencies. Everything is built in.
-See `info/README_APP.md` for full details.
-
-### Option 2 — Standard EXE (Python required)
-
-**[⬇ Download Garmin_Local_Archive.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest/download/Garmin_Local_Archive.zip)**
-
-Extract and double-click `Garmin_Local_Archive.exe`.
-
-```
-Garmin_Local_Archive.exe     ← double-click to launch
-scripts/                     ← required, must stay next to the .exe
-info/                        ← documentation (optional)
-```
-
-Python and the required libraries must be installed on your machine.
-See `info/README_APP.md` for full details.
-
-### Option 3 — Scripts only
-
-```bash
-pip install garminconnect openpyxl keyring cryptography
-python garmin_collector.py
-```
-
-Python 3.10 or newer required. See the step-by-step setup below.
-
----
-
-## Step-by-step setup (scripts)
-
-### Step 1 — Install Python
-
-1. Go to https://www.python.org/downloads/ and download the latest Python 3.x installer
-2. Run the installer
-3. **Important:** tick **"Add Python to PATH"** before clicking Install
-4. Open a terminal (Windows: press `Win+R`, type `cmd`, press Enter) and verify:
-
-```bash
-python --version
-```
-
-You should see something like `Python 3.13.0`.
-
----
-
-### Step 2 — Install required libraries
-
-In the terminal, run:
-
-```bash
-pip install garminconnect openpyxl keyring cryptography
+diary_data/
+├── fields.json  – the fields of your diary (v1.7.8)
+└── days/        – one file per day with a note, entries or a history
 ```
 
 ---
 
-### Step 3 — Configure the collector
-
-All configuration is handled via environment variables, read centrally by `garmin_config.py`. The easiest way is to use the desktop GUI (Step 9) — it sets all values automatically.
-
-For script-only use, set the values directly in `garmin_config.py`:
-
-```python
-GARMIN_EMAIL    = os.environ.get("GARMIN_EMAIL",    "your@email.com")
-GARMIN_PASSWORD = os.environ.get("GARMIN_PASSWORD", "yourpassword")
-BASE_DIR        = Path(os.environ.get("GARMIN_OUTPUT_DIR") or "~/local_archive").expanduser()
-```
-
-**Sync mode** — choose how far back to go:
-
-```python
-SYNC_MODE = "recent"    # default: last 90 days
-SYNC_MODE = "range"     # specific period: set SYNC_FROM and SYNC_TO below
-SYNC_MODE = "auto"      # everything since your oldest device (can take hours — not recommended, rate limit risk)
-```
-
----
-
-### Step 4 — Run the collector
-
-```bash
-python garmin_collector.py
-```
-
-On first run the script will connect to Garmin Connect, detect your registered devices, and download all missing days. Subsequent runs only fetch what's new.
-
-**First run may ask for browser verification** — if Garmin requires a captcha, follow the prompt in the terminal. This only happens once.
-
----
-
-### Step 5 — Generate dashboards
-
-In the desktop app: click **📊 Berichte erstellen** → select dashboards and formats → confirm.
-
-From the scripts directly:
-
-```bash
-python dashboards/dash_runner.py
-```
-
-Available dashboards:
-
-| Dashboard | Output | Source |
-|---|---|---|
-| Timeseries | HTML, Excel | Intraday HR, Stress, SpO2, Body Battery, Respiration |
-| Health Analysis | HTML, JSON + Prompt | HRV, Resting HR, SpO2, Sleep, Body Battery, Stress — baseline + reference ranges |
-| Daily Overview | Excel | All summary fields, one row per day + Activities sheet |
-| Health + Context | HTML, Excel | Garmin health metrics combined with weather and pollen data |
-
-Output is written to `BASE_DIR/dashboards/`. The folder opens automatically after a successful build.
-
-> Reference ranges are based on published guidelines (AHA, ACSM, Garmin/Firstbeat) and are informational only — not medical advice.
-
-> The Health Analysis JSON includes a ready-to-use Markdown start prompt for Open WebUI / Ollama — load `health_garmin_prompt.md` as the system prompt for AI-assisted interpretation.
-
----
-
-### Step 9 — Desktop app (optional)
-
-**Standard EXE (Python required on target machine):**
-
-```bash
-python build.py
-```
-
-Produces `Garmin_Local_Archive.exe` + `Garmin_Local_Archive.zip`.
-
-**Standalone EXE (no Python required on target machine):**
-
-```bash
-python build_standalone.py
-```
-
-Produces `Garmin_Local_Archive_Standalone.exe` + `daily_update.exe` + `Garmin_Local_Archive_Standalone.zip` (both EXEs combined). All scripts and dependencies are embedded — the target machine needs nothing installed.
-
-Both build scripts auto-migrate scripts to `scripts/` and docs to `info/` if they are still in the root folder. Safe to run from any starting layout.
-
----
-
-### Step 10 — Automate daily sync (optional)
-
-**Windows Task Scheduler:**
-
-A ready-to-import XML template (`daily_update_task.xml`) ships in `info/` (Standalone + Standard) and `docs/` (Scripts only). Import it once into Windows Task Scheduler — it runs `daily_update` every morning automatically.
-
-| Target | Entry point for Task Scheduler |
-|---|---|
-| Standalone | `daily_update.exe` |
-| Standard EXE | `daily_update.bat` |
-| Scripts only | `python daily_update.py` |
-
-`daily_update` handles gap detection automatically: gaps up to 7 days are healed without intervention, larger gaps trigger a hard stop with a clear message to open the app.
-
-**Troubleshooting a failed login:** Garmin occasionally rate-limits or blocks login attempts (`429` / `403`), independent of GLA itself. If a sync fails with a login error, `support-tools/login-probe/` attempts a single isolated login and reports OK/failed — useful for telling "Garmin is currently blocking logins" apart from "something's wrong with my setup," without running a full sync. See its own README for setup.
-
-**Linux / macOS** (daily at 07:00):
-
-> ⚠️ **Linux / macOS note:** The collector scripts should work on any system with Python 3.10+. The GUI and EXE are Windows-only. Credential storage via `keyring` works on most desktop systems but may need an additional backend on Linux (e.g. `pip install secretstorage`). Headless environments (no desktop session) do not support keyring — store credentials via environment variables instead (`GARMIN_EMAIL`, `GARMIN_PASSWORD`).
-
-```bash
-crontab -e
-# add this line:
-0 7 * * * python3 /path/to/garmin_collector.py >> /path/to/local_archive/garmin_data/log/collector.log 2>&1
-```
-
----
-
-### Step 11 — AI-assisted analysis (optional)
-
-Connect a local AI model to your health data. All options run entirely on your machine — your data never leaves your PC.
-
-> ⚠️ **Before you start:** Both the built-in chat and the prompt file used by the external options contain your personal health metrics. If you use a local model (Ollama), your data stays on your device. If you use a cloud service, remove any identifying details before uploading — name, date of birth, account information. AI interpretations of health data can be plausible but wrong. Always verify concerning findings with a healthcare professional.
-
-#### Option A — Built-in Chat (simplest, no separate setup)
-
-1. Install Ollama: https://ollama.com/download
-2. Pull a model that fits your GPU (see table below)
-3. Open the **Ollama-Chat** tab in the app, click **Start**
-
-That's it — no Docker, no separate desktop app. The panel loads the same
-health-analysis system prompt used by the external options below.
-Currently works against summary data only; full intraday resolution is
-planned for v1.9. For document upload / knowledge-base RAG across your
-whole archive, use Open WebUI or AnythingLLM below instead.
-
-**Which model fits your GPU?** Rule of thumb: **VRAM in GB − 2 = usable
-model size** (Q4 quantization, Ollama's default). Rough guide, not a
-guarantee — actual headroom depends on context length and what else is
-using the GPU.
-
-| VRAM | Rule of thumb | Example |
-|---|---|---|
-| 8 GB | ~6B | `qwen2.5:7b` |
-| 16 GB | ~14B | `qwen3:14b` |
-| 24 GB | ~22B (next common tier: ~30–32B) | — |
-| 48 GB | ~46B (next common tier: ~70B) | — |
-
-No dedicated GPU / CPU-only also works — just noticeably slower per reply,
-the panel's elapsed-time counter is there for exactly this case.
-
-#### Option B — Open WebUI
-
-1. Install Ollama: https://ollama.com/download
-2. Pull a model: `ollama pull qwen2.5:14b`
-3. Install Open WebUI via Docker:
-
-```bash
-docker run -d -p 3000:8080 --gpus all \
-  -v open-webui:/app/backend/data \
-  -e OLLAMA_BASE_URL=http://host.docker.internal:11434 \
-  --name open-webui --restart always \
-  ghcr.io/open-webui/open-webui:cuda
-```
-
-4. Open http://localhost:3000 → Workspace → **Knowledge** → **+ New** → point to `local_archive/garmin_data/summary`
-5. In chat: type `#` → select the knowledge base
-
-#### Option C — AnythingLLM
-
-1. Download AnythingLLM Desktop: https://anythingllm.com
-2. Connect Ollama (Settings → LLM → Ollama)
-3. New Workspace → Upload documents → point to `local_archive/garmin_data/summary`
-
-#### Which one to choose?
-
-| | Built-in Chat | Open WebUI | AnythingLLM |
-|---|---|---|---|
-| Setup effort | None (Ollama only) | Medium (Docker) | Low (desktop app) |
-| Chat interface | Basic, in-app | Full-featured | Clean, focused |
-| Document/RAG quality | None — summary data only | Good | Very good |
-| Best for | Quick questions without leaving the app | General AI assistant + health data | Primarily health data Q&A |
-
-**Tip:** upload `garmin_analysis.json` directly into a chat for targeted analysis — it contains pre-processed comparisons against your personal baseline and reference ranges.
-
-Example questions:
-- *"How was my sleep and HRV last week?"*
-- *"Which days had Body Battery below 30?"*
-- *"Compare my resting heart rate this month vs last month."*
-- *"Based on the analysis file, which metrics need attention and why?"*
-
----
-
-See `info/MAINTENANCE.md` for full technical documentation, how to add new fields, troubleshooting, and developer notes.
+See [`docs/MAINTENANCE_GLOBAL.md`](src/docs/MAINTENANCE_GLOBAL.md) for full technical documentation, how to add new fields, troubleshooting, and developer notes.
 
 ---
 
 ## Testing
 
-Eight test suites cover the full pipeline — no network, no API required:
+The test suites (one list in `run_tests.ps1`, counts in `docs/METRICS.md`) cover the full pipeline — no network, no API required
+(the Chat tab's Cloud LLM/MCP-tool-calling tests mock every SDK/HTTP call,
+same as everything else here):
 
 ```bash
-python tests/test_local.py          # Garmin pipeline
-python tests/test_local_context.py  # Context pipeline (external APIs mocked)
-python tests/test_dashboard.py      # Dashboard pipeline
-python tests/test_broker.py         # Broker layer (health_map / gateway_map routing, metadata_map)
-python tests/test_mcp.py            # MCP layer (mcp_map protocol translation)
-python tests/test_app_logic.py      # App layer (entry points, path resolution)
-pytest tests/test_qt_app.py         # PyQt6 App layer
-python tests/test_static.py         # ruff + bandit + regression guards
-python tests/test_build_output.py   # Build output validation (run after build)
+python tests/test_local.py                    # Garmin pipeline — cross-module checks (determinism, invariants, robustness, end-to-end)
+python tests/test_<module>.py                 # Garmin pipeline — one file per module of src/garmin/ (31 files, e.g. test_writer.py, test_quality.py, test_collector.py; shared setup in tests/gla_testenv.py)
+python tests/test_prop_*.py  tests/test_fuzz_parsers.py   # Property tests and parser fuzzing with generated inputs (hypothesis)
+python tests/test_local_context.py            # Context pipeline (external APIs mocked)
+python tests/test_diary.py                    # Diary — model, writer, reader, history, search, backup, restore (no Qt)
+pytest tests/test_diary_panel.py              # Diary tab and its dialogs
+python tests/test_dashboard.py                # Dashboard pipeline
+python tests/test_broker.py                   # Broker layer (health_map / gateway_map routing, metadata_map)
+python tests/test_mcp.py                      # MCP layer (mcp_map protocol translation)
+python tests/test_export.py                   # Export Layer
+python tests/test_app_logic.py                # App layer (entry points, path resolution)
+python tests/test_daily_update.py             # Daily update (schema check, unattended migration with its safety copy)
+pytest tests/test_qt_app.py                   # PyQt6 App layer
+python tests/test_static.py                   # ruff + bandit + regression guards
+python tests/test_build_output.py             # Build output validation (run after build)
+pytest tests/test_cloud_llm.py                # Chat tab — Cloud LLM connector
+pytest tests/test_mcp_tool_chat.py            # Chat tab — Ollama + MCP tool-calling
+pytest tests/test_cloud_tool_chat.py          # Chat tab — Cloud + MCP tool-calling, streaming
+pytest tests/test_chat_session_store.py       # Chat tab — session save/load/resume
+pytest tests/test_cloud_credential_store.py   # Chat tab — API key storage in Windows Credential Manager
+pytest tests/test_mcp_process.py              # MCP Server Start/Stop process control
+python tests/test_updater.py                  # T2 + T3 self-updater
 ```
 
-`build_all.py` runs `test_local.py`, `test_local_context.py`, `test_dashboard.py`, `test_broker.py`, and `test_static.py` as pre-build gates — a failing test aborts the build before either target is built. `test_build_output.py` and `test_app_logic.py` run automatically after both builds complete, as post-build gates. `test_qt_app.py` is run manually via `pytest`.
+`build_all.py` runs `run_tests.ps1` — all suites, one list, the pytest ones included — as the pre-build gate; a failing suite aborts the build before either target is built. `test_build_output.py` and `test_app_logic.py` run automatically after both builds complete, as post-build gates. `test_qt_app.py` and the Chat-tab/MCP-process suites are part of that list and can still be run on their own via `pytest`.
 
-GUI changes are verified manually before release. Full CI/CD with automated builds and release packaging is planned for a later version.
+GUI changes are verified manually before release. Automated builds and release packaging run via a manually-triggered GitHub Actions workflow (`build-release.yml`) — not on every push, kept as a deliberate one-click step so not every commit cuts a release.
 
 ---
 

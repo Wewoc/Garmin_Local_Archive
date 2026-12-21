@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 app/panel_archive.py
 Garmin Local Archive — Archive Panel
 
 PanelArchive — PyQt6 QWidget for archive info display, integrity check,
-restore data, clean archive, schema migration dialog, failed-days dialog,
-and mirror operation.
+restore data, schema migration dialog, failed-days dialog, and mirror
+operation.
 
 Rules:
   - __init__(self, app) — app is the GarminApp(QMainWindow) instance
   - All widget references stored as self._xyz
   - Panel-private helpers use _archive_* prefix (E-7)
   - Workers never touch widgets — use self._app._dispatch()
-  - Accessor calls go via self._app._panel_connection.set_*_button_state()
+  - Accessor calls go via self._app._panel_outputs.set_*_button_state()
+    (restore/silo — moved from panel_connection.py, v1.7.2.3 Baustein 3)
 """
 
 import json
@@ -24,17 +25,160 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QDialog, QListWidget, QMessageBox, QFrame, QTableWidgetItem, QInputDialog,
+    QWidget, QDialog, QMessageBox, QTableWidgetItem, QInputDialog,
 )
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont
 
 import garmin_app_controller as _controller
 import garmin_quality as _quality
 from .dialogs import PasswordConfirmDialog
 
-_WCM_MIRROR_KEY = "gla_mirror_password"
+
+def _source_status_text(src_stats: dict, default_window: int) -> str:
+    """The "Source: ..." line of the Archive Status block (K2.6, v1.7.9.1). The window comes
+    from the stats; `default_window` (the controller's constant) is only the fallback. The
+    given-up part is shown only when there is at least one given-up day."""
+    text = (f"Source: {src_stats.get('total', 0)} days · "
+            f"{src_stats.get('present', 0)}/{src_stats.get('window', default_window)}d")
+    given_up = src_stats.get("given_up", 0)
+    if given_up > 0:
+        text += f" · gave up {given_up}"
+    return text
+
+
+def _import_preview_text(dry: dict) -> str:
+    """The question text before a mirror import: what the dry run found (v1.7.6.2: bulk files named)."""
+    msg = (f"{dry.get('raw_to_copy', 0)} raw day(s) and "
+           f"{dry.get('context_to_copy', 0)} context file(s) will be imported.")
+    bulk_n, orig_n = dry.get("bulk_to_copy", 0), dry.get("originals_to_copy", 0)
+    if bulk_n or orig_n:
+        msg += (f"\nAlso {bulk_n} export day file(s) of the bulk store and "
+                f"{orig_n} original export file(s) that are missing here.")
+    if dry.get("diary_to_copy"):
+        msg += (f"\nAlso up to {dry['diary_to_copy']} file(s) of the diary that are missing or damaged here "
+                f"(a day is only taken over when its fields fit the ones here).")
+    if dry.get("personal_to_copy"):
+        msg += (f"\nAlso {dry['personal_to_copy']} day file(s) of the Personal API store that are missing here "
+                f"(a day that is here already is only replaced by a fuller or later-fetched one).")
+    return msg
+
+
+def _import_result_text(result: dict) -> str:
+    """The log line after a mirror import ran; the bulk, diary and Personal API counts are named only when there are some."""
+    msg = (
+        f"{'✓' if result['ok'] else '⚠'} Mirror import complete: "
+        f"{result['raw_copied']} raw day(s) imported, "
+        f"{result['raw_skipped']} skipped, "
+        f"{result['context_copied']} context file(s) imported"
+    )
+    for key, text in (("bulk_copied", "{} export day file(s)"),
+                      ("originals_copied", "{} original export file(s)"),
+                      ("export_days", "{} export-only day(s)"),
+                      ("diary_days_copied", "{} diary day(s) restored"),
+                      ("diary_conflicts", "{} diary day(s) left out (their fields do not fit)"),
+                      ("personal_copied", "{} Personal API day file(s) restored"),
+                      ("personal_skipped",
+                       "{} Personal API day file(s) left as they are (already here, fuller here or of a newer version)")):
+        if result.get(key):
+            msg += ", " + text.format(result[key])
+    diary_master = result.get("diary_master", "")
+    if diary_master == "restored":
+        msg += ", diary field list restored"
+    elif diary_master.startswith("refused:"):
+        msg += f", diary field list not restored ({diary_master[len('refused:'):]})"
+    if result["errors"]:
+        msg += f", {result['errors']} error(s)"
+    return msg
+
+
+def _ask_track_migration(parent, text: str) -> str:
+    """TRACK-MIGRATION v1.7.6.3 — removable. The question before the track migration: "Migrate",
+    "Preview only" or "Not now". Returns "run", "preview" or "" (not now, or the window was closed)."""
+    box = QMessageBox(parent)
+    box.setWindowTitle("Data Migration — Backup Required")
+    box.setText(text)
+    run_btn = box.addButton("Migrate", QMessageBox.ButtonRole.AcceptRole)
+    preview_btn = box.addButton("Preview only", QMessageBox.ButtonRole.ActionRole)
+    box.addButton("Not now", QMessageBox.ButtonRole.RejectRole)
+    box.exec()
+    clicked = box.clickedButton()
+    if clicked is run_btn:
+        return "run"
+    if clicked is preview_btn:
+        return "preview"
+    return ""
+
+
+def _ask_bulk_rebuild(parent, text: str) -> str:
+    """BULK-REBUILD v1.7.6.5 — removable. The question before the rebuild of the daily values: "Rebuild",
+    "Preview only" or "Not now". Returns "run", "preview" or "" (not now, or the window was closed)."""
+    box = QMessageBox(parent)
+    box.setWindowTitle("Daily Values — Rebuild from the Kept Originals")
+    box.setText(text)
+    run_btn = box.addButton("Rebuild", QMessageBox.ButtonRole.AcceptRole)
+    preview_btn = box.addButton("Preview only", QMessageBox.ButtonRole.ActionRole)
+    box.addButton("Not now", QMessageBox.ButtonRole.RejectRole)
+    box.exec()
+    clicked = box.clickedButton()
+    if clicked is run_btn:
+        return "run"
+    if clicked is preview_btn:
+        return "preview"
+    return ""
+
+
+# ── Silo check: the Personal store (P4d-2) ───────────────────────────────────────────────────────────────────────
+_STORE_COUNTER_TEXT = {
+    "damaged": "is damaged",
+    "unreadable": "cannot be read",
+    "newer": "was written by a newer schema (this program never writes it)",
+    "unsupported": "has a schema_version this program does not know (this program never writes it)",
+}
+
+
+def _store_report_lines(store) -> list:
+    """
+    The report lines #10 to #12 for the result of garmin_personal_writer.check_store(); [] when nothing is wrong.
+    Report only: these findings are not in the counts of check_silos(), so they neither switch on the Repair button nor
+    count as "fixable". A result that is no dict or says "failed" gets a line of its own (never silence).
+    """
+    lines = []
+    if not isinstance(store, dict) or store.get("failed"):
+        lines.append("    ⚠ #10-#12 Personal store could not be checked (see the log)")
+    if isinstance(store, dict):
+        def _items(*groups):
+            found = []
+            for group in groups:
+                parts = store.get(group)
+                if isinstance(parts, dict):
+                    found += [(day, which) for which in ("raw", "source") for day in parts.get(which, [])]
+            return sorted(found)
+
+        def _named(items):
+            return ", ".join(f"{day} ({which})" for day, which in items[:5]) + ("…" if len(items) > 5 else "")
+
+        bad = _items("damaged", "unreadable")
+        if bad:
+            lines.append(f"    ⚠ #10 Personal day files damaged or unreadable: {len(bad)} file(s) — {_named(bad)}")
+        odd = _items("newer", "head")
+        if odd:
+            lines.append(f"    ⚠ #11 Personal day files of a newer schema or with a wrong head: {len(odd)} file(s) — {_named(odd)}")
+        counter = _STORE_COUNTER_TEXT.get(store.get("counter"))
+        if counter:
+            lines.append(f"    ⚠ #12 Personal counter file {counter}")
+    if lines:
+        lines.append("    → No repair for the Personal store yet (report only).")
+    return lines
+
+
+def _personal_store_lines() -> list:
+    """The report lines of the Personal store for the silo check; a failing import or check is a line, not a stop of the check."""
+    try:
+        import garmin_personal_writer as _pw
+        store = _pw.check_store()
+    except Exception:  # noqa: BLE001 — the check of the other silos must still be shown
+        store = None
+    return _store_report_lines(store)
 
 
 class PanelArchive(QWidget):
@@ -71,7 +215,15 @@ class PanelArchive(QWidget):
                 return
 
             counts       = {"failed": stats.get("failed", 0)}
-            # device_table — read directly from device_table.json (written by collector)
+            # INTENTIONAL DIRECT READ — read-only analytical fast-path,
+            # same rationale as the quality_log.json direct reads elsewhere
+            # in this file (see _check_failed_days_popup() above). No
+            # mutation, no ownership transfer, no QUALITY_LOCK required —
+            # device_table.json is written atomically (atomic_io: temp file +
+            # os.replace) in garmin/quality/_io.py::save_device_table(), so a reader here
+            # always sees either the old or the new complete file, never a
+            # partial write. Documented exception: see REFERENCE_GARMIN.md
+            # § Documented Exceptions.
             _dt_path = base_dir / "garmin_data" / "log" / "device_table.json"
             try:
                 device_table = json.loads(_dt_path.read_text(encoding="utf-8")) if _dt_path.exists() else []
@@ -88,9 +240,7 @@ class PanelArchive(QWidget):
             # Source status — INTENTIONAL DIRECT READ via controller
             import app.garmin_app_controller as _ctrl
             src_stats   = _ctrl.get_source_stats(s)
-            src_total   = src_stats.get("total", 0)
-            src_present = src_stats.get("present", 0)
-            source_text = f"Source: {src_total} days · {src_present}/180d"
+            source_text = _source_status_text(src_stats, _ctrl.INTRADAY_RETRY_WINDOW_DAYS)
 
             ph = self._app._panel_home
             integrity_warnings = stats.get("integrity_warnings", [])
@@ -185,12 +335,13 @@ class PanelArchive(QWidget):
         name_item = tbl.item(row, 2)
         if name_item is None:
             return
-        # Editable rows: device_id is None or a non-numeric sentinel like "__unknown__".
-        # Rows with numeric Garmin device IDs or "__total__" are read-only.
+        # None or a non-numeric sentinel like "__unknown__": names the whole unknown group.
+        # A numeric Garmin device id (v1.7.6.9): names that device only. "__total__": nothing.
         device_id = name_item.data(Qt.ItemDataRole.UserRole)
-        if device_id is not None and (
-            str(device_id).isdigit() or device_id == "__total__"
-        ):
+        if device_id == "__total__":
+            return
+        if device_id is not None and str(device_id).isdigit():
+            self._archive_rename_device_by_id(str(device_id), name_item.text())
             return
 
         current = name_item.text()
@@ -223,6 +374,37 @@ class PanelArchive(QWidget):
 
         self._refresh_archive_info()
 
+    def _archive_rename_device_by_id(self, device_id: str, current: str):
+        """Naming by id (v1.7.6.9): names the device with this numeric id; nothing is assigned to
+        another device. Main Thread only."""
+        new_name, ok = QInputDialog.getText(
+            self._app,
+            "Device Name",
+            f"Name for device {device_id}:",
+            text="" if current == device_id else current,
+        )
+        if not ok or not new_name.strip():
+            return
+
+        s        = self._app._panel_settings._collect_settings()
+        base_dir = Path(s.get("base_dir", "")).expanduser()
+        log_path = base_dir / "garmin_data" / "log" / "quality_log.json"
+        if not log_path.exists():
+            return
+
+        result = _controller.rename_device(s, device_id, new_name.strip())
+        error  = result.get("error")
+        if error:
+            self._app._log(f"✗ Device name update failed: {error}")
+            return
+        updated = result.get("updated", 0)
+        if updated == 0:
+            return
+        self._app._log(
+            f"✓ Device name set: '{new_name.strip()}' for {device_id} ({updated} entries updated)"
+        )
+        self._refresh_archive_info()
+
     # ── Integrity check ────────────────────────────────────────────────────────
 
     def _startup_integrity_check(self):
@@ -234,7 +416,7 @@ class PanelArchive(QWidget):
         error   = result.get("error")
 
         def _update():
-            pc = self._app._panel_connection
+            pc = self._app._panel_outputs
             if error:
                 # Check itself failed — distinct from "checked, nothing missing".
                 # Without this, a failed check silently looks identical to a clean archive.
@@ -304,143 +486,12 @@ class PanelArchive(QWidget):
                 if len(failed) > 10:
                     self._app._log_bg(f"    … and {len(failed) - 10} more")
                 self._app._dispatch(
-                    lambda: self._app._panel_connection.set_restore_button_state(
+                    lambda: self._app._panel_outputs.set_restore_button_state(
                         False, text="Restore Data"))
             except Exception as e:
                 self._app._log_bg(f"✗ Restore failed: {e}")
 
         threading.Thread(target=_do_restore, daemon=True).start()
-
-    # ── Clean archive ──────────────────────────────────────────────────────────
-
-    def _clean_archive(self):
-        """Opens Clean Archive dialog. Main Thread only."""
-        import json as _json
-        s        = self._app._panel_settings._collect_settings()
-        base_dir = Path(s["base_dir"]).expanduser() if s["base_dir"] else None
-        if not base_dir:
-            self._app._log("✗ Clean Archive: no data folder set.")
-            return
-        quality_log = base_dir / "garmin_data" / "log" / "quality_log.json"
-        if not quality_log.exists():
-            self._app._log("✗ Clean Archive: quality_log.json not found.")
-            return
-        try:
-            data = _json.loads(quality_log.read_text(encoding="utf-8"))
-        except Exception as e:
-            self._app._log(f"✗ Clean Archive: could not read quality_log.json: {e}")
-            return
-
-        first_day_str = data.get("first_day")
-        if not first_day_str:
-            self._app._log("✗ Clean Archive: first_day not set in quality_log.json.")
-            return
-        try:
-            cutoff = date.fromisoformat(first_day_str)
-        except ValueError:
-            self._app._log(
-                f"✗ Clean Archive: invalid first_day value '{first_day_str}'.")
-            return
-
-        to_delete = []
-        raw_dir     = base_dir / "garmin_data" / "raw"
-        summary_dir = base_dir / "garmin_data" / "summary"
-        for folder, pattern, prefix in [
-            (raw_dir,     "garmin_raw_*.json", "garmin_raw_"),
-            (summary_dir, "garmin_*.json",     "garmin_"),
-        ]:
-            if not folder.exists():
-                continue
-            for f in sorted(folder.glob(pattern)):
-                try:
-                    d = date.fromisoformat(f.stem.replace(prefix, ""))
-                    if d < cutoff:
-                        to_delete.append(f)
-                except ValueError:
-                    pass
-
-        entries_to_remove = [
-            e for e in data.get("days", [])
-            if e.get("date", "9999") < first_day_str
-        ]
-
-        if not to_delete and not entries_to_remove:
-            self._app._log(
-                f"✓ Clean Archive: nothing to clean before {first_day_str}.")
-            return
-
-        # ── Dialog ────────────────────────────────────────────────────────────
-        dlg = QDialog(self._app)
-        dlg.setWindowTitle("Clean Archive")
-        dlg.setModal(True)
-        dlg.setMinimumWidth(480)
-        dlg.setStyleSheet(f"background: {self._app.BG}; color: {self._app.TEXT};")
-        lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(20, 14, 20, 14)
-        lay.setSpacing(8)
-
-        title = QLabel("🗑  Clean Archive")
-        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
-        title.setStyleSheet(f"color: {self._app.TEXT};")
-        lay.addWidget(title)
-
-        sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet(f"color: {self._app.ACCENT};")
-        lay.addWidget(sep)
-
-        info = QLabel(f"first_day:  {first_day_str}")
-        info.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        info.setStyleSheet(f"color: {self._app.ACCENT};")
-        lay.addWidget(info)
-
-        hint = QLabel("The following files will be permanently deleted:")
-        hint.setFont(QFont("Segoe UI", 9))
-        hint.setStyleSheet(f"color: {self._app.TEXT2};")
-        lay.addWidget(hint)
-
-        listbox = QListWidget()
-        listbox.setStyleSheet(
-            f"background: {self._app.BG3}; color: {self._app.TEXT2}; "
-            f"border: none; font-family: Consolas; font-size: 8pt;")
-        listbox.setFixedHeight(200)
-        for f in to_delete:
-            listbox.addItem(f.name)
-        for e in entries_to_remove:
-            listbox.addItem(f"[log entry] {e.get('date', '?')}")
-        lay.addWidget(listbox)
-
-        btn_row = QHBoxLayout()
-        cancel_btn = QPushButton("Cancel")
-        cancel_btn.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        cancel_btn.setStyleSheet(
-            f"QPushButton {{ background: {self._app.BG3}; color: {self._app.TEXT2}; "
-            f"border: none; padding: 6px 18px; }}")
-        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        cancel_btn.clicked.connect(dlg.reject)
-
-        delete_btn = QPushButton("🗑  Löschen")
-        delete_btn.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        delete_btn.setStyleSheet(
-            "QPushButton { background: #e94560; color: #eaeaea; "
-            "border: none; padding: 6px 18px; }")
-        delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        def do_delete():
-            result = _quality.cleanup_before_first_day(data, dry_run=False)
-            dlg.accept()
-            n_files   = result.get("files_deleted", 0)
-            n_entries = result.get("entries_removed", 0)
-            self._app._log(
-                f"✓ Clean Archive: {n_files} files deleted, "
-                f"{n_entries} log entries removed"
-            )
-        delete_btn.clicked.connect(do_delete)
-        btn_row.addWidget(cancel_btn)
-        btn_row.addStretch()
-        btn_row.addWidget(delete_btn)
-        lay.addLayout(btn_row)
-        dlg.exec()
 
     # ── Schema migration check ─────────────────────────────────────────────────
 
@@ -475,6 +526,258 @@ class PanelArchive(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         return answer == QMessageBox.StandardButton.Yes
+
+    # ── Resting-HR repair check — RESTING-HR-REPAIR v1.7.5.7 — removable ───────
+
+    def _check_resting_hr_repair(self, base_dir: str) -> bool:
+        """Returns True if the repair was confirmed. Main Thread only."""
+        # INTENTIONAL DIRECT READ — read-only pre-flight check in GUI context,
+        # same category as _check_schema_migration() above. Scans raw/ and only
+        # tests whether source/ files exist; nothing is written, no quality_log
+        # access. The folders come from the settings (base_dir), so the check
+        # does not depend on what garmin_config was imported with.
+        garmin_dir = Path(base_dir) / "garmin_data"
+        raw_dir    = garmin_dir / "raw"
+        if not raw_dir.exists():
+            return False
+        try:
+            import garmin_repair_resting_hr as _rr
+            found = _rr.find_candidates(raw_dir=raw_dir, source_dir=garmin_dir / "source")
+        except Exception:
+            return False
+        count = len(found["repairable"])
+        if count == 0:
+            return False
+        no_source = len(found["no_source"])
+        extra = (f"\n{no_source} more day(s) have no archived original and stay unchanged.\n"
+                 if no_source else "")
+        answer = QMessageBox.question(
+            self._app, "Data Correction — Backup Required",
+            f"{count} day(s) imported from the Garmin export have a wrong resting "
+            f"heart rate (the 7-day average was stored instead of the value of the day).\n\n"
+            f"The correct values are read from the archived Garmin originals (source/). "
+            f"The raw and summary files of these days are rewritten; "
+            f"the backups follow.\n{extra}\n"
+            f"Please make a backup of your data directory before continuing.\n\n"
+            f"I have a backup — correct these days?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    # ── Device repair check — DEVICE-REPAIR v1.7.6.9 — removable ───────────────
+
+    def _check_device_repair(self, base_dir: str) -> bool:
+        """Returns True if the repair was confirmed. Main Thread only."""
+        # INTENTIONAL DIRECT READ — read-only pre-flight check in GUI context, same category as
+        # _check_resting_hr_repair() above. Reads quality_log.json, the day files in bulk/raw and
+        # the FIT originals in bulk/source; nothing is written. The folders come from the settings
+        # (base_dir), so the check does not depend on what garmin_config was imported with. The
+        # first run over an archive with ~1,300 such days takes a few seconds; afterwards only the
+        # days that stayed unknown are looked at (and they are not offered: only "one" counts).
+        garmin_dir = Path(base_dir) / "garmin_data"
+        log_file   = garmin_dir / "log" / "quality_log.json"
+        if not log_file.exists():
+            return False
+        try:
+            import garmin_repair_devices as _rd
+            found = _rd.find_candidates(quality_log_file=log_file,
+                                        bulk_raw_dir=garmin_dir / "bulk" / "raw",
+                                        bulk_source_dir=garmin_dir / "bulk" / "source")
+        except Exception:
+            return False
+        count = len(found["one"])
+        if count == 0:
+            return False
+        per_device = _rd.days_per_device(found["one"])
+        lines = "\n".join(f"   {dev}: {n} day(s)" for dev, n in list(per_device.items())[:8])
+        more = "\n   …" if len(per_device) > 8 else ""
+        unknown = len(found["two"]) + len(found["no_file"]) + len(found["incomplete"])
+        extra = (f"\n{unknown} more day(s) have two devices or no usable original and stay unknown.\n"
+                 if unknown else "")
+        answer = QMessageBox.question(
+            self._app, "Device Assignment — Backup Required",
+            f"{count} day(s) have no device in the quality log. The device that recorded the day "
+            f"can be read from the archived Garmin export files (bulk/source):\n\n"
+            f"{lines}{more}\n{extra}\n"
+            f"Only days without a device are changed; existing devices stay. Only the quality log "
+            f"is written (a safety copy is made first: backup/migration/quality_log_*.zip). "
+            f"The devices can be named in the Archive tab afterwards.\n\n"
+            f"Please make a backup of your data directory before continuing.\n\n"
+            f"I have a backup — assign these devices?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    # ── Prediction repair check — PREDICTION-REPAIR v1.7.6.10 — removable ──────
+
+    def _check_prediction_repair(self, base_dir: str) -> bool:
+        """Returns True if the repair was confirmed. Main Thread only."""
+        # INTENTIONAL DIRECT READ — read-only pre-flight check in GUI context, same category as
+        # _check_resting_hr_repair() above. Reads the race_predictions field of every raw day (the
+        # same scan of raw/ as the resting-HR check); nothing is written, no quality_log access. The
+        # folder comes from the settings (base_dir), so the check does not depend on what
+        # garmin_config was imported with. A day that stays untouched (differing copies, a prediction
+        # of a day that has no raw file yet, no usable date) is not offered.
+        garmin_dir = Path(base_dir) / "garmin_data"
+        raw_dir    = garmin_dir / "raw"
+        if not raw_dir.exists():
+            return False
+        try:
+            import garmin_repair_predictions as _rp
+            found = _rp.find_candidates(raw_dir=raw_dir)
+        except Exception:
+            return False
+        n_set, n_remove = len(found["set"]), len(found["remove"])
+        if n_set + n_remove == 0:
+            return False
+        untouched = len(found["conflict"]) + len(found["waiting"]) + len(found["undated"])
+        extra = (f"\n{untouched} more day(s)/date(s) cannot be settled yet and stay as they are.\n"
+                 if untouched else "")
+        answer = QMessageBox.question(
+            self._app, "Race Predictions — Backup Required",
+            f"The race predictions of your archive are filed under the wrong day: Garmin answers with "
+            f"the current prediction, and it was stored under the day that was asked for.\n\n"
+            f"   {n_set} day(s) get the prediction that carries their own date\n"
+            f"   {n_remove} day(s) lose a copy of another day's prediction (no prediction of their "
+            f"own date is known)\n{extra}\n"
+            f"Only the field race_predictions of these days is changed; the unmodified Garmin answers "
+            f"stay in source/. A safety copy of raw/ and the quality log is made first "
+            f"(backup/migration) and can be restored.\n\n"
+            f"Please make a backup of your data directory before continuing.\n\n"
+            f"I have a backup — correct these days?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    # ── Prediction catch-up check — PREDICTION-CATCHUP v1.7.6.11.2 — removable ─
+
+    def _check_prediction_catchup(self, base_dir: str) -> bool:
+        """Returns True if the catch-up was confirmed. Main Thread only."""
+        # INTENTIONAL DIRECT READ — read-only pre-flight check in GUI context, same category as
+        # _check_prediction_repair() above. Reads the race_predictions field of every raw day and the
+        # field_backfill_attempts counters of quality_log.json (the same two reads as the repair check and
+        # the device check); nothing is written, nothing is asked from Garmin. The folders come from the
+        # settings (base_dir), so the check does not depend on what garmin_config was imported with. The
+        # number is an upper bound: Garmin holds predictions only from a certain date on, older days stay
+        # empty and are marked once the run has asked.
+        garmin_dir = Path(base_dir) / "garmin_data"
+        raw_dir    = garmin_dir / "raw"
+        if not raw_dir.exists():
+            return False
+        try:
+            import garmin_catchup_predictions as _cp
+            found = _cp.find_candidates(raw_dir=raw_dir, quality_log_file=garmin_dir / "log" / "quality_log.json")
+        except Exception:
+            return False
+        count = len(found["missing"])
+        if count == 0:
+            return False
+        calls = found["calls"]
+        answer = QMessageBox.question(
+            self._app, "Race Predictions — Ask Garmin",
+            f"Up to {count} day(s) of your archive hold no race prediction of their own date.\n\n"
+            f"Garmin can answer for a whole range at once: at most {calls} request(s) of up to one year each, "
+            f"newest first (older years are only asked until Garmin holds none). Days Garmin has no prediction "
+            f"for stay empty and are marked, so they are not asked again. A prediction a day already holds "
+            f"is never overwritten.\n\n"
+            f"Only the field race_predictions of the days that get one is changed (raw and summary files, "
+            f"the backups follow); a safety copy of raw/ and the quality log is made first "
+            f"(backup/migration) and can be restored. This needs the login of this sync.\n\n"
+            f"Please make a backup of your data directory before continuing.\n\n"
+            f"I have a backup — ask Garmin for these days?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    # ── Track migration check — TRACK-MIGRATION v1.7.6.3 — removable ───────────
+
+    def _check_track_migration(self, base_dir: str):
+        """Returns the value of GARMIN_TRACK_MIGRATION: "1" (migrate), "preview", or None (nothing to
+        offer, or not now). Main Thread only."""
+        # INTENTIONAL DIRECT READ — read-only pre-flight check in GUI context, same category as
+        # _check_resting_hr_repair() above. Reads raw/ and looks at the file names in source/ and
+        # bulk/aggregates; nothing is written, no quality_log access. The folders come from the
+        # settings (base_dir), so the check does not depend on what garmin_config was imported with.
+        # The scan cannot know the coverage: a day the migration will not touch is offered again at
+        # every start until its export is imported (the full check runs in the collector).
+        garmin_dir = Path(base_dir) / "garmin_data"
+        raw_dir    = garmin_dir / "raw"
+        if not raw_dir.exists():
+            return None
+        try:
+            import garmin_track_migration as _tm
+            found = _tm.pending(_tm.scan_archive(raw_dir=raw_dir, source_dir=garmin_dir / "source",
+                                                 agg_dir=garmin_dir / "bulk" / "aggregates"))
+        except Exception:
+            return None
+        count = len(found["ready"])
+        if count == 0:
+            return None
+        waiting = len(found["waiting"])
+        extra = (f"\n{waiting} more day(s) wait for the export import and stay unchanged.\n"
+                 if waiting else "")
+        answer = _ask_track_migration(
+            self._app,
+            f"{count} day(s) of your archive are still in the mixed form of the old export import "
+            f"(export data stored in the folder of the Garmin API data).\n\n"
+            f"They are made again from the archived Garmin originals (source/); the export data stays "
+            f"in the bulk store. Summaries are made again where the export fills what the API left empty. "
+            f"Days that the bulk store does not fully cover stay unchanged and are reported.\n{extra}\n"
+            f"A safety copy of raw/, summary/ and the quality log is made first (backup/migration) "
+            f"and can be restored. Please make a backup of your data directory as well.\n\n"
+            f"\"Preview only\" reports what would change, writes nothing, and the sync does not run this time.",
+        )
+        return {"run": "1", "preview": "preview"}.get(answer)
+
+    # ── Bulk rebuild check — BULK-REBUILD v1.7.6.5 — removable ─────────────────
+
+    def _check_bulk_rebuild(self, base_dir: str):
+        """Returns the value of GARMIN_BULK_REBUILD: "1" (rebuild), "preview", or None (nothing to offer,
+        or not now). Main Thread only."""
+        # INTENTIONAL DIRECT READ — read-only pre-flight check in GUI context, same category as
+        # _check_track_migration() above. Reads the schema_version of the files in bulk/aggregates and looks
+        # at the file names in bulk/source; nothing is written, no quality_log access. The folders come from
+        # the settings (base_dir), so the check does not depend on what garmin_config was imported with.
+        # The scan cannot know the coverage: a day the rebuild does not bring to the current number (the
+        # stored day is fuller than the originals) is offered again at every start (the full check runs in
+        # the collector).
+        bulk_dir = Path(base_dir) / "garmin_data" / "bulk"
+        agg_dir, src_dir = bulk_dir / "aggregates", bulk_dir / "source"
+        if not agg_dir.is_dir() or not src_dir.is_dir():
+            return None
+        try:
+            import re
+            import garmin_bulk_writer as _bw
+            current = _bw.AGG_SCHEMA_VERSION
+            name_re = re.compile(r"[0-9a-f]{64}\.json")
+            has_original = any(name_re.fullmatch(f.name) and f.name[:2] == sub.name
+                               for sub in src_dir.iterdir() if sub.is_dir() for f in sub.iterdir())
+            if not has_original:
+                return None
+            outdated = 0
+            for f in agg_dir.glob("garmin_bulk_agg_*.json"):
+                try:
+                    version = json.loads(f.read_text(encoding="utf-8")).get("schema_version")
+                except Exception:
+                    continue
+                if isinstance(version, int) and not isinstance(version, bool) and version < current:
+                    outdated += 1
+        except Exception:
+            return None
+        if outdated == 0:
+            return None
+        answer = _ask_bulk_rebuild(
+            self._app,
+            f"{outdated} day(s) of the bulk store were made by an older program version (before v1.7.6.5 the "
+            f"training readiness score was not read).\n\n"
+            f"They are made again from the original export files kept in bulk/source — no export is needed. "
+            f"Only the daily values in bulk/aggregates, their summaries and log entries are renewed; raw/ and "
+            f"the originals are not changed, and the data of the Garmin API stay in front.\n\n"
+            f"No safety copy is made: the bulk store is backed up after the run, and the days can be rebuilt "
+            f"again at any time.\n\n"
+            f"\"Preview only\" reports what would change, writes nothing, and the sync does not run this time.",
+        )
+        return {"run": "1", "preview": "preview"}.get(answer)
 
     # ── Failed days popup ──────────────────────────────────────────────────────
 
@@ -513,10 +816,15 @@ class PanelArchive(QWidget):
                     end   = yesterday
             except (ValueError, KeyError):
                 return False
+            # A day the catch-up gave up (K2.3) is not counted: the collector no longer
+            # fetches it (step 7b), so the dialog must not ask about it at every sync.
+            # Same decision function as the timers (controller), no second rule text.
+            import app.garmin_app_controller as _ctrl
             count = sum(
                 1 for e in entries
                 if e.get("quality", e.get("category", "")) == "failed"
                 and start <= date.fromisoformat(e["date"]) <= end
+                and not _ctrl._gave_up(e)
             )
             if count == 0:
                 return False
@@ -530,6 +838,44 @@ class PanelArchive(QWidget):
             return answer == QMessageBox.StandardButton.Yes
         except Exception:
             return False
+
+    # ── Quality-by-date lookup (v1.7.1.7, Force-Refetch calendar) ─────────────
+
+    def _get_quality_by_date(self, base_dir: str) -> dict:
+        """Returns {date_str: quality_label} for every entry in
+        quality_log.json. Read-only — same documented direct-read exception
+        as _check_failed_days_popup() above (no mutation, no ownership
+        transfer, no QUALITY_LOCK required; os.replace() atomicity
+        guarantees the reader sees either the old or the new complete
+        file). Kept as its own function rather than folded into
+        _check_failed_days_popup(): that function counts failed days in a
+        range, this one hands back a full per-date label map — a
+        different shape, not a variant of the same query. Deliberately
+        pure lookup — no dialog, no popup, no side effect of any kind, so
+        nothing here can accidentally slip into a write path.
+        Used by panel_outputs.py::_on_force_refetch() to color the
+        calendar by quality status.
+
+        Returns {} if the file is missing, empty, or unreadable — callers
+        treat an empty dict as "no quality information available", never
+        as an error.
+        """
+        # INTENTIONAL DIRECT READ — see _check_failed_days_popup() above for
+        # the full rationale. Documented exception: see REFERENCE_GARMIN.md
+        # § Documented Exceptions.
+        quality_file = Path(base_dir) / "garmin_data" / "log" / "quality_log.json"
+        if not quality_file.exists():
+            return {}
+        try:
+            data    = json.loads(quality_file.read_text(encoding="utf-8"))
+            entries = data.get("days", [])
+            return {
+                e["date"]: e.get("quality", e.get("category", "failed"))
+                for e in entries
+                if e.get("date")
+            }
+        except Exception:
+            return {}
 
     # ── Silo-Check ────────────────────────────────────────────────────────────
 
@@ -557,10 +903,10 @@ class PanelArchive(QWidget):
         self._silo_running = True
         self._last_silo_result = None
         self._app._dispatch(
-            lambda: self._app._panel_connection.set_silo_check_button_state(
+            lambda: self._app._panel_outputs.set_silo_check_button_state(
                 False, text="🔍  Checking…"))
         self._app._dispatch(
-            lambda: self._app._panel_connection.set_silo_repair_button_state(False))
+            lambda: self._app._panel_outputs.set_silo_repair_button_state(False))
         self._app._log("🔍  Silo-Check started …")
 
         def _do_check():
@@ -568,6 +914,7 @@ class PanelArchive(QWidget):
                 import garmin_silo_check as _sc
                 result = _sc.check_silos()
                 self._last_silo_result = result
+                store_lines = _personal_store_lines()
 
                 t = result["totals"]
                 c = result["counts"]
@@ -576,9 +923,10 @@ class PanelArchive(QWidget):
                 lines = [
                     f"🔍  Silo-Check complete — {result['checked_at']}",
                     f"    raw={t['raw']}  summary={t['summary']}  "
-                    f"source={t['source']}  quality_days={t['quality_days']}",
+                    f"source={t['source']}  export={t.get('aggregates', 0)}  "
+                    f"quality_days={t['quality_days']}",
                 ]
-                if total_findings == 0:
+                if total_findings == 0 and not store_lines:
                     lines.append("    ✓ No inconsistencies found.")
                 else:
                     if c["raw_without_quality"]:
@@ -597,20 +945,44 @@ class PanelArchive(QWidget):
                             + ("…" if c["source_without_raw"] > 5 else ""))
                     if c["summary_without_raw"]:
                         lines.append(
-                            f"    ⚠ #5 summary without raw: "
+                            f"    ⚠ #5 summary without raw or export data: "
                             f"{c['summary_without_raw']} day(s) — "
                             + ", ".join(d.isoformat()
                                         for d in result["summary_without_raw"][:5])
                             + ("…" if c["summary_without_raw"] > 5 else ""))
                     if c["raw_without_summary"]:
                         lines.append(
-                            f"    ⚠ #7 raw without summary: "
+                            f"    ⚠ #7 raw or export data without summary: "
                             f"{c['raw_without_summary']} day(s) — "
                             + ", ".join(d.isoformat()
                                         for d in result["raw_without_summary"][:5])
                             + ("…" if c["raw_without_summary"] > 5 else ""))
-                    lines.append(
-                        "    → Use '🔧 Repair' to fix all findings.")
+                    lost = ([(d, "intraday") for d in result.get("bulk_lost_intraday", [])]
+                            + [(d, "daily values") for d in result.get("bulk_lost_aggregates", [])])
+                    if lost:
+                        lines.append(
+                            f"    ⚠ #8 bulk files lost (marked in the quality log, missing in the store): "
+                            f"{len(lost)} file(s) — "
+                            + ", ".join(f"{d.isoformat()} ({what})" for d, what in lost[:5])
+                            + ("…" if len(lost) > 5 else ""))
+                    missing = result.get("bulk_originals_missing", [])
+                    if missing:
+                        lines.append(
+                            f"    ⚠ #9 original export files missing (not in the store; named by an "
+                            f"intraday day file or held by the backup): {len(missing)} file(s) — "
+                            + ", ".join(h[:12] for h in missing[:5])
+                            + ("…" if len(missing) > 5 else ""))
+                    missing_json = result.get("bulk_json_originals_missing", [])
+                    if missing_json:
+                        lines.append(
+                            f"    ⚠ #9 original export JSON files missing (held by the backup, "
+                            f"not in the store): {len(missing_json)} file(s) — "
+                            + ", ".join(h[:12] for h in missing_json[:5])
+                            + ("…" if len(missing_json) > 5 else ""))
+                    if total_findings:
+                        lines.append(
+                            "    → Use '🔧 Repair' to fix all findings.")
+                lines.extend(store_lines)
 
                 for line in lines:
                     self._app._log_bg(line)
@@ -618,16 +990,16 @@ class PanelArchive(QWidget):
                 has_findings = total_findings > 0
                 self._app._dispatch(
                     lambda hf=has_findings: (
-                        self._app._panel_connection.set_silo_check_button_state(
+                        self._app._panel_outputs.set_silo_check_button_state(
                             True, text="🔍  Silo-Check"),
-                        self._app._panel_connection.set_silo_repair_button_state(
+                        self._app._panel_outputs.set_silo_repair_button_state(
                             hf, text="🔧  Repair"),
                     ))
 
             except Exception as e:
                 self._app._log_bg(f"✗ Silo-Check failed: {e}")
                 self._app._dispatch(
-                    lambda: self._app._panel_connection.set_silo_check_button_state(
+                    lambda: self._app._panel_outputs.set_silo_check_button_state(
                         True, text="🔍  Silo-Check"))
             finally:
                 self._silo_running = False
@@ -650,10 +1022,10 @@ class PanelArchive(QWidget):
 
         self._silo_running = True
         self._app._dispatch(
-            lambda: self._app._panel_connection.set_silo_repair_button_state(
+            lambda: self._app._panel_outputs.set_silo_repair_button_state(
                 False, text="🔧  Repairing…"))
         self._app._dispatch(
-            lambda: self._app._panel_connection.set_silo_check_button_state(False))
+            lambda: self._app._panel_outputs.set_silo_check_button_state(False))
         self._app._log("🔧  Silo-Repair started — re-scanning first …")
 
         def _do_repair():
@@ -664,9 +1036,9 @@ class PanelArchive(QWidget):
                 self._app._log_bg(f"✗ Silo-Repair: re-scan failed: {e}")
                 self._app._dispatch(
                     lambda: (
-                        self._app._panel_connection.set_silo_repair_button_state(
+                        self._app._panel_outputs.set_silo_repair_button_state(
                             True, text="🔧  Repair"),
-                        self._app._panel_connection.set_silo_check_button_state(True),
+                        self._app._panel_outputs.set_silo_check_button_state(True),
                     ))
                 self._silo_running = False
                 return
@@ -710,57 +1082,44 @@ class PanelArchive(QWidget):
                         self._app._log_bg(f"  ~ #7 raw gone by now: {date_str}")
                     else:
                         self._app._log_bg(f"  ✗ #7 repair error {date_str}: {item['reason']}")
+                elif cat == "8":
+                    what = "intraday" if item.get("kind") == "intraday" else "daily values"
+                    if status == "repaired":
+                        self._app._log_bg(f"  ✓ #8 restored from backup: {date_str} ({what})")
+                    elif status == "present":
+                        self._app._log_bg(f"  ~ #8 already back: {date_str} ({what})")
+                    elif status == "no_backup":
+                        self._app._log_bg(
+                            f"  ✗ #8 no backup copy for {date_str} ({what}) — import the export again")
+                    else:
+                        self._app._log_bg(f"  ✗ #8 repair error {date_str} ({what}): {item['reason']}")
+                elif cat == "9":
+                    short = item["hash"][:12]
+                    tag = " (JSON)" if item.get("kind") == "json" else ""
+                    if status == "repaired":
+                        self._app._log_bg(f"  ✓ #9 original restored from backup: {short}{tag}")
+                    elif status == "present":
+                        self._app._log_bg(f"  ~ #9 original already back: {short}{tag}")
+                    elif status == "no_backup":
+                        self._app._log_bg(
+                            f"  ✗ #9 no backup copy for original {short}{tag} — import the export again")
+                    else:
+                        self._app._log_bg(f"  ✗ #9 repair error {short}{tag}: {item['reason']}")
 
             self._app._log_bg(
                 f"🔧  Silo-Repair complete — {result['ok']} fixed, {result['failed']} errors")
 
             self._last_silo_result = None
             self._app._dispatch(lambda: (
-                self._app._panel_connection.set_silo_check_button_state(
+                self._app._panel_outputs.set_silo_check_button_state(
                     True, text="🔍  Silo-Check"),
-                self._app._panel_connection.set_silo_repair_button_state(
+                self._app._panel_outputs.set_silo_repair_button_state(
                     False, text="🔧  Repair"),
                 self._app._panel_archive._refresh_archive_info(),
             ))
             self._silo_running = False
 
         threading.Thread(target=_do_repair, daemon=True).start()
-
-    # ── Mirror check ───────────────────────────────────────────────────────────
-
-    def _startup_mirror_check(self):
-        """Checks at startup if mirror_dir is reachable (C3). Worker-safe.
-
-        Path.exists() on Windows can block indefinitely for unreachable
-        network paths (UNC, mapped drives, OneDrive). The check runs in
-        a dedicated daemon thread with no join() — it dispatches the UI
-        update whenever it completes, without blocking startup.
-
-        Import from Mirror uses a file picker — button always enabled.
-        Mirror (write) button depends on mirror_dir being reachable.
-        """
-        # Import button always active — user picks .gla via file dialog
-        self._app._dispatch(
-            lambda: self._app._panel_connection.set_import_mirror_button_state(True))
-
-        s          = self._app._panel_settings._collect_settings()
-        mirror_dir = s.get("mirror_dir", "").strip()
-
-        if not mirror_dir:
-            return
-
-        def _check():
-            reachable = False
-            try:
-                reachable = _controller.check_mirror(s)
-            except Exception:
-                pass
-
-            self._app._dispatch(
-                lambda: self._app._panel_connection.set_mirror_button_state(
-                    reachable, text="⬡  Export to Mirror"))
-
-        threading.Thread(target=_check, daemon=True).start()
 
     # ── Mirror operation ───────────────────────────────────────────────────────
 
@@ -826,11 +1185,9 @@ class PanelArchive(QWidget):
                 f"Could not read mirror data:\n{cause}")
             return
 
-        raw_n    = dry.get("raw_to_copy", 0)
-        ctx_n    = dry.get("context_to_copy", 0)
         ver_warn = dry.get("version_warning", "")
 
-        msg = f"{raw_n} raw day(s) and {ctx_n} context file(s) will be imported."
+        msg = _import_preview_text(dry)
         if ver_warn:
             msg += f"\n\n⚠ {ver_warn}"
         msg += "\n\nProceed?"
@@ -851,7 +1208,6 @@ class PanelArchive(QWidget):
             self._app._dispatch(self._app._panel_timer._timer_update_btn)
 
         self._mirror_running = True
-        self._app._panel_connection.set_import_mirror_button_state(False)
         self._app._log("📥  Import from Mirror started …")
 
         def _do_import():
@@ -862,23 +1218,15 @@ class PanelArchive(QWidget):
                     base_dir=base_dir,
                     password=password,
                     dry_run=False,
+                    progress=lambda text: self._app._log_bg("    " + text.strip()),
                 )
                 if result.get("error"):
                     # Hard-stop failure — nothing was processed at all.
                     self._app._log_bg(f"✗ Mirror import failed: {result['error']}")
                 else:
-                    # Ran (fully or partially) — reflect that in the prefix
-                    # instead of always showing ✓ even when errors occurred.
-                    prefix = "✓" if result["ok"] else "⚠"
-                    msg = (
-                        f"{prefix} Mirror import complete: "
-                        f"{result['raw_copied']} raw day(s) imported, "
-                        f"{result['raw_skipped']} skipped, "
-                        f"{result['context_copied']} context file(s) imported"
-                    )
-                    if result["errors"]:
-                        msg += f", {result['errors']} error(s)"
-                    self._app._log_bg(msg)
+                    # Ran (fully or partially) — the prefix of the text shows ✓ or ⚠
+                    # instead of always ✓ even when errors occurred.
+                    self._app._log_bg(_import_result_text(result))
             except Exception as e:
                 self._app._log_bg(f"✗ Mirror import failed: {e}")
             finally:
@@ -886,7 +1234,6 @@ class PanelArchive(QWidget):
                 self._app._dispatch(lambda: (
                     self._app._panel_archive._refresh_archive_info(),
                     self._app._panel_timer._timer_resume_after_sync(timer_was_active),
-                    self._app._panel_connection.set_import_mirror_button_state(True),
                 ))
 
         threading.Thread(target=_do_import, daemon=True).start()
@@ -931,14 +1278,15 @@ class PanelArchive(QWidget):
         password = dlg.get_result()
 
         self._mirror_running = True
-        self._app._panel_connection.set_mirror_button_state(
-            False, text="🔁  Mirroring…")
         self._app._log("🔁  Data Mirror started …")
 
         def _do_mirror():
             try:
                 import garmin_mirror as _mirror
-                result = _mirror.run_mirror(base_dir, Path(mirror_path), password)
+                # v1.7.6.2: a mirror takes minutes with the bulk store; lines of progress go to the log
+                result = _mirror.run_mirror(
+                    base_dir, Path(mirror_path), password,
+                    progress=lambda text: self._app._log_bg("    " + text.strip()))
                 msg = (
                     f"✓ Mirror complete: {result.get('files_packed', 0)} files packed"
                 )
@@ -949,30 +1297,5 @@ class PanelArchive(QWidget):
                 self._app._log_bg(f"✗ Mirror failed: {e}")
             finally:
                 self._mirror_running = False
-                self._app._dispatch(
-                    lambda: self._app._panel_connection.set_mirror_button_state(
-                        True, text="⬡  Export to Mirror"))
 
         threading.Thread(target=_do_mirror, daemon=True).start()
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  Module-level helpers — WCM for mirror password
-# ══════════════════════════════════════════════════════════════════════════════
-
-def _archive_load_mirror_password() -> str | None:
-    """Loads mirror password from WCM. Returns None if not stored."""
-    try:
-        import keyring
-        return keyring.get_password("garmin_local_archive", _WCM_MIRROR_KEY)
-    except Exception:
-        return None
-
-
-def _archive_save_mirror_password(password: str) -> None:
-    """Saves mirror password to WCM. Silent on failure."""
-    try:
-        import keyring
-        keyring.set_password("garmin_local_archive", _WCM_MIRROR_KEY, password)
-    except Exception:
-        pass

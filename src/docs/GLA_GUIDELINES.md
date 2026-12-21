@@ -140,6 +140,8 @@ model reads it, except through the opt-in cache of v1.7.8.1 ("Diary in MCP": the
 `diary_cache_feed`, the table `mcp_diary_days`, the three tools of `clients/mcp_diary.py`, registered only while that switch is on). Everything is removable (marker
 `DIARY v1.7.8 — REMOVABLE`). Details: `REFERENCE_DIARY.md`, `MAINTENANCE_DIARY.md`.
 
+**Personal API (v1.7.9.x):** the official Garmin Connect Personal API is a second access beside `garminconnect`. It is not a layer and not part of the API sync path: its answers go to a store of their own, `garmin_data/personal/` (sole writer `garmin_personal_writer.py`), never into `raw/`; the key lies encrypted in `garmin_data/log/personal_key.enc` (`garmin_personal_key.py`). One run is `garmin_personal_orchestrator.run_personal()`, a thin orchestrator over shared modules with no branch in `garmin_collector.main()`; it is not wired to the app yet. `garmin_writer` and the broker `garmin_health_map` join the store with `raw/` per key (API, Personal store, export; a tie goes to `raw/`). The Personal Force-Refetch (`garmin_personal_force.py`, v1.7.9.6) fetches days the store already holds again, shows what would change and writes what the user confirms, always through the sole writers and with safety copies; it is not wired either. Details: `REFERENCE_GARMIN.md`, `MAINTENANCE_GARMIN.md`, `REFERENCE_INVARIANTS.md`.
+
 ---
 
 ## 2. Core design principles
@@ -158,7 +160,10 @@ directory.
 | `garmin_backup.py` | `garmin_data/backup/raw/` + `backup/log/` |
 | `garmin_backup_source.py` | `garmin_data/backup/source/` |
 | `garmin_backup_bulk.py` | `garmin_data/backup/bulk/` (v1.7.6.2) |
-| `garmin_force_refetch.py` | `garmin_data/backup/force_refetch/` |
+| `garmin_personal_key.py` | `garmin_data/log/personal_key.enc` and the Credential Manager entry of its AES secret (v1.7.9.2) |
+| `garmin_personal_writer.py` | `garmin_data/personal/` — `raw/`, `source/` and the counter file (v1.7.9.3); the forced write and the restore of the Personal Force-Refetch (v1.7.9.6) |
+| `garmin_backup_personal.py` | `garmin_data/backup/personal/` (v1.7.9.5) |
+| `garmin_force_refetch.py` | `garmin_data/backup/force_refetch/` (and `personal/`, `personal/summary/` since v1.7.9.6) |
 | `garmin_migration_snapshot.py` (removable) | `garmin_data/backup/migration/` (v1.7.6.3) |
 | `garmin_bulk_writer.py` | `garmin_data/bulk/raw/`, `garmin_data/bulk/aggregates/` and `garmin_data/bulk/source/` |
 | `garmin_mirror.py` → `garmin_container.py` | `mirror.gla` |
@@ -178,6 +183,7 @@ Leaf Nodes:
 - `garmin_bulk_fit_reader.py`, `garmin_bulk_export_scanner.py`, `garmin_bulk_normalizer.py` (v1.7.6)
 - `garmin_export_scan.py` (v1.7.7, removable) — the JSON side of the Export Scan, standard library only (and `atomic_io`, see below)
 - `garmin_backup_common.py` (v1.7.6.2) — the shared backup flow, standard library only
+- `garmin_density.py` (v1.7.9.4) — the measure of content and the rule "more content wins", standard library only; `garmin_personal_adapter.py` (v1.7.9.2) — pure, standard library only
 - `atomic_io.py` (v1.7.8.2) — the one shared write helper, standard library only, no logging
 - `garmin_api_capability.py` and `clients/chat_session_store.py` — leaf nodes that also import `atomic_io` (`garmin_api_capability` besides `garmin_config`)
 - A Leaf Node never imports another project module — with one named exception (v1.7.8.2): `garmin_export_scan.py`, `garmin_api_capability.py` and `clients/chat_session_store.py` may import `atomic_io`, which is itself a leaf and replaces a private copy of the write pattern in each of them. The exception is per file, in `tests/test_static.py` (`_LEAF_NODE_FILE_EXCEPTIONS`); any other leaf node importing it is a violation. A module of `garmin/` may import at module level only what is found from `garmin/` alone (the collector runs as a script with only `src/garmin` on the module path)
@@ -235,7 +241,7 @@ exceptions without explicit documentation.
 - **`quality_log.json` is never mutated without `QUALITY_LOCK`** — load-modify-save always under lock, **held continuously from load to the final save** — never load, release, then re-acquire per individual operation
 - **`source/` is never written by bulk import** — live API responses only
 - **A `source/` file with `intraday_present=True` is never overwritten** — conservative guard, first good capture wins
-- **No hard stop in background pipelines** — degraded mode is always preferred over aborting
+- **No hard stop in background pipelines** — degraded mode is always preferred over aborting — one documented exception since v1.7.9.x: the Personal API run (`garmin_personal_orchestrator.run_personal()`) ends with a fixed message and an exit code when it cannot go on: no or a rejected key (HTTP 401/404 before the first day), HTTP 429, the call budget, a failed start or three days in a row without a usable answer. It never raises, stores nothing for the day it stops in, and still runs its finish step (except after a start error)
 
 ### Development process
 
@@ -356,6 +362,36 @@ as the fallback, one error line names the ZIP); the app does not repair it.
 
 The writer decides every time: a fuller stored day is kept, a file that fails the check is refused. An export-only day (quality log `write` false, no raw file in the container) is no error of the mirror import.
 
+### Personal API path (v1.7.9.x)
+
+```
+garmin_personal_run.select_days()         — the days to fetch, newest first: the own store, other sources, the window,
+      │                                      the give-up filter, the call budget
+      ▼
+garmin_personal_api.PersonalApi           — connect() with the key of garmin_personal_key; a stop error
+      │                                      (key, 401/404, 429, budget) ends the run
+      ▼
+garmin_personal_day.process_day()         — fetch_answers() → garmin_personal_adapter.build_raw() → judge the day
+      │                                      → garmin_personal_writer.write_day() (day file + source file),
+      │                                      or an empty answer is counted
+      ▼
+garmin_personal_finish.apply_personal()   — summary/ (garmin_writer), entry and mark (garmin_quality), under
+      │                                      QUALITY_LOCK, saved once by the orchestrator
+      ▼
+garmin_backup_personal.backup_all()       — personal/ → backup/personal/; a failure is a warning
+
+garmin_collector — sync start (step 3g-2): garmin_backup_personal.backup_all(), no run, no API call
+garmin_mirror → garmin_container          — sections personal, personal_source (v1.7.9.5)
+garmin_import_mirror                      — step 4c (the files, through the writer), step 5c (the finish step)
+
+garmin_personal_force (not wired, P6)     — preview(): the days fetched into memory and compared, nothing written;
+                                           commit(): per confirmed day the safety copies (garmin_force_refetch),
+                                           the forced write (garmin_personal_writer), summary/ (garmin_writer),
+                                           the counter, then entry and mark (garmin_personal_finish) — with a way back
+```
+
+The store is read, never copied into `raw/`: `garmin_writer` (the summary, `get_raw`) and `garmin_health_map` join it with `raw/` per key by the rule in `garmin_density` (more content wins, a tie goes to `raw/`). The run is not wired to the app yet; the old access (`garmin_api`) and its path above are unchanged.
+
 ### Self-healing loop
 
 On a schema-version mismatch (`CURRENT_SCHEMA_VERSION` in
@@ -452,6 +488,8 @@ from `source/` by replaying it through `normalize()` again — never the
 other way around.
 
 **Bulk store (v1.7.6, extended v1.7.6.1):** `garmin_data/bulk/` is a separate store beside these three silos, not a fourth step of the chain. Its source is the Garmin export, not the API: the heart-rate series (one JSON file per local day in `bulk/raw`), the daily values (one JSON file per local day in `bulk/aggregates`) and the export's own files kept by SHA-256 in `bulk/source`. `source/` and `raw/` are never derived from it and it is not rebuilt from them; `raw/` holds only API data. The one place where the two meet is `summary/`, which is resolved from both (the API data win). Its only writer is `garmin_bulk_writer.py`. Since v1.7.6.2 it is protected like the silos: `garmin_backup_bulk.py` backs it up (`backup/bulk/`), the mirror container carries it in the sections `bulk` and `bulk_source`, and the silo check finds lost files (#8, #9) that the repair restores from the backup — always through the bulk writer. The silo check itself reads only file names, the marks of the quality log and, for #9, the `source_files` of the intraday day files.
+
+**Personal store (v1.7.9.3):** `garmin_data/personal/` is a second separate store beside the silos, like the bulk store, and not a step of the chain. Its source is the official Personal API: one day file per local day in `personal/raw`, the answers as they came in `personal/source`, and the counter of empty answers (`personal_empty_answers.json`). `source/` and `raw/` are never derived from it, and `raw/` holds only data of `garminconnect`. Its only writer is `garmin_personal_writer.py`; it is protected by the backup `backup/personal/` (`garmin_backup_personal.py`) and the mirror sections `personal` and `personal_source`. A day only the Personal store holds gets its `summary/` file and a quality-log entry (source `personal`) from `garmin_personal_finish`. The silo check counts such a day as no orphan summary (#5) and does not judge the content of the store; `garmin_personal_writer.check_store()` does (v1.7.9.5, block P4d-2: damaged, unreadable, newer-schema and wrong-head files and the counter file, shown as the lines #10 to #12 of the Archive tab; it only reports, no repair is built). A deliberate new fetch of days the store already holds is the Personal Force-Refetch (`garmin_personal_force.py`, v1.7.9.6, not wired yet): the preview writes nothing, the commit writes only through the owners, with safety copies in `backup/force_refetch/personal/`.
 
 Conservative guard for `source/` — "freeze-when-present":
 
@@ -584,11 +622,15 @@ and resumed in a `finally` block afterward.
 `garmin_security.py` stores the token encrypted. Principles:
 - Symmetric encryption (AES-GCM)
 - The encryption key lives in Windows Credential Manager (WCM), never on disk
-- The plaintext token is deleted from the temp directory immediately after login
-- Library-side write-back attempts are actively blocked
+- A login with a saved token hands the token to the library as a string from memory: no plaintext token file or folder is created (v1.7.8.3); only the SSO login (first setup) lets the library write `garmin_tokens.json` into a temporary folder, which is removed right after the token is encrypted (and at the start of every later login)
+- A token pair the library renews by itself is saved again, encrypted and atomically (v1.7.8.3, issue #25); a failed save never stops a sync and is reported in the log and in `garmin_token_log.json`. Known limit: after an SSO login a renewal in the same session lets the library re-create the plaintext file until the next login removes it
 
 Algorithms, iteration counts, and implementation detail:
 → [REFERENCE_GARMIN.md](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/REFERENCE_GARMIN.md) · [SECURITY.md](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/SECURITY.md)
+
+### Personal API key (v1.7.9.2)
+
+`garmin_personal_key.py` stores the key of the official Personal API like the token: AES-GCM encrypted in `garmin_data/log/personal_key.enc`, the AES secret in the Windows Credential Manager (`personal_api_enc_key`), never on disk. The key and the access token are registered with `garmin_redact` before any use and appear in no log line, error text, mirror, backup or metadata map.
 
 ### Credential redaction in logs
 
@@ -597,7 +639,7 @@ never appear in log files.
 
 ### Plaintext archive (a deliberate choice)
 
-`raw/`, `summary/`, `context_data/` and `diary_data/` are plaintext JSON — **no
+`raw/`, `summary/`, `personal/`, `context_data/` and `diary_data/` are plaintext JSON — **no
 at-rest encryption**. This is an explicit trade-off: openness and
 readability with any tool are core goals of the project. Users who need
 encryption at rest use the AES-256-GCM-encrypted Mirror export instead.
@@ -706,6 +748,7 @@ network or GUI required except where noted:
 |---|---|
 | `test_local.py` | Garmin pipeline, cross-module checks (determinism, invariants, robustness, end-to-end) |
 | `test_<module>.py` | Garmin pipeline, one file per module of `garmin/` (`test_normalizer`, `test_validator`, `test_writer`, `test_quality`, `test_backup`, `test_container_mirror`, `test_collector`, `test_api`, ...); shared setup in `tests/gla_testenv.py` |
+| `test_personal_*.py`, `test_density.py`, `test_backup_personal.py` | The Personal API (v1.7.9.2 to v1.7.9.6): key store, access, adapter, day, run, finish, orchestrator, writer, the density rule, the backup and the Force-Refetch (`test_personal_force.py`) — a fake session and an in-memory `keyring`, no network, no real Credential Manager |
 | `test_prop_*.py`, `test_fuzz_parsers.py` | Property tests and parser fuzzing with generated inputs (`hypothesis`, derived examples, v1.7.6.11) |
 | `test_local_context.py` | Context pipeline (external APIs mocked) |
 | `test_dashboard.py` | Dashboard pipeline (maps, specialists, plotters) |
@@ -945,7 +988,18 @@ pattern. The v1.x work is deliberate groundwork for v2.0.
 | `garmin_migration_snapshot.py` | Removable (v1.7.6.3) — sole owner of `backup/migration/`, the safety copy made before the migration writes | No |
 | `garmin_backup.py` | Sole owner of `backup/raw/` + `backup/log/` | No |
 | `garmin_backup_source.py` | Sole owner of `backup/source/` | No |
-| `garmin_force_refetch.py` | Sole owner of `backup/force_refetch/` — per-day snapshot/restore for the deliberate Force-Refetch freeze-guard bypass | No |
+| `garmin_force_refetch.py` | Sole owner of `backup/force_refetch/` — per-day snapshot/restore for the deliberate Force-Refetch freeze-guard bypass; since v1.7.9.6 also the Personal files and the summary of a day | No |
+| `garmin_personal_key.py` | Sole owner of `personal_key.enc` — the encrypted Personal API key (v1.7.9.2) | No |
+| `garmin_personal_api.py` | The Personal API access — token exchange, one request per day or range, latching stop errors (v1.7.9.2) | No |
+| `garmin_personal_adapter.py` | Pure — Personal API answers into the raw day format (v1.7.9.2) | **Yes** |
+| `garmin_personal_day.py` | One day of the Personal run — fetch, judge, store or count an empty answer (v1.7.9.3) | No |
+| `garmin_personal_run.py` | Which days the Personal run fetches (v1.7.9.3) | No |
+| `garmin_personal_finish.py` | `summary/`, entry and mark of the Personal days, on a log the caller holds (v1.7.9.4) | No |
+| `garmin_personal_orchestrator.py` | `run_personal()` — the whole Personal run and its exit code (v1.7.9.3) | No |
+| `garmin_personal_writer.py` | Sole owner of `garmin_data/personal/` (v1.7.9.3); `check_store`, the forced write and the restore (v1.7.9.5, v1.7.9.6) | No |
+| `garmin_personal_force.py` | The Personal Force-Refetch: `preview()` (fetch into memory, compare) and `commit()` (through the owners, with a way back); owns no file (v1.7.9.6) | No |
+| `garmin_density.py` | The measure of content and the rule "more content wins" (v1.7.9.4) | **Yes** |
+| `garmin_backup_personal.py` | Sole owner of `backup/personal/` (v1.7.9.5) | No |
 | `garmin_mirror.py` | Mirror operation, delegates to `garmin_container.py` | No |
 | `garmin_import_mirror.py` | Mirror-import orchestrator (never writes directly) | No |
 | `garmin_utils.py` | Shared utilities: date parsing, filenames | **Yes** |

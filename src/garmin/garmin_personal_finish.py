@@ -40,13 +40,14 @@ taken from the start of it). Both: ISO texts (YYYY-MM-DD); anything else is skip
     The label comes from the Personal day alone, not from the resolved content of the concept (decision 5); decided
     by the maintainer (P3c, D4). It differs only for a day that also has bulk aggregates and no entry yet.
  4. The mark entry["personal"] (quality.record_personal_days) for the days of `stored` and the days that just got an
-    entry, minus the failed days. Days that were stored in an earlier run and miss a mark are not marked again
-    here (the silo check, block P4).
+    entry, minus the failed days. Then the catch-up (quality.catch_up_personal_days, P4d-1): every other day of
+    `own` that has an entry and no mark yet is marked as well (a crash before the log was saved, or an entry made
+    later, leaves no day unmarked), minus the failed days; a day that carries the mark keeps it and its last_checked.
  A failed day gets no entry and no mark and is pending again in the next run. Nothing in a log line or in the
  result is a value of a day: only the day, fixed words and counts.
 
-Returns (changed, counts). `changed`: the log has to be saved (an entry was created or a mark was set). `counts`:
-summaries, entries, existing, marked, no_entry, failed_days, skipped. A log whose "days" is not a list: TypeError.
+Returns (changed, counts). `changed`: the log has to be saved (an entry was created or a mark was set or made good). `counts`:
+summaries, entries, existing, marked, caught_up, no_entry, failed_days, skipped. A log whose "days" is not a list: TypeError.
 
 day_files(folder, prefix)
 -------------------------
@@ -70,7 +71,9 @@ Known limits
    run (a warning each time): the silo check (block P4) or a hand repair makes it good.
  - A log that was restored from a backup ("log unreadable") stays closed to this module until another program saves
    it (the maintainer decided: the finish step never replaces a log that was not readable).
- - The marks of days stored in an earlier run (a crash before the marks were saved) are made good in block P4.
+ - The catch-up marks a day by its file name in personal/, as the bulk catch-up does: a day whose Personal file cannot be
+   read is marked as well when it has an entry (the mark says "the day is in the store", not "the file is good"); the
+   silo check (P4d-2) is where such a file is reported. A day without an entry gets no mark from it.
  - The summary/ of a day that came from bulk aggregates is not made again; the Personal values reach it with the
    later upgrade of Personal days (block P6) or with the regeneration of the summaries.
  - The test of the Personal day (schema, name, content) repeats the conditions of garmin_writer._usable_personal;
@@ -183,7 +186,7 @@ def apply_personal(qdata, stored, own):
 
     stored_days, bad_stored = _split_days(stored)
     own_days, bad_own = _split_days(own)
-    counts = {"summaries": 0, "entries": 0, "existing": 0, "marked": 0, "no_entry": 0, "failed_days": 0,
+    counts = {"summaries": 0, "entries": 0, "existing": 0, "marked": 0, "caught_up": 0, "no_entry": 0, "failed_days": 0,
               "skipped": bad_stored + bad_own}
     raw_days = day_files(cfg.RAW_DIR, cfg.RAW_FILE_PREFIX)
     summary_days = day_files(cfg.SUMMARY_DIR, cfg.SUMMARY_FILE_PREFIX)
@@ -218,5 +221,6 @@ def apply_personal(qdata, stored, own):
     ready = sorted((stored_days | {item["day"] for item in items}) - failed)
     marks = quality.record_personal_days(qdata, ready)
     counts["marked"], counts["no_entry"] = marks["marked"], marks["no_entry"]
+    counts["caught_up"] = quality.catch_up_personal_days(qdata, own_days - failed)
     counts["failed_days"] = len(failed)
-    return bool(counts["entries"] or counts["marked"]), counts
+    return bool(counts["entries"] or counts["marked"] or counts["caught_up"]), counts

@@ -615,14 +615,46 @@ _packed = [name for sec in _sections.values() if isinstance(sec, dict) for name 
 check("10 _collect_sections over a folder holding the key file packs quality_log.json and not personal_key.enc",
       any(n.endswith("quality_log.json") for n in _packed) and not any("personal_key" in n for n in _packed))
 
+
+check("10 garmin_container._classify_file: the key file is not packed in the Personal folder either (its root: only the counter file is)",
+      _gc._classify_file(("garmin_data", "personal", "personal_key.enc")) is None
+      and _gc._classify_file(("garmin_data", "personal", "personal_empty_answers.json")) == "personal")
+_mirror_src2 = _TMPDIR / "pk_mirror_src2"
+(_mirror_src2 / "garmin_data" / "log").mkdir(parents=True, exist_ok=True)
+(_mirror_src2 / "garmin_data" / "personal" / "raw").mkdir(parents=True, exist_ok=True)
+(_mirror_src2 / "garmin_data" / "personal" / "source").mkdir(parents=True, exist_ok=True)
+(_mirror_src2 / "garmin_data" / "log" / "quality_log.json").write_text("{}", encoding="utf-8")
+(_mirror_src2 / "garmin_data" / "log" / "personal_key.enc").write_bytes(b"x" * 64)
+(_mirror_src2 / "garmin_data" / "personal" / "personal_key.enc").write_bytes(b"x" * 64)
+(_mirror_src2 / "garmin_data" / "personal" / "personal_empty_answers.json").write_text('{"schema_version":1,"days":{}}', encoding="utf-8")
+(_mirror_src2 / "garmin_data" / "personal" / "raw" / "garmin_personal_2026-12-01.json").write_text("{}", encoding="utf-8")
+(_mirror_src2 / "garmin_data" / "personal" / "source" / "garmin_personal_source_2026-12-01.json").write_text("{}", encoding="utf-8")
+_sections2 = _gc._collect_sections(_mirror_src2)
+_packed2 = [name for sec in _sections2.values() if isinstance(sec, dict) for name in sec]
+check("10 _collect_sections over a store with the Personal files and two key files packs the Personal day files and the counter file, never a key file",
+      sum("garmin_personal_" in n or n.endswith("personal_empty_answers.json") for n in _packed2) == 3
+      and not any("personal_key" in n for n in _packed2))
+
 _kinds = [garmin_backup._kind(), garmin_backup_source._kind(), *garmin_backup_bulk.day_kinds().values()]
 check("10 the backup patterns (raw, source, bulk raw, bulk aggregates) do not match personal_key.enc",
       len(_kinds) == 4 and not any(fnmatch.fnmatch("personal_key.enc", k.pattern) for k in _kinds))
+import garmin_backup_personal as _bpers  # noqa: E402
+
+_pkinds = list(_bpers.day_kinds().values())
+check("10 P4e the two backup kinds of the Personal store (raw, source): their patterns do not match personal_key.enc, "
+      "and a pattern does match a day file (the check is not vacuous)",
+      len(_pkinds) == 2 and not any(fnmatch.fnmatch("personal_key.enc", k.pattern) for k in _pkinds)
+      and fnmatch.fnmatch(f"{_pkinds[0].prefix}2026-12-01{_pkinds[0].suffix}", _pkinds[0].pattern)
+      and fnmatch.fnmatch(f"{_pkinds[1].prefix}2026-12-01{_pkinds[1].suffix}", _pkinds[1].pattern))
+check("10 P4e ... and neither of them reads the log folder (the key file lives there)",
+      not any(Path(k.src_dir).resolve() == Path(cfg.LOG_DIR).resolve() or Path(cfg.LOG_DIR).resolve() in Path(k.src_dir).resolve().parents
+              for k in _pkinds))
 check("10 no backup kind reads the log folder",
       not any(Path(k.src_dir).resolve() == Path(cfg.LOG_DIR).resolve() or Path(cfg.LOG_DIR).resolve() in Path(k.src_dir).resolve().parents
               for k in _kinds))
 _backup_sources = {f: (_SRC / "garmin" / f).read_text(encoding="utf-8")
-                   for f in ("garmin_backup.py", "garmin_backup_common.py", "garmin_backup_source.py", "garmin_backup_bulk.py", "garmin_mirror.py")}
+                   for f in ("garmin_backup.py", "garmin_backup_common.py", "garmin_backup_source.py", "garmin_backup_bulk.py",
+                             "garmin_backup_personal.py", "garmin_mirror.py")}
 check("10 backup and mirror modules never name cfg.LOG_DIR (the quality log is read by its own path)",
       not any(re.search(r"\bLOG_DIR\b", text) for text in _backup_sources.values()))
 
@@ -630,6 +662,94 @@ _mm_source = (_SRC / "maps" / "metadata_map.py").read_text(encoding="utf-8")
 _mm_code_only = "".join(_mm_source.split('"""')[::2])
 check("10 metadata_map.py: personal_key.enc never referenced in code", "personal_key.enc" not in _mm_code_only)
 check("10 metadata_map.py: garmin_personal_key never referenced in code", "garmin_personal_key" not in _mm_code_only)
+
+# ══════════════════════════════════════════════════════════════════
+#  11. A real Personal backup and a real mirror run over a store that holds the key
+# ══════════════════════════════════════════════════════════════════
+section("11. Real Personal backup and mirror run: neither the key text nor the key file in the results")
+
+import shutil  # noqa: E402
+import zipfile  # noqa: E402
+import garmin_mirror as _mirror11  # noqa: E402
+
+_PW = "pk-container-pw"
+_DAY = "2026-12-01"
+
+
+def _day_doc(day):
+    return json.dumps({"date": day, "schema_version": 1, "generated_by": "t", "origin": "personal_api"})
+
+
+def _all_texts(root):
+    """Every file below root as (relative path, bytes); the entries of every ZIP too, with the ZIP name in front."""
+    out = []
+    for f in sorted(p for p in Path(root).rglob("*") if p.is_file()):
+        rel = f.relative_to(root).as_posix()
+        data = f.read_bytes()
+        out.append((rel, data))
+        if f.suffix == ".zip":
+            with zipfile.ZipFile(f) as z:
+                out.extend((f"{rel}!{n}", z.read(n)) for n in z.namelist())
+    return out
+
+
+with _fresh("pk11") as _fake11:
+    check("11 the key is stored (the run below has a real key file in the log folder)", pk.store_key(SENTINEL) is True
+          and (cfg.LOG_DIR / "personal_key.enc").is_file())
+    _root = _TMPDIR / "pk11_src"
+    _bk = _TMPDIR / "pk11_bk"
+    _cont = _TMPDIR / "pk11.gla"
+    for _d in (_root, _bk):
+        shutil.rmtree(_d, ignore_errors=True)
+    _pdir = _root / "garmin_data" / "personal"
+    for _d in (_root / "garmin_data" / "log", _pdir / "raw", _pdir / "source"):
+        _d.mkdir(parents=True)
+    (_root / "garmin_data" / "log" / "quality_log.json").write_text("{}", encoding="utf-8")
+    shutil.copyfile(cfg.LOG_DIR / "personal_key.enc", _root / "garmin_data" / "log" / "personal_key.enc")
+    (_pdir / "raw" / f"garmin_personal_{_DAY}.json").write_text(_day_doc(_DAY), encoding="utf-8")
+    (_pdir / "source" / f"garmin_personal_source_{_DAY}.json").write_text(_day_doc(_DAY), encoding="utf-8")
+    (_pdir / "personal_empty_answers.json").write_text('{"schema_version": 1, "days": {}}', encoding="utf-8")
+    # a key file with the key as plain text, planted where the packer looks for the counter file
+    (_pdir / "personal_key.enc").write_text(SENTINEL, encoding="utf-8")
+
+    with contextlib.ExitStack() as _stack:
+        for _name, _value in {
+                "PERSONAL_DIR": _pdir, "PERSONAL_RAW_DIR": _pdir / "raw", "PERSONAL_SOURCE_DIR": _pdir / "source",
+                "PERSONAL_BACKUP_DIR": _bk / "personal", "PERSONAL_RAW_BACKUP_DIR": _bk / "personal" / "raw",
+                "PERSONAL_SOURCE_BACKUP_DIR": _bk / "personal" / "source"}.items():
+            _stack.enter_context(patch.object(cfg, _name, _value))
+        _b = _bpers.backup_all()
+        # lock() imports version.APP_VERSION from the src root, which is not on the path of this test
+        sys.path.insert(0, str(_SRC))
+        try:
+            _m = _mirror11.run_mirror(_root, _cont, _PW)
+        finally:
+            sys.path.remove(str(_SRC))
+
+    check("11 the Personal backup ran for real: ok, a raw day, a source day and the counter file copied",
+          _b["ok"] is True and _b["raw"]["copied"] == 1 and _b["source"]["copied"] == 1 and _b["counter"]["copied"] == 1)
+    _bk_files = _all_texts(_bk)
+    check("11 ... and the backup holds them (the search below is not over an empty folder)",
+          sum(1 for n, _d in _bk_files if "personal_raw_backup_" in n or "garmin_personal_" in n) >= 1
+          and any(n.endswith("personal_empty_answers.json") for n, _d in _bk_files)
+          and any("garmin_personal_source_" in n or "personal_source_backup_" in n for n, _d in _bk_files))
+    check("11 no path in the backup names the key file", not any("personal_key" in n for n, _d in _bk_files))
+    check("11 no byte of the backup holds the key text", not any(SENTINEL.encode("utf-8") in d for _n, d in _bk_files))
+
+    check("11 the mirror ran for real: ok, no error", _m.get("ok") is True and _m.get("errors") == 0 and _cont.is_file())
+    _magic, _salt, _master, _hdr, _off = _gc._open_and_verify(_cont, _PW)
+    _unpacked = {sec: _gc._decrypt_section(_cont, _PW, info, _off, _master, sec) for sec, info in _hdr["section_index"].items()}
+    _names = [n for files in _unpacked.values() for n in files]
+    check("11 ... the container holds the Personal day files and the counter file (the search below is not over nothing)",
+          set(_unpacked.get("personal", {})) == {f"garmin_data/personal/raw/garmin_personal_{_DAY}.json",
+                                                  "garmin_data/personal/personal_empty_answers.json"}
+          and set(_unpacked.get("personal_source", {})) == {f"garmin_data/personal/source/garmin_personal_source_{_DAY}.json"})
+    check("11 no section of the container names the key file: neither the one in the log folder nor the planted one in the Personal folder",
+          not any("personal_key" in n for n in _names))
+    check("11 no decrypted section holds the key text",
+          not any(SENTINEL.encode("utf-8") in data for files in _unpacked.values() for data in files.values()))
+    check("11 the container file itself (as bytes) does not hold the key text or the key file name",
+          SENTINEL.encode("utf-8") not in _cont.read_bytes() and b"personal_key" not in _cont.read_bytes())
 
 garmin_redact.clear_secrets()
 summary()

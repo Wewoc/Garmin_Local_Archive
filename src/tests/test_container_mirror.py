@@ -447,10 +447,11 @@ check("old container: unlock_meta and the older sections work as before",
 # -- diary section (v1.7.8): the diary goes into a section of its own -------------------------------------
 _DDAY = "diary_data/days/diary_2026-03-01.json"
 _DFIELDS = "diary_data/fields.json"
-check("_SECTIONS: the older sections keep their order, the diary comes last (eight sections, the format version stays 0x01)",
+check("_SECTIONS: the older sections keep their order, the diary comes after them (the two Personal sections follow it, v1.7.9.5; the format version stays 0x01)",
       _gc4._SECTIONS[:5] == ["quality_log", "raw", "summary", "context", "source"]
-      and _gc4._SECTIONS[5:7] == ["bulk", "bulk_source"] and _gc4._SECTIONS[7:] == ["diary"]
-      and len(_gc4._SECTIONS) == 8 and _gc4._FORMAT_VER == 0x01)
+      and _gc4._SECTIONS[5:7] == ["bulk", "bulk_source"] and _gc4._SECTIONS[7:8] == ["diary"]
+      and _gc4._SECTIONS[8:] == ["personal", "personal_source"]
+      and len(_gc4._SECTIONS) == 10 and _gc4._FORMAT_VER == 0x01)
 check("_classify_file: the field list and a day file go to diary",
       _gc4._classify_file(tuple(_DFIELDS.split("/"))) == "diary" and _gc4._classify_file(tuple(_DDAY.split("/"))) == "diary")
 check("_classify_file: only those two names of diary_data/ are packed (a leftover, a .tmp, a backup file, a note are not)",
@@ -523,6 +524,183 @@ check("older program: a container with the diary section opens and its older sec
 check("old container: list_files answers [] for the diary section", _gc4.list_files(_good4, "diary") == [])
 _got = _gc4.fulfill_order(_good4, "pw", {"diary": [_DDAY], "raw": [_RAW_A]})
 check("old container: an order that names the diary skips it and still delivers the older sections", _got == {_RAW_A: b'{"a": 1}'})
+
+
+# -- Personal sections (v1.7.9.5): the Personal store goes into two sections of its own ------------------
+from gla_testenv import cfg as _cfg_pp
+
+_PPRAW = "garmin_data/personal/raw/garmin_personal_2026-12-01.json"
+_PPSRC = "garmin_data/personal/source/garmin_personal_source_2026-12-01.json"
+_PPCTR = "garmin_data/personal/personal_empty_answers.json"
+_PPRAW_BYTES = b'{"date":"2026-12-01","schema_version":1,"raw":{"steps":[1,2,3]}}\n'
+_PPSRC_BYTES = bytes(range(256)) + b"\xff\xfe source day"
+_PPCTR_BYTES = b'{"schema_version":1,"days":{"2026-12-01":{"empty_answers":2}}}'
+
+
+def _ppc(path):
+    return _gc4._classify_file(tuple(path.split("/")))
+
+
+check("the counter file name of the container is the one of the configuration (the container imports no configuration)",
+      _gc4._PERSONAL_COUNTER_FILE == _cfg_pp.PERSONAL_EMPTY_FILE_NAME and _PPCTR.endswith("/" + _cfg_pp.PERSONAL_EMPTY_FILE_NAME))
+check("the folders and prefixes of the day files are the ones of the configuration",
+      _PPRAW == f"garmin_data/personal/raw/{_cfg_pp.PERSONAL_FILE_PREFIX}2026-12-01.json"
+      and _PPSRC == f"garmin_data/personal/source/{_cfg_pp.PERSONAL_SOURCE_FILE_PREFIX}2026-12-01.json"
+      and _cfg_pp.PERSONAL_RAW_DIR == _cfg_pp.PERSONAL_DIR / "raw" and _cfg_pp.PERSONAL_SOURCE_DIR == _cfg_pp.PERSONAL_DIR / "source")
+check("_classify_file: a Personal raw day and the counter file go to personal, a Personal source day goes to personal_source",
+      _ppc(_PPRAW) == "personal" and _ppc(_PPCTR) == "personal" and _ppc(_PPSRC) == "personal_source")
+check("_classify_file (P4h): a path that is itself named like a section folder (personal/raw, personal/source) is no day file and is not packed",
+      _ppc("garmin_data/personal/raw") is None and _ppc("garmin_data/personal/source") is None)
+# Names that are not day files of the store (P4h): none of them is packed. The key file name is the one case the
+# rule exists for (a foreign file in the store folder must not travel into the encrypted container).
+_PP_STRAY = (
+    "garmin_data/personal/raw/sub/a.json", "garmin_data/personal/raw/sub/garmin_personal_2026-12-01.json",
+    "garmin_data/personal/source/sub/a.json", "garmin_data/personal/source/sub/garmin_personal_source_2026-12-01.json",
+    "garmin_data/personal/raw/personal_empty_answers.json", "garmin_data/personal/source/personal_empty_answers.json",
+    "garmin_data/personal/raw/personal_key.enc", "garmin_data/personal/source/personal_key.enc",
+    "garmin_data/personal/raw/x.json", "garmin_data/personal/raw/notes.txt", "garmin_data/personal/source/x.json",
+    "garmin_data/personal/raw/garmin_personal_2026-12-01.json.bak", "garmin_data/personal/raw/garmin_personal_2026-12-01.jsonx",
+    "garmin_data/personal/source/garmin_personal_source_2026-12-01.json.bak",
+    "garmin_data/personal/source/garmin_personal_source_2026-12-01.JSON", "garmin_data/personal/source/Garmin_Personal_Source_2026-12-01.json",
+    "garmin_data/personal/source/garmin_personal_source_2026-12-01.json ",
+    "garmin_data/personal/raw/garmin_personal_2026-12-01.JSON", "garmin_data/personal/raw/Garmin_Personal_2026-12-01.json",
+    "garmin_data/personal/raw/xgarmin_personal_2026-12-01.json", "garmin_data/personal/raw/garmin_personal_2026-12-01.json ",
+    "garmin_data/personal/raw/ garmin_personal_2026-12-01.json", "garmin_data/personal/raw/garmin_personal_2026-12-01.json\n",
+    "garmin_data/personal/raw/garmin_personal_2026-12-1.json", "garmin_data/personal/raw/garmin_personal_26-12-01.json",
+    "garmin_data/personal/raw/garmin_personal_2026-02-30.json", "garmin_data/personal/raw/garmin_personal_2026-13-01.json",
+    "garmin_data/personal/raw/garmin_personal_0000-00-00.json", "garmin_data/personal/raw/garmin_personal_2026-12-32.json",
+    "garmin_data/personal/raw/garmin_personal_2025-02-29.json",
+    "garmin_data/personal/raw/garmin_personal_\u0662\u0660\u0662\u0666-12-01.json",
+    "garmin_data/personal/source/garmin_personal_source_2026-02-30.json", "garmin_data/personal/source/garmin_personal_source_2026-13-01.json",
+    "garmin_data/personal/raw/garmin_personal_source_2026-12-01.json", "garmin_data/personal/source/garmin_personal_2026-12-01.json",
+    "garmin_data/personal/raw/garmin_personal_.json", "garmin_data/personal/raw/garmin_personal_source_.json",
+    # a folder named like a day file that holds another file (depth 5), a folder whose name only starts like raw/ or source/,
+    # a one-digit month and a name where the dot before json is any character
+    "garmin_data/personal/raw/garmin_personal_2026-12-01.json/personal_key.enc",
+    "garmin_data/personal/source/garmin_personal_source_2026-12-01.json/personal_key.enc",
+    "garmin_data/personal/raw2/garmin_personal_2026-12-01.json", "garmin_data/personal/rawdata/garmin_personal_2026-12-01.json",
+    "garmin_data/personal/source2/garmin_personal_source_2026-12-01.json", "garmin_data/personal/sources/garmin_personal_source_2026-12-01.json",
+    "garmin_data/personal/raw/garmin_personal_2026-1-01.json", "garmin_data/personal/source/garmin_personal_source_2026-1-01.json",
+    "garmin_data/personal/raw/garmin_personal_2026-12-01Xjson", "garmin_data/personal/source/garmin_personal_source_2026-12-01Xjson",
+)
+check("_classify_file (P4h): below the folders only a day-file name directly in the folder is packed: a subfolder, the counter name, the key file name, "
+      "a foreign name, a .bak, another case, a trailing blank, a date that is no day, other-script digits and a source name in raw/ (and the reverse) are not",
+      [p for p in _PP_STRAY if _ppc(p) is not None] == [])
+_PP_DAYS = (
+    ("garmin_data/personal/raw/garmin_personal_2024-02-29.json", "personal"), ("garmin_data/personal/raw/garmin_personal_2026-01-01.json", "personal"),
+    ("garmin_data/personal/raw/garmin_personal_2026-12-31.json", "personal"),
+    ("garmin_data/personal/source/garmin_personal_source_2024-02-29.json", "personal_source"),
+    ("garmin_data/personal/source/garmin_personal_source_2026-12-31.json", "personal_source"),
+)
+check("_classify_file (P4h): a real calendar day (a leap day, the first and the last day of a year) is packed in the right section",
+      [p for p, s in _PP_DAYS if _ppc(p) != s] == [])
+_PP_NONE = (
+    "garmin_data/personal", "garmin_data/personal/notes.txt", "garmin_data/personal/personal_key.enc", "garmin_data/personal/garmin_personal_2026-12-01.json",
+    "garmin_data/personal/personal_empty_answers.json.tmp", "garmin_data/personal/personal_empty_answers.json.bak",
+    "garmin_data/personal/Personal_empty_answers.json", "garmin_data/personal/personal_empty_answers.json/extra",
+    "garmin_data/personal/other/garmin_personal_2026-12-01.json", "garmin_data/personal/other/personal_empty_answers.json",
+    "garmin_data/personal/RAW/a.json", "garmin_data/personal/Source/a.json", "garmin_data/Personal/raw/a.json",
+    "garmin_data/personal/raw/garmin_personal_2026-12-01.json.tmp", "garmin_data/personal/source/garmin_personal_source_2026-12-01.json.tmp",
+    "garmin_data/personal/raw/sub/a.tmp",
+    "garmin_data/personal_x/raw/a.json", "garmin_data/personalx/source/a.json", "garmin_data/personal/raw2/a.json", "garmin_data/personal/rawdata/a.json", "garmin_data/personal/sources/a.json", "garmin_data/personal/source_x/a.json",
+    "garmin_data/log/personal_key.enc", "garmin_data/log/personal_empty_answers.json",
+    "garmin_data/backup/personal/raw/personal_raw_backup_2026-12.zip", "garmin_data/backup/personal/source/personal_source_backup_2026-12.zip",
+    "garmin_data/backup/personal/personal_empty_answers.json",
+    "personal/raw/a.json", "abc/personal/raw/a.json", "garmin_data_x/personal/raw/a.json", "diary_data/personal/raw/a.json")
+check("_classify_file: any other file or folder of garmin_data/personal/, a .tmp, the key file, the backup of the store and a Personal folder elsewhere are not packed",
+      [p for p in _PP_NONE if _ppc(p) is not None] == [])
+import garmin_personal_writer as _pw_cm
+
+
+def _pp_expected(path):
+    """What the importer's rule (describe_container_path) says a path is, as the section the container must pack it in."""
+    d = _pw_cm.describe_container_path(path)
+    return None if d is None else {"raw": "personal", "source": "personal_source", "counter": "personal"}[d[0]]
+
+
+_PP_TABLE = [_PPRAW, _PPSRC, _PPCTR] + list(_PP_STRAY) + [p for p, _s in _PP_DAYS] + list(_PP_NONE)
+_pp_packed = [p for p in _PP_TABLE if _pp_expected(p) is not None]
+check("the table is no empty test: more than 50 paths, with 7 or more that are day or counter files and many that are not",
+      len(_PP_TABLE) > 50 and len(_pp_packed) >= 7 and len(_PP_TABLE) - len(_pp_packed) > 40)
+check("_classify_file (P4h): for every path of the table the container packs exactly what garmin_personal_writer.describe_container_path calls a day or counter file, in the same section (the two copies of the rule agree)",
+      [p for p in _PP_TABLE if (_ppc(p) if _ppc(p) in ("personal", "personal_source") else None) != _pp_expected(p)] == [])
+check("_classify_file: a Personal folder below another top folder is not the Personal store",
+      _ppc("context_data/personal/raw/a.json") not in ("personal", "personal_source")
+      and _ppc("garmin_data/bulk/personal/raw/a.json") is None and _ppc("garmin_data/raw/personal/a.json") == "raw")
+check("_classify_file: the other sections keep their files, the Personal store is not taken for them",
+      _ppc("garmin_data/raw/garmin_raw_2026-12-01.json") == "raw" and _ppc("garmin_data/source/garmin_source_2026-12-01.json") == "source"
+      and _ppc(_BDAY) == "bulk" and _ppc(_BORIG) == "bulk_source" and _ppc(_DDAY) == "diary"
+      and _ppc(_PPRAW) != "raw" and _ppc(_PPSRC) != "source" and _ppc("garmin_data/log/quality_log.json") == "quality_log")
+
+_treeP = _M4 / "tree_personal"
+shutil.rmtree(_treeP, ignore_errors=True)
+for _rel, _data in {
+    "garmin_data/log/quality_log.json": b"{}",
+    "garmin_data/log/personal_key.enc": b"k" * 64,
+    "garmin_data/raw/garmin_raw_2026-12-01.json": b'{"date": "2026-12-01"}',
+    _PPRAW: _PPRAW_BYTES,
+    _PPSRC: _PPSRC_BYTES,
+    _PPCTR: _PPCTR_BYTES,
+    "garmin_data/personal/raw/garmin_personal_2026-12-02.json.tmp": b"half written",
+    "garmin_data/personal/raw/personal_key.enc": b"k" * 64,
+    "garmin_data/personal/raw/notes.json": b"stray",
+    "garmin_data/personal/raw/garmin_personal_2026-12-03.json.bak": b"stray",
+    "garmin_data/personal/raw/sub/garmin_personal_2026-12-04.json": b"stray",
+    "garmin_data/personal/source/sub/garmin_personal_source_2026-12-02.json": b"stray",
+    "garmin_data/personal/source/garmin_personal_source_2026-02-30.json": b"stray",
+    "garmin_data/personal/personal_empty_answers.json.tmp": b"half written",
+    "garmin_data/personal/personal_key.enc": b"k" * 64,
+    "garmin_data/personal/notes.txt": b"not packed",
+    "garmin_data/backup/personal/raw/personal_raw_backup_2026-12.zip": b"a backup",
+}.items():
+    _p = _treeP / _rel
+    _p.parent.mkdir(parents=True, exist_ok=True)
+    _p.write_bytes(_data)
+_secP = _gc4._collect_sections(_treeP)
+check("_collect_sections (P4h): foreign files inside the Personal folders (a key file, a notes file, a .bak, a subfolder, a date that is no day) are not read into any section, and no error is counted",
+      not any(v in (b"k" * 64, b"stray") for s in _gc4._SECTIONS for v in _secP[s].values()) and _secP["_errors"] == 0)
+check("_collect_sections: the Personal files land in personal and personal_source with forward-slash keys; .tmp, key files, notes and the backup are left out",
+      set(_secP["personal"]) == {_PPRAW, _PPCTR} and set(_secP["personal_source"]) == {_PPSRC} and _secP["_errors"] == 0
+      and set(_secP["raw"]) == {"garmin_data/raw/garmin_raw_2026-12-01.json"}
+      and not any("personal_key" in k or "notes" in k or "backup" in k or k.endswith(".tmp") for s in _gc4._SECTIONS for k in _secP[s]))
+_cp = _M4 / "personal.gla"
+_r = _gc4.lock(_treeP, _cp, "pw")
+check("lock: a store with Personal files -> ok, quality log, one raw file and the three Personal files are packed",
+      _r["ok"] is True and _r["errors"] == 0 and _r["files_packed"] == 5)
+check("list_files: the header names the files of the two sections (no password needed)",
+      sorted(_gc4.list_files(_cp, "personal")) == sorted([_PPRAW, _PPCTR]) and _gc4.list_files(_cp, "personal_source") == [_PPSRC])
+_got = _gc4.fulfill_order(_cp, "pw", {"personal": [_PPRAW, _PPCTR], "personal_source": [_PPSRC]})
+check("fulfill_order: the Personal files come back byte for byte, the source with its non-text bytes too",
+      _got == {_PPRAW: _PPRAW_BYTES, _PPCTR: _PPCTR_BYTES, _PPSRC: _PPSRC_BYTES})
+check("fulfill_order: a request for one section delivers only that section's files; a file of the other section is not answered",
+      _gc4.fulfill_order(_cp, "pw", {"personal_source": [_PPSRC]}) == {_PPSRC: _PPSRC_BYTES}
+      and _gc4.fulfill_order(_cp, "pw", {"personal": [_PPSRC]}) == {})
+check("fulfill_order (P4h): a foreign file of the store folders was never packed, so ordering it by name answers nothing (and the real day file next to it is delivered)",
+      _gc4.fulfill_order(_cp, "pw", {"personal": ["garmin_data/personal/raw/personal_key.enc", "garmin_data/personal/raw/notes.json", _PPRAW]}) == {_PPRAW: _PPRAW_BYTES})
+check("fulfill_order: with the wrong password the Personal files are not delivered",
+      _gc4.fulfill_order(_cp, "wrong", {"personal": [_PPRAW], "personal_source": [_PPSRC]}) == {})
+check("unlock_meta: a container with the Personal sections opens as before", _gc4.unlock_meta(_cp, "pw")["ok"] is True)
+check("lock: a store without a Personal folder gives a container without the two sections",
+      _gc4.lock(_tree, _M4 / "nopersonal.gla", "pw")["ok"] is True
+      and _gc4.list_files(_M4 / "nopersonal.gla", "personal") == [] and _gc4.list_files(_M4 / "nopersonal.gla", "personal_source") == [])
+
+_before_pp = list(_gc4._SECTIONS)
+_gc4._SECTIONS[:] = _before_pp[:8]
+try:
+    _old_pp = (_gc4.unlock_meta(_cp, "pw")["ok"], _gc4.list_files(_cp, "raw"),
+               _gc4.fulfill_order(_cp, "pw", {"raw": ["garmin_data/raw/garmin_raw_2026-12-01.json"]}))
+finally:
+    _gc4._SECTIONS[:] = _before_pp
+check("older program (the lists of sections cut to the eight older ones; the readers find the sections by the header, so this pins that they stay independent of the list): a container with the Personal sections opens and its older sections are read as before",
+      _old_pp[0] is True and _old_pp[1] == ["garmin_data/raw/garmin_raw_2026-12-01.json"]
+      and _old_pp[2] == {"garmin_data/raw/garmin_raw_2026-12-01.json": b'{"date": "2026-12-01"}'})
+check("old container: list_files answers [] for the two Personal sections, and an order that names them still delivers the older ones",
+      _gc4.list_files(_good4, "personal") == [] and _gc4.list_files(_good4, "personal_source") == []
+      and _gc4.fulfill_order(_good4, "pw", {"personal": [_PPRAW], "personal_source": [_PPSRC], "raw": [_RAW_A]}) == {_RAW_A: b'{"a": 1}'})
+_ppl = []
+_gc4.lock(_treeP, _M4 / "personal_prog.gla", "pw", progress=_ppl.append)
+check("progress: the Personal sections are packed after the older ones, in the order of the container",
+      [m.split()[2] for m in _ppl if m.startswith("  Mirror: packing ")] == ["quality_log", "raw", "personal", "personal_source"])
 
 # -- progress lines (v1.7.6.2): a line at every 10 % of the files read, each section packed, the write ----------
 _tree4 = _M4 / "tree_progress"

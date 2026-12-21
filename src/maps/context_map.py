@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 context_map.py
@@ -36,6 +36,12 @@ Return structure:
         },
         "brightsky": {
             "values":            [{"date": str, "value": float|str|None}, ...],
+            "fallback":          bool,
+            "source_resolution": str,
+            "error":             str,   # optional — only present if source failed
+        },
+        "airquality": {
+            "values":            [{"date": str, "value": float|None}, ...],
             "fallback":          bool,
             "source_resolution": str,
             "error":             str,   # optional — only present if source failed

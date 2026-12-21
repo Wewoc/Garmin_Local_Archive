@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 gateway_map.py
@@ -104,14 +104,16 @@ Error behavior:
 from . import health_map
 from . import context_map
 from . import metadata_map
+from garmin import garmin_config as cfg
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Domain registry — health + fit + context
 #
-#  "fit" is registered with None on purpose ahead of v1.7 (garmin_fit_map.py)
-#  so the domain key and the get()/list_domains() contract are stable before
-#  the broker exists. When garmin_fit_map.py lands, replace None with the
-#  import — no other change needed here.
+#  "fit" is registered with None on purpose ahead of the FIT Pipeline
+#  (garmin_fit_map.py, planned v1.8, see ROADMAP.md) so the domain key
+#  and the get()/list_domains() contract are stable before the broker
+#  exists. When garmin_fit_map.py lands, replace None with the import —
+#  no other change needed here.
 #
 #  To add a domain:
 #    1. Build the domain broker (own *_map.py, own _SOURCES registry)
@@ -121,7 +123,7 @@ from . import metadata_map
 
 _DOMAIN_BROKERS = {
     "health":  health_map,
-    "fit":     None,          # garmin_fit_map.py, v1.7
+    "fit":     None,          # garmin_fit_map.py, planned v1.8
     "context": context_map,
 }
 
@@ -168,6 +170,22 @@ _METADATA_KINDS = {
     # always forward both arguments for this kind, never call the
     # zero-arg branch.
     "raw_file_hashes":      metadata_map.get_raw_file_hashes,
+    # v1.7.2.3 — pending context_data/ resync markers (coordinate
+    # repairs that need to force-resync into mcp_context_days), same
+    # internal-sync-only rationale as the three filename-only kinds
+    # above. No date_from/date_to — see metadata_map.py's own docstring.
+    "context_resync_pending": metadata_map.get_context_resync_pending,
+    # v1.7.6.6 — which schema numbers the summary/ files carry, same
+    # internal-sync-only rationale (clients/mcp_update.py tells the SQLite
+    # cache to re-read the health days after a schema migration). No
+    # date_from/date_to — see metadata_map.py's own docstring.
+    "summary_schema_state":   metadata_map.get_summary_schema_state,
+    # v1.7.8.1 — DIARY, REMOVABLE: the diary for the MCP cache sync (clients/mcp_update.py). Internal-sync-only
+    # like the kinds above, and available ONLY while the opt-in "Diary in MCP" is on (_OPTIN_KINDS below):
+    # with the switch off the kind is unknown to get_metadata() and not listed. Deliberately a metadata kind and
+    # not a domain broker of _DOMAIN_BROKERS (health/context/fit): gateway_map.get() asks every domain broker
+    # for a field and diary_map has none, and the export and the MCP read the cache, not the broker.
+    # Added below, after _diary_cache_feed() is defined.
 }
 
 # Kinds whose metadata_map function accepts date_from/date_to (v1.7.0.4;
@@ -182,10 +200,85 @@ _DATE_FILTERABLE_KINDS = {
     "daily_log_filenames", "fail_log_filenames", "recent_log_filenames",
 }
 
+# Kinds registered above for the SQLite proxy's internal sync only
+# (clients/mcp_update.py) — not among the nine LLM-facing kinds and not
+# accepted by get_archive_metadata() on the SQLite path
+# (clients/mcp_sql.py::get_metadata_range() raises ValueError for them).
+# Used by list_metadata_kinds(include_internal=False) so the MCP overview
+# does not advertise kinds the tool then rejects.
+_INTERNAL_ONLY_KINDS = {
+    "daily_log_filenames", "fail_log_filenames", "recent_log_filenames",
+    "raw_file_hashes", "context_resync_pending", "summary_schema_state",
+    "diary_cache_feed",
+}
+
+# Kinds that exist only while a diary switch is on: kind -> position in garmin_config.read_diary_optin()
+# (0 = "Diary in MCP", 1 = "Diary in data export"). The switch is read fresh from the server-config file (and
+# the ENV) on every call, not taken at import: the app and the standalone window change the file while this
+# module is loaded, and there are two copies of garmin_config in one process (flat and "garmin.garmin_config"),
+# of which a constant set at runtime would reach only one. With the switch off get_metadata() answers such a
+# kind like an unknown one and list_metadata_kinds() leaves it out.
+_OPTIN_KINDS = {"diary_cache_feed": 0}
+
+
+def _diary_cache_feed() -> dict:
+    """The diary for the cache sync: {"data": diary_map.get_cache_feed(BASE_DIR), "error": None}, or
+    {"data": None, "error": "..."} when it cannot be built — never raises, like every metadata function.
+    diary_map is imported here and not at the top: while the switch is off nothing of the diary package is
+    needed (and the built MCP server only has it registered for this case, see mcp_server)."""
+    try:
+        from . import diary_map
+        return {"data": diary_map.get_cache_feed(cfg.BASE_DIR), "error": None}
+    except Exception as exc:
+        return {"data": None, "error": f"diary feed failed: {type(exc).__name__}: {exc}"}
+
+
+_METADATA_KINDS["diary_cache_feed"] = _diary_cache_feed
+
+
+def _kind_switched_off(kind: str) -> bool:
+    position = _OPTIN_KINDS.get(kind)
+    return position is not None and not cfg.read_diary_optin()[position]
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Public interface
 # ══════════════════════════════════════════════════════════════════════════════
+
+def _fanout(domain: str | None, not_available, extractor):
+    """
+    Shared domain-validation + fan-out skeleton for get(), get_raw(),
+    list_raw_fields() and list_fields() — the one piece of logic that
+    was duplicated near-identically across those functions before
+    (v1.7.4 Export Layer session). `not_available` is the per-caller
+    value used when a domain's broker is not yet registered (shape
+    differs: {"error": ...} for get()/get_raw(), [] for the two
+    list_*() functions). `extractor(broker)` runs per registered broker
+    and owns its own error handling — callers catch different
+    exceptions (get() degrades any Exception, get_raw() additionally
+    distinguishes AttributeError for "no raw-passthrough support",
+    list_raw_fields() only AttributeError) — kept caller-specific, not
+    folded in here.
+
+    Raises:
+        ValueError: if domain is set to a string that is not a known
+                    domain key. This is a caller error, distinct from a
+                    domain being known but not yet available.
+    """
+    if domain is not None and domain not in _DOMAIN_BROKERS:
+        raise ValueError(
+            f"Unknown domain {domain!r} — expected one of "
+            f"{sorted(_DOMAIN_BROKERS)} or None"
+        )
+
+    domains_to_query = [domain] if domain is not None else list(_DOMAIN_BROKERS)
+
+    result = {}
+    for domain_name in domains_to_query:
+        broker = _DOMAIN_BROKERS[domain_name]
+        result[domain_name] = not_available if broker is None else extractor(broker)
+    return result
+
 
 def get(field: str, date_from: str, date_to: str,
         resolution: str = "daily", domain: str | None = None) -> dict:
@@ -215,32 +308,52 @@ def get(field: str, date_from: str, date_to: str,
                     domain key. This is a caller error, distinct from a
                     domain being known but not yet available.
     """
-    if domain is not None and domain not in _DOMAIN_BROKERS:
-        raise ValueError(
-            f"Unknown domain {domain!r} — expected one of "
-            f"{sorted(_DOMAIN_BROKERS)} or None"
-        )
-
-    domains_to_query = [domain] if domain is not None else list(_DOMAIN_BROKERS)
-
-    result = {}
-    for domain_name in domains_to_query:
-        broker = _DOMAIN_BROKERS[domain_name]
-        if broker is None:
-            result[domain_name] = {"error": "domain not yet available"}
-            continue
+    def _extract(broker):
         try:
-            result[domain_name] = broker.get(field, date_from, date_to, resolution)
+            return broker.get(field, date_from, date_to, resolution)
         except Exception as exc:
             # Domain broker failed unexpectedly — degrade gracefully,
             # never hard-stop the whole gateway request.
-            result[domain_name] = {"error": str(exc)}
-    return result
+            return {"error": str(exc)}
+    return _fanout(domain, {"error": "domain not yet available"}, _extract)
 
 
 def list_domains() -> list[str]:
     """Return all known domain keys, whether their broker is registered yet or not."""
     return list(_DOMAIN_BROKERS.keys())
+
+
+def list_fields(domain: str | None = None) -> dict[str, list[str]]:
+    """
+    Return registered field names per domain, flattened across each
+    domain's sources — same shape as list_raw_fields(), since field
+    names are the generic, domain-wide names get()'s `field` argument
+    expects (a domain broker resolves which source internally, see
+    context_map.get()). Added for the Export Layer (v1.7.4), which
+    needs to enumerate "all fields" for a domain rather than naming one
+    field at a time, the way dashboard specialists do.
+
+    Kept as general-purpose broker API even if the Export Layer itself
+    later reads through the Shared Cache Layer instead (clients/mcp_sql.py
+    — its range reads already return every cached field without a
+    separate enumeration step, see TODO_export_layer.md) — deliberately
+    not removed in that case, for any future consumer that still needs
+    a plain field listing without going through the cache.
+
+    Args:
+        domain: None -> all registered domain keys. Set to one -> only
+                that domain's fields.
+
+    Raises:
+        ValueError: if domain is set to a string that is not a known
+                    domain key.
+    """
+    def _extract(broker):
+        fields = []
+        for source in broker.list_sources():
+            fields.extend(broker.list_fields(source))
+        return fields
+    return _fanout(domain, [], _extract)
 
 
 def get_metadata(kind: str, date_from: str | None = None,
@@ -281,10 +394,10 @@ def get_metadata(kind: str, date_from: str | None = None,
                     caller error, same principle as get()'s domain
                     validation.
     """
-    if kind not in _METADATA_KINDS:
+    if kind not in _METADATA_KINDS or _kind_switched_off(kind):
         raise ValueError(
             f"Unknown metadata kind {kind!r} — expected one of "
-            f"{sorted(_METADATA_KINDS)}"
+            f"{list_metadata_kinds()}"
         )
     if kind == "raw_file_hashes":
         # Mandatory date_from/date_to (metadata_map.get_raw_file_hashes()
@@ -296,16 +409,28 @@ def get_metadata(kind: str, date_from: str | None = None,
     return _METADATA_KINDS[kind]()
 
 
-def list_metadata_kinds() -> list[str]:
-    """Return all known metadata kind keys."""
-    return list(_METADATA_KINDS.keys())
+def list_metadata_kinds(include_internal: bool = True) -> list[str]:
+    """Return all known metadata kind keys.
+
+    include_internal=False omits the kinds registered for the SQLite
+    proxy's internal sync only (_INTERNAL_ONLY_KINDS) — those are not
+    accepted by the MCP tool get_archive_metadata(), so an MCP-facing
+    overview (mcp_map.list_available_fields()) must not advertise them.
+    The default stays True so every existing caller sees the unchanged,
+    full registry.
+    """
+    kinds = [k for k in _METADATA_KINDS if not _kind_switched_off(k)]
+    if include_internal:
+        return kinds
+    return [k for k in kinds if k not in _INTERNAL_ONLY_KINDS]
 
 
 def get_raw(field: str, date_from: str, date_to: str,
             domain: str | None = None) -> dict:
     """
     Request a raw-passthrough field from one or all registered domain
-    brokers. Same fan-out shape as get(), but for unprocessed data — see
+    brokers. Same fan-out shape as get(), but for data as archived in raw/ (no value
+    extraction) — see
     garmin_health_map.get_raw() for the rationale (v1.6.8). Only "health"
     currently supports raw-passthrough; other domains degrade gracefully
     rather than hard-failing, same principle as get()'s "fit" handling.
@@ -327,29 +452,16 @@ def get_raw(field: str, date_from: str, date_to: str,
         ValueError: if domain is set to a string that is not a known
                     domain key.
     """
-    if domain is not None and domain not in _DOMAIN_BROKERS:
-        raise ValueError(
-            f"Unknown domain {domain!r} — expected one of "
-            f"{sorted(_DOMAIN_BROKERS)} or None"
-        )
-
-    domains_to_query = [domain] if domain is not None else list(_DOMAIN_BROKERS)
-
-    result = {}
-    for domain_name in domains_to_query:
-        broker = _DOMAIN_BROKERS[domain_name]
-        if broker is None:
-            result[domain_name] = {"error": "domain not yet available"}
-            continue
+    def _extract(broker):
         try:
-            result[domain_name] = broker.get_raw(field, date_from, date_to)
+            return broker.get_raw(field, date_from, date_to)
         except AttributeError:
-            result[domain_name] = {"error": "domain has no raw-passthrough support"}
+            return {"error": "domain has no raw-passthrough support"}
         except Exception as exc:
             # Domain broker failed unexpectedly — degrade gracefully,
             # never hard-stop the whole gateway request.
-            result[domain_name] = {"error": str(exc)}
-    return result
+            return {"error": str(exc)}
+    return _fanout(domain, {"error": "domain not yet available"}, _extract)
 
 
 def list_raw_fields(domain: str | None = None) -> dict[str, list[str]]:
@@ -367,22 +479,9 @@ def list_raw_fields(domain: str | None = None) -> dict[str, list[str]]:
         ValueError: if domain is set to a string that is not a known
                     domain key.
     """
-    if domain is not None and domain not in _DOMAIN_BROKERS:
-        raise ValueError(
-            f"Unknown domain {domain!r} — expected one of "
-            f"{sorted(_DOMAIN_BROKERS)} or None"
-        )
-
-    domains_to_query = [domain] if domain is not None else list(_DOMAIN_BROKERS)
-
-    result = {}
-    for domain_name in domains_to_query:
-        broker = _DOMAIN_BROKERS[domain_name]
-        if broker is None:
-            result[domain_name] = []
-            continue
+    def _extract(broker):
         try:
-            result[domain_name] = broker.list_raw_fields()
+            return broker.list_raw_fields()
         except AttributeError:
-            result[domain_name] = []
-    return result
+            return []
+    return _fanout(domain, [], _extract)

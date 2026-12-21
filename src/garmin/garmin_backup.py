@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2024 Wewoc (github.com/wewoc)
+# Copyright (C) 2026 Wewoc (github.com/wewoc)
 
 """
 garmin_backup.py
@@ -17,10 +17,18 @@ Responsibilities:
   - Restore quality_log.json from latest valid backup ZIP
   - Startup check: compare quality_log write=True entries vs. existing raw files,
     report missing days for GUI Restore Data button
+  - Refresh (v1.7.5.6): bring backup copies up to date that differ from the
+    raw file they were made from (check_raw_stale_backups / refresh_raw_backups)
 
 No other module writes to backup/.
 Does NOT import garmin_writer or garmin_quality — avoids circular imports.
 Reads from raw/ and log/ (read-only), writes only to backup/.
+
+Since v1.7.6.2.1 the raw/ month-folder / monthly-ZIP flow (backup, consolidation, backfill,
+refresh) lives once in garmin_backup_common (shared with source/ and the bulk store); here only
+the description of the raw kind and the public names remain. The kind is built at every call from
+the paths of garmin_config and this module's logger, so the log lines and the tests keep their
+module. quality_log backup, the startup integrity check and the restore stay here.
 """
 
 import json
@@ -29,47 +37,51 @@ import zipfile
 from datetime import date
 from pathlib import Path
 
+import garmin_backup_common as common
 import garmin_config as cfg
 
 log = logging.getLogger(__name__)
+
+
+def _kind() -> common.BackupKind:
+    """The raw backup as a kind of file for garmin_backup_common (built at call time)."""
+    return common.BackupKind(
+        area="raw", src_dir=cfg.RAW_DIR, backup_dir=cfg.RAW_BACKUP_DIR,
+        prefix="garmin_raw_", zip_prefix="raw_backup_",
+        is_valid=common.is_dated_object, log=log)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  Raw backup (B1 / B4)
 # ══════════════════════════════════════════════════════════════════════════════
 
-def backup_raw(date_str: str) -> bool:
+def backup_raw(date_str: str, force: bool = False) -> bool:
     """
     Copies garmin_raw_YYYY-MM-DD.json into backup/raw/YYYY-MM/ after a
     successful write. Triggered by garmin_writer.write_day().
 
+    The consolidation runs against today's real calendar month, so an
+    already-completed month is consolidated right away and a rewritten day
+    (backfill, mirror import, silo repair, ...) replaces its ZIP entry when
+    its content differs (v1.7.4.2, v1.7.5.6); a date still in the open
+    current month simply stays in its month folder.
+
+    force (v1.7.1.7): when True, this date's file is allowed to replace an
+    already-consolidated entry of the same name inside a completed month's
+    ZIP (see _consolidate_raw_months()), even when the bytes are identical.
+    Scope is exactly this one date — never the whole month directory — so an
+    unrelated batch of already-good, already-consolidated days sharing the
+    same month is never touched or at risk, even if that month sits past the
+    retry window. Used exclusively by the deliberate per-day
+    Force-Refetch path.
+
     Returns True on success, False on any error.
     Caller (garmin_writer) logs ERROR + shows panel warning on False.
     """
-    try:
-        raw_file = cfg.RAW_DIR / f"garmin_raw_{date_str}.json"
-        if not raw_file.exists():
-            log.warning(f"  backup_raw: source not found for {date_str}")
-            return False
-
-        month     = date_str[:7]          # YYYY-MM
-        month_dir = cfg.RAW_BACKUP_DIR / month
-        month_dir.mkdir(parents=True, exist_ok=True)
-
-        dst = month_dir / raw_file.name
-        dst.write_bytes(raw_file.read_bytes())
-        log.debug(f"  backup_raw: {date_str} → backup/raw/{month}/")
-
-        # Consolidate completed months (B4)
-        _consolidate_raw_months(current_month=month)
-        return True
-
-    except Exception as e:
-        log.error(f"  backup_raw: failed for {date_str}: {e}")
-        return False
+    return common.backup_file(_kind(), date_str, force=force, consolidate=_consolidate_raw_months)
 
 
-def _consolidate_raw_months(current_month: str) -> None:
+def _consolidate_raw_months(current_month: str, force_filenames: set[str] | None = None) -> None:
     """
     Zips all completed month directories in backup/raw/.
     A month is complete if it is not the current_month.
@@ -80,62 +92,25 @@ def _consolidate_raw_months(current_month: str) -> None:
         directory into existing ZIP ('a' mode), then delete directory.
         This covers the case where a historical day is fetched after the month
         was already consolidated (e.g. via Background Timer).
+        v1.7.5.6: a file that is already in the ZIP but whose bytes differ from
+        the directory copy is REPLACED — the directory copy is always the
+        newest backup of that day (backup_raw() overwrites it on every call).
+        Identical files are left alone; the ZIP is not rewritten for them.
 
-    Deletes the directory after successful ZIP creation/update.
+    force_filenames (v1.7.1.7): set of filenames (e.g. "garmin_raw_2026-08-27.json")
+    that are replaced even when the directory copy is byte-identical — used by
+    the deliberate per-day Force-Refetch path. Scope is intentionally
+    per-filename, never per-month: a month can be mostly already-consolidated,
+    good data with only one or two rewritten days mixed in, and only those
+    exact filenames (the files present in the month directory) may touch the
+    ZIP's existing entries. None (default) — only files whose bytes differ are
+    replaced.
+
+    Deletes the directory after successful ZIP creation/update. The flow itself
+    is garmin_backup_common.consolidate_months().
     """
-    if not cfg.RAW_BACKUP_DIR.exists():
-        return
-    for month_dir in sorted(cfg.RAW_BACKUP_DIR.iterdir()):
-        if not month_dir.is_dir():
-            continue
-        month_name = month_dir.name          # YYYY-MM
-        if month_name >= current_month:
-            continue                         # skip current month
-        zip_path = cfg.RAW_BACKUP_DIR / f"raw_backup_{month_name}.zip"
-        try:
-            files = list(month_dir.glob("garmin_raw_*.json"))
-            if not files:
-                month_dir.rmdir()
-                continue
-            if zip_path.exists():
-                # Bug 3 fix: ZIP exists but directory also has files — append
-                # only the files not yet in the ZIP, then delete the directory.
-                appended = 0
-                with zipfile.ZipFile(zip_path, "a", zipfile.ZIP_DEFLATED) as zf:
-                    existing = set(zf.namelist())
-                    for f in files:
-                        if f.name not in existing:
-                            zf.write(f, f.name)
-                            appended += 1
-                if appended:
-                    log.info(
-                        f"  backup: raw/{month_name}/ → {appended} file(s) "
-                        f"appended to {zip_path.name}"
-                    )
-                # Verify ZIP integrity after append
-                with zipfile.ZipFile(zip_path, "r") as zf:
-                    if zf.testzip() is not None:
-                        log.error(
-                            f"  backup: ZIP integrity check failed after append "
-                            f"for {month_name} — directory kept as fallback"
-                        )
-                        continue
-            else:
-                # No ZIP yet — create from scratch
-                with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-                    for f in files:
-                        zf.write(f, f.name)
-                # Verify ZIP before deleting source directory
-                with zipfile.ZipFile(zip_path, "r") as zf:
-                    if zf.testzip() is not None:
-                        raise RuntimeError("ZIP integrity check failed")
-                log.info(f"  backup: raw/{month_name}/ consolidated → {zip_path.name}")
+    common.consolidate_months(_kind(), current_month, force_filenames)
 
-            import shutil
-            shutil.rmtree(month_dir)
-
-        except Exception as e:
-            log.error(f"  backup: failed to consolidate raw/{month_name}/: {e}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -157,8 +132,34 @@ def backup_quality_log() -> None:
         month_str = today.strftime("%Y-%m")
         snap_path = cfg.LOG_BACKUP_DIR / f"quality_log_{month_str}.zip"
 
-        # Monthly snapshot — overwrite if exists (latest state of this month)
         payload = cfg.QUALITY_LOG_FILE.read_bytes()
+
+        # Data-loss guard (v1.7.4.1 follow-up): refuse to overwrite an
+        # existing snapshot with a log that lost more than half its day
+        # entries. days[] only grows in normal operation, so a drop this
+        # large can only mean corruption/partial rebuild, never legitimate use.
+        if snap_path.exists():
+            try:
+                new_days = len(json.loads(payload).get("days", []))
+                with zipfile.ZipFile(snap_path, "r") as zf:
+                    old_days = len(json.loads(
+                        zf.read("quality_log.json").decode("utf-8")
+                    ).get("days", []))
+                if old_days > 0 and new_days < old_days * 0.5:
+                    log.warning(
+                        f"  backup_quality_log: refusing to overwrite "
+                        f"{snap_path.name} — new log has {new_days} day(s), "
+                        f"existing snapshot has {old_days}."
+                    )
+                    _consolidate_log_years(current_year=today.year)
+                    return
+            except Exception as e:
+                log.warning(
+                    f"  backup_quality_log: day-count guard failed, "
+                    f"proceeding with overwrite: {e}"
+                )
+
+        # Monthly snapshot — overwrite if exists (latest state of this month)
         with zipfile.ZipFile(snap_path, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("quality_log.json", payload)
         log.debug(f"  backup: quality_log snapshot → {snap_path.name}")
@@ -415,26 +416,10 @@ def check_raw_backfill_needed() -> int:
     Returns 0 if raw/ does not exist or backup is complete.
 
     Bug 2 fix: zip_path.exists() alone is not sufficient — the file may be
-    absent from the ZIP even if the ZIP for that month exists. Uses
-    _zip_contains() to verify the specific file is present.
+    absent from the ZIP even if the ZIP for that month exists. The check
+    looks for the specific file in the ZIP (garmin_backup_common.zip_contains).
     """
-    if not cfg.RAW_DIR.exists():
-        return 0
-
-    count = 0
-    for raw_file in cfg.RAW_DIR.glob("garmin_raw_*.json"):
-        try:
-            date_str = raw_file.stem.replace("garmin_raw_", "")
-            month    = date_str[:7]
-            zip_path = cfg.RAW_BACKUP_DIR / f"raw_backup_{month}.zip"
-            dir_path = cfg.RAW_BACKUP_DIR / month / raw_file.name
-            # Bug 2 fix: check actual presence in ZIP, not just ZIP existence
-            in_zip = zip_path.exists() and _zip_contains(zip_path, raw_file.name)
-            if not dir_path.exists() and not in_zip:
-                count += 1
-        except Exception as e:
-            log.warning(f"  check_raw_backfill_needed: failed for {raw_file.name}: {e}")
-    return count
+    return common.check_backfill_needed(_kind())
 
 
 def backfill_raw() -> dict:
@@ -445,49 +430,50 @@ def backfill_raw() -> dict:
 
     Bug 1 fix: zip_path.exists() alone is not sufficient as a skip guard —
     the specific file may be absent from the ZIP even if the ZIP for that
-    month exists. Uses _zip_contains() to verify before skipping.
+    month exists; the flow verifies the file is in the ZIP before skipping.
 
     Returns dict: {"copied": int, "skipped": int, "errors": int}
     """
-    if not cfg.RAW_DIR.exists():
-        return {"copied": 0, "skipped": 0, "errors": 0}
+    result = common.backfill(_kind(), consolidate=_consolidate_raw_months)
+    return {"copied": result["copied"], "skipped": result["skipped"], "errors": result["failed"]}
 
-    copied  = 0
-    skipped = 0
-    errors  = 0
-    months_touched = set()
 
-    for raw_file in sorted(cfg.RAW_DIR.glob("garmin_raw_*.json")):
-        try:
-            date_str = raw_file.stem.replace("garmin_raw_", "")
-            month    = date_str[:7]
-            zip_path = cfg.RAW_BACKUP_DIR / f"raw_backup_{month}.zip"
-            dir_path = cfg.RAW_BACKUP_DIR / month / raw_file.name
+# ══════════════════════════════════════════════════════════════════════════════
+#  Refresh — outdated backup copies (v1.7.5.6)
+# ══════════════════════════════════════════════════════════════════════════════
 
-            # Bug 1 fix: check actual presence in ZIP, not just ZIP existence
-            in_zip = zip_path.exists() and _zip_contains(zip_path, raw_file.name)
-            if dir_path.exists() or in_zip:
-                skipped += 1
-                continue
+def check_raw_stale_backups() -> int:
+    """
+    Returns the number of raw files whose backup copy differs from them.
 
-            month_dir = cfg.RAW_BACKUP_DIR / month
-            month_dir.mkdir(parents=True, exist_ok=True)
-            (month_dir / raw_file.name).write_bytes(raw_file.read_bytes())
-            copied += 1
-            months_touched.add(month)
+    Fast check — compares bytes with the copy in the month folder, or CRC32
+    and size with the entry in the monthly ZIP (nothing is unpacked); copies
+    nothing. A raw file with no backup at all is not counted (that is
+    backfill_raw()'s job), nor is a raw file that is not a valid day file
+    (refresh_raw_backups() reports those).
+    """
+    return common.check_stale(_kind())
 
-        except Exception as e:
-            log.error(f"  backfill_raw: failed for {raw_file.name}: {e}")
-            errors += 1
 
-    current_month = date.today().strftime("%Y-%m")
-    for month in months_touched:
-        if month < current_month:
-            _consolidate_raw_months(current_month=current_month)
-            break
+def refresh_raw_backups() -> dict:
+    """
+    Brings outdated backup copies up to date: every raw file whose backup copy
+    differs is copied into its month folder, then the completed months are
+    consolidated once — a changed file replaces its ZIP entry (see
+    _consolidate_raw_months()).
 
-    log.info(f"  backfill_raw: {copied} copied, {skipped} skipped, {errors} errors")
-    return {"copied": copied, "skipped": skipped, "errors": errors}
+    Before v1.7.5.6 a day rewritten after its first backup (backfill, mirror
+    import, silo repair, ...) kept its old version in the monthly ZIP; this
+    catches up archives that already have such copies. Content-based and
+    idempotent: a second run finds nothing. raw/ is never modified.
+
+    A raw file that is not a valid day file (not a JSON object, or its "date"
+    does not match the file name) is never copied over its backup — it is
+    reported and the backup copy stays as it is.
+
+    Returns dict: {"refreshed": int, "unreadable": int, "errors": int}
+    """
+    return common.refresh(_kind(), consolidate=_consolidate_raw_months)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -496,8 +482,4 @@ def backfill_raw() -> dict:
 
 def _zip_contains(zip_path: Path, filename: str) -> bool:
     """Returns True if filename exists inside zip_path. Silent on error."""
-    try:
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            return filename in zf.namelist()
-    except Exception:
-        return False
+    return common.zip_contains(zip_path, filename)
