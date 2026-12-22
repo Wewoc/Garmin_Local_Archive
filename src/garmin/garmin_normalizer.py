@@ -28,6 +28,7 @@ No file IO, no quality log access, no API calls, no ENV reads.
 
 import json
 import logging
+import math
 from datetime import datetime, timezone
 
 log = logging.getLogger(__name__)
@@ -280,6 +281,15 @@ def summarize(raw: dict) -> dict:
     # ── Daily stats ──
     us = raw.get("user_summary", {}) or {}
     st = raw.get("stats", {}) or {}
+
+    # Body battery aggregates (v1.7.9.7, P6.10b B2): completes s["stress"] built above from the series. A day without a
+    # usable 3-minute series (a Personal day has only the day report) takes the three aggregates of user_summary, then
+    # stats. A day with a series keeps the series, so no day that has one changes. The values stay as delivered (no
+    # conversion: a series day holds floats, an aggregate day ints).
+    if not bb_vals:
+        s["stress"]["body_battery_max"] = _first_number(safe_get(us, "bodyBatteryHighestValue"), safe_get(st, "bodyBatteryHighestValue"))
+        s["stress"]["body_battery_min"] = _first_number(safe_get(us, "bodyBatteryLowestValue"), safe_get(st, "bodyBatteryLowestValue"))
+        s["stress"]["body_battery_end"] = _first_number(safe_get(us, "bodyBatteryMostRecentValue"), safe_get(st, "bodyBatteryMostRecentValue"))
     cd = raw.get("get_calories_daily") or []
     s["day"] = {
         "steps":                  safe_get(us, "totalSteps") or safe_get(st, "totalSteps"),
@@ -527,6 +537,19 @@ def _first_count(*values):
     """The first value that is a whole number (not a boolean), else None (v1.7.6.6, P1.3)."""
     for v in values:
         if isinstance(v, int) and not isinstance(v, bool):
+            return v
+    return None
+
+
+def _first_number(*values):
+    """The first value that is an int or a finite float (not a boolean), else None (v1.7.9.7, P6.10b B2).
+
+    An int is always finite and is not given to math.isfinite (a huge int would raise OverflowError there).
+    """
+    for v in values:
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, int) or (isinstance(v, float) and math.isfinite(v)):
             return v
     return None
 

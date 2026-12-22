@@ -649,6 +649,41 @@ class PanelArchive(QWidget):
         )
         return answer == QMessageBox.StandardButton.Yes
 
+    # ── Body Battery repair check — BODY-BATTERY-REPAIR v1.7.9.7 — removable ───
+
+    def _check_body_battery_repair(self, base_dir: str) -> bool:
+        """Returns True if the repair was confirmed. Main Thread only."""
+        # INTENTIONAL DIRECT READ — read-only pre-flight check in GUI context, same category as
+        # _check_prediction_repair() above. Reads summary/ of every day and raw/ of the days whose summary
+        # lacks the three Body Battery values; nothing is written, no quality_log access. The folders come
+        # from the settings (base_dir), so the check does not depend on what garmin_config was imported with.
+        # The number is an upper bound: the run decides on the resolved summary (export, Personal day) and
+        # leaves a day alone when another field would change as well.
+        garmin_dir  = Path(base_dir) / "garmin_data"
+        raw_dir     = garmin_dir / "raw"
+        summary_dir = garmin_dir / "summary"
+        if not raw_dir.exists():
+            return False
+        try:
+            import garmin_repair_body_battery as _bb
+            count = len(_bb.find_candidates(raw_dir=raw_dir, summary_dir=summary_dir)["repairable"])
+        except Exception:
+            return False
+        if count == 0:
+            return False
+        answer = QMessageBox.question(
+            self._app, "Body Battery — Backup Required",
+            f"{count} day(s) of your archive lack the Body Battery day values (highest, lowest and last "
+            f"level) in their summary, although the raw data hold them.\n\n"
+            f"Only summary/ of these days is written; raw/ stays as it is. A day whose summary would change "
+            f"in another field as well stays as it is. A safety copy of summary/ and the quality log is made "
+            f"first (backup/migration) and can be restored.\n\n"
+            f"Please make a backup of your data directory before continuing.\n\n"
+            f"I have a backup — fill these days?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
     # ── Prediction catch-up check — PREDICTION-CATCHUP v1.7.6.11.2 — removable ─
 
     def _check_prediction_catchup(self, base_dir: str) -> bool:

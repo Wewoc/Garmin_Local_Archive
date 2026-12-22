@@ -1530,6 +1530,92 @@ check("P4d-1 catch_up_personal_days marks the seven unmarked entries (the day wi
       _p4d_ret == 7 and len(_p4d_log["days"]) == 7 and all(e["personal"] == {"fetched": _dt.date.today().isoformat()} for e in _p4d_log["days"])
       and _p4d_after == _p2b_before)
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  13. standalone _run puts back what it set for one run (T1/T2 give these to a subprocess only)
+# ══════════════════════════════════════════════════════════════════════════════
+section("13. standalone _run — overrides of a run do not stay in the environment")
+
+import os as _os13
+import queue as _queue13
+import threading as _threading13
+from unittest.mock import patch as _patch13
+
+_script13 = _TMPDIR / "fake_run_13.py"
+_script13.write_text(
+    "import os\n"
+    "def main(stop_event=None):\n"
+    "    with open(os.environ['FAKE13_OUT'], 'a', encoding='utf-8') as fh:\n"
+    "        fh.write('|'.join(str(os.environ.get(k)) for k in ('GARMIN_CAPABILITY_SCAN', 'GARMIN_BODY_BATTERY_REPAIR',\n"
+    "                                                     'GARMIN_SYNC_DATES')) + '\\n')\n"
+    "    how = os.environ.get('FAKE13_HOW')\n"
+    "    if how == 'error':\n"
+    "        raise RuntimeError('boom')\n"
+    "    if how == 'exit':\n"
+    "        raise SystemExit(1)\n", encoding="utf-8")
+
+
+class _Now13:
+    def __init__(self, target=None, daemon=None, **kw):
+        self._target = target
+
+    def start(self):
+        self._target()
+
+
+class _Self13:
+    """The attributes _run uses; records the environment at the moment _running is set back to False."""
+
+    def __init__(self):
+        self._flag, self.at_end = False, []
+        self._stop_event, self._log_queue = _threading13.Event(), _queue13.Queue()
+        self._panel_settings = MagicMock(_log_level="INFO")
+        self._panel_outputs, self._panel_home = MagicMock(), MagicMock()
+
+    @property
+    def _running(self):
+        return self._flag
+
+    @_running.setter
+    def _running(self, value):
+        self._flag = value
+        if not value:
+            self.at_end.append({k: _os13.environ.get(k) for k in ("GARMIN_CAPABILITY_SCAN",
+                                                                   "GARMIN_BODY_BATTERY_REPAIR", "GARMIN_SYNC_DATES")})
+
+    def _collect_settings(self):
+        return {"base_dir": str(_TMPDIR)}
+
+    def _build_env_dict(self, s, refresh_failed=False):
+        return {"GARMIN_OUTPUT_DIR": s["base_dir"]}
+
+    def _log(self, text):
+        pass
+
+    def _dispatch(self, fn):
+        pass
+
+
+_over13 = {"GARMIN_CAPABILITY_SCAN": "1", "GARMIN_BODY_BATTERY_REPAIR": "1", "GARMIN_SYNC_DATES": "2025-01-01"}
+for _how13 in ("ok", "error", "exit"):
+    _out13 = _TMPDIR / f"fake13_{_how13}.txt"
+    _me13 = _Self13()
+    with _patch13.dict(_os13.environ, {"FAKE13_OUT": str(_out13), "FAKE13_HOW": _how13, "GARMIN_SYNC_DATES": "before"}), \
+            _patch13.object(standalone, "script_path", return_value=_script13), \
+            _patch13.object(standalone.threading, "Thread", _Now13):
+        _os13.environ.pop("GARMIN_CAPABILITY_SCAN", None)
+        _os13.environ.pop("GARMIN_BODY_BATTERY_REPAIR", None)
+        standalone.GarminApp._run(_me13, "fake_run_13.py", env_overrides=dict(_over13))
+        _after13 = {k: _os13.environ.get(k) for k in _over13}
+        standalone.GarminApp._run(_me13, "fake_run_13.py")          # the next run, without overrides
+    _lines13 = _out13.read_text(encoding="utf-8").splitlines()
+    check(f"13 [{_how13}] the run itself sees its overrides", _lines13[0] == "1|1|2025-01-01")
+    check(f"13 [{_how13}] after the run a variable that was not there is gone and one that was there has its value again",
+          _after13 == {"GARMIN_CAPABILITY_SCAN": None, "GARMIN_BODY_BATTERY_REPAIR": None, "GARMIN_SYNC_DATES": "before"})
+    check(f"13 [{_how13}] the next run sees nothing of them (no second scan, no repair without a new yes)",
+          _lines13[1] == "None|None|before")
+    check(f"13 [{_how13}] the environment is put back before the app counts as free again",
+          _me13.at_end[0] == {"GARMIN_CAPABILITY_SCAN": None, "GARMIN_BODY_BATTERY_REPAIR": None, "GARMIN_SYNC_DATES": "before"})
+
 # ── Cleanup ────────────────────────────────────────────────────────────────────
 shutil.rmtree(_TMPDIR, ignore_errors=True)
 

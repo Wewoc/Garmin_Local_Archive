@@ -4875,6 +4875,130 @@ with _isolated_log_env("main15pr3") as _b:
     check("4u main prediction repair end to end: one safety copy of raw/ and the log was made first",
           len(list((_b / "backup" / "migration").glob("migration_*.zip"))) == 1)
 
+# -- Body Battery repair (v1.7.9.7) — BODY-BATTERY-REPAIR v1.7.9.7 — removable -----------------------------------------
+_BB_OK15 = {"ok": 1, "failed": 0, "differs": [], "skipped": 0, "unusable": [], "items": [],
+            "safety_copy": "migration_x.zip", "stopped": False}
+_BB_ON15 = {"GARMIN_BODY_BATTERY_REPAIR": "1"}
+_BB_AGG = {"bodyBatteryHighestValue": 88, "bodyBatteryLowestValue": 23, "bodyBatteryMostRecentValue": 61}
+
+
+def _bb15(result=None, bb_err=None, **kw):
+    """main() once with garmin_repair_body_battery.repair_body_battery mocked. Returns (main result, log recorder, mock)."""
+    with patch("garmin_repair_body_battery.repair_body_battery",
+               return_value=_BB_OK15 if result is None else result, side_effect=bb_err) as _m:
+        out, rec = _m15(**kw)
+    return out, rec, _m
+
+
+with _isolated_log_env("main15bb") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    _day_file15(_SYNC1)
+    _log15([{"date": "2024-05-01", **_API15}])
+    with _cfg_values(SYNC_DATES=[_SYNC1], REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0):
+        _res = {}
+        for _val in ("1", "0", "2", "", "true", None):
+            _, _rec, _m = _bb15(env={"GARMIN_BODY_BATTERY_REPAIR": _val} if _val is not None else {})
+            _res[_val] = _m.call_count
+        check("4u main body battery repair: GARMIN_BODY_BATTERY_REPAIR=1 (and only that value) starts the repair",
+              _res == {"1": 1, "0": 0, "2": 0, "": 0, "true": 0, None: 0})
+        _, _rec, _m = _bb15(env=_BB_ON15)
+        check("4u main body battery repair: the stop check and the quality log of the run are handed over",
+              set(_m.call_args.kwargs) == {"should_stop", "quality_data"}
+              and _m.call_args.kwargs["should_stop"] is _col5._is_stopped
+              and isinstance(_m.call_args.kwargs["quality_data"], dict) and "days" in _m.call_args.kwargs["quality_data"])
+
+        (_code, _exc, _f, _), _rec, _m = _bb15(env=_BB_ON15, login=None)
+        (_code2, _exc2, _f2, _), _rec2, _m2 = _bb15(env=_BB_ON15, login_error=_col5.api.GarminLoginError("nope"))
+        check("4u main body battery repair: runs before the login — a cancelled login does not stop it, a login error "
+              "does not stop it and the run still exits with 1",
+              _code is None and _exc is None and _m.call_count == 1 and _code2 == 1 and _m2.call_count == 1)
+
+        _order = []
+        with patch.object(_col5, "_run_backup_refresh", side_effect=lambda: _order.append("backup")), \
+             patch("garmin_repair_predictions.repair_predictions",
+                   side_effect=lambda **kw: (_order.append("predictions"), _PR_OK15)[1]), \
+             patch("garmin_repair_body_battery.repair_body_battery",
+                   side_effect=lambda **kw: (_order.append("body_battery"), _BB_OK15)[1]):
+            _m15(env={**_PR_ON15, **_BB_ON15})
+        check("4u main body battery repair: runs after the backup refresh and after the prediction repair (step 3i-2)",
+              _order == ["backup", "predictions", "body_battery"])
+
+        with patch.dict(sys.modules, {"garmin_repair_body_battery": None}):
+            (_code, _exc, _f, _), _rec = _m15(env=_BB_ON15)
+        check("4u main body battery repair: a missing module (the repair was removed) is a warning, the run goes on",
+              _code is None and _exc is None
+              and any(m.startswith("  Body Battery repair skipped:") for m in _rec.msgs("warning")))
+
+        _, _rec, _m = _bb15(result={**_BB_OK15, "ok": 0, "failed": 2, "reason": "disk full"}, env=_BB_ON15)
+        _, _rec0, _m0 = _bb15(env=_BB_ON15)
+        check("4u main body battery repair: a refused write is warned about with its count and reason, a clean run adds no "
+              "warning",
+              any("Body Battery repair: 2 problem(s) (disk full)" in m
+                  and "days whose summary was not written are offered again" in m for m in _rec.msgs("warning"))
+              and not any("Body Battery repair" in m for m in _rec0.msgs("warning")))
+
+        with patch.object(_jimp, "run_aggregates_import", return_value={"ok": True}):
+            (_code, _exc, _f, _), _rec, _m = _bb15(env={"GARMIN_IMPORT_PATH": "ignored", **_BB_ON15})
+        check("4u main body battery repair: the import mode returns before it — no repair",
+              _code == 0 and not _m.called)
+
+        (_code, _exc, _f, _), _rec, _m = _bb15(bb_err=OSError("boom"), env=_BB_ON15)
+        check("4u main body battery repair: an error in the repair is a warning, the run goes on",
+              _code is None and _exc is None and _m.call_count == 1
+              and "  Body Battery repair skipped: boom" in _rec.msgs("warning"))
+
+with _isolated_log_env("main15bb2") as _b:
+    cfg.SUMMARY_DIR = _b / "summary"
+    with _cfg_values(SYNC_DATES=[_SYNC1], REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0):
+        _seen_in, _seen_after, _env_after = [], {}, []
+
+        def _bb_env(**kw):
+            _seen_in.append(os.environ.get("GARMIN_BODY_BATTERY_REPAIR"))
+            return _BB_OK15
+
+        def _fetch_bb_env(client, date_str, extra_endpoints=None):
+            _env_after.append(os.environ.get("GARMIN_BODY_BATTERY_REPAIR"))
+            return _day_raw(date_str, "high"), []
+
+        for _val in ("1", "0"):
+            with _isolated_log_env(f"main15bb2_{_val}") as _b2:
+                cfg.SUMMARY_DIR = _b2 / "summary"
+                _env_after.clear()
+                with patch("garmin_repair_body_battery.repair_body_battery", side_effect=_bb_env):
+                    _m15(env={"GARMIN_BODY_BATTERY_REPAIR": _val}, fetch=_fetch_bb_env)
+                _seen_after[_val] = list(_env_after)
+        check("4u main body battery repair: the variable is removed as soon as it is read — before the repair runs and for "
+              "every value, so a later run in the same process (T3) is not triggered again",
+              _seen_in == [None] and _seen_after == {"1": [None], "0": [None]})
+
+# body battery repair end to end: the real repair on the run's own quality log, then a later save of that log
+with _isolated_log_env("main15bb3") as _b:
+    import garmin_normalizer as _bb_norm
+    cfg.SUMMARY_DIR = _b / "summary"
+    _bb_day = "2024-04-02"
+    _bb_raw = {"date": _bb_day, "user_summary": {"totalSteps": 8000, **_BB_AGG}}
+    cfg.RAW_DIR.mkdir(parents=True, exist_ok=True)
+    cfg.SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+    (cfg.RAW_DIR / f"garmin_raw_{_bb_day}.json").write_text(json.dumps(_bb_raw), encoding="utf-8")
+    (cfg.SUMMARY_DIR / f"garmin_{_bb_day}.json").write_text(
+        json.dumps(_bb_norm.summarize({"date": _bb_day, "user_summary": {"totalSteps": 8000}})), encoding="utf-8")
+    _log15([{"date": _bb_day, **_API15, "last_checked": "2024-01-01", "fields": {}}])
+    with _cfg_values(SYNC_DATES=[_SYNC1], REFRESH_FAILED=False, MAX_DAYS_PER_SESSION=0,
+                     MIGRATION_BACKUP_DIR=_b / "backup" / "migration"):
+        (_code, _exc, _f, _), _rec = _m15(env=_BB_ON15)
+        _q = _qdays()
+    _bb_sum = json.loads((cfg.SUMMARY_DIR / f"garmin_{_bb_day}.json").read_text(encoding="utf-8"))
+    check("4u main body battery repair end to end: the real repair fills the three values of the summary; the raw file stays",
+          (_bb_sum["stress"]["body_battery_max"], _bb_sum["stress"]["body_battery_min"],
+           _bb_sum["stress"]["body_battery_end"]) == (88, 23, 61)
+          and json.loads((cfg.RAW_DIR / f"garmin_raw_{_bb_day}.json").read_text(encoding="utf-8")) == _bb_raw)
+    check("4u main body battery repair end to end: the run went on, and its own later save does not take last_checked "
+          "back (the log of the run was handed to the repair)",
+          _code is None and _exc is None and _f.called and "2024-05-01" in _q
+          and _q[_bb_day]["last_checked"] == date.today().isoformat())
+    check("4u main body battery repair end to end: one safety copy of summary/ and the log was made first",
+          len(list((_b / "backup" / "migration").glob("migration_*.zip"))) == 1)
+
 # -- prediction catch-up (v1.7.6.11.2) — PREDICTION-CATCHUP v1.7.6.11.2 — removable -------------------------------------
 _PC_OK15 = {"filled": 3, "given_up": 2, "calls": 1, "failed": 0, "missing": 5, "kept": 1, "foreign": [], "given_up_before": 0,
             "differs": [], "safety_copy": "migration_x.zip", "stopped": False}

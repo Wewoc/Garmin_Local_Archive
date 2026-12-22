@@ -937,7 +937,7 @@ T. **Export Scan (v1.7.7, removable).** The window that shows what the user's ex
 U. **Personal API (v1.7.9.2 to v1.7.9.7).** No test talks to Garmin or to the real Windows Credential Manager: the session of `PersonalApi` is a fake and `keyring` an in-memory stand-in (any use of the real one fails the test). Every file goes to a temporary folder (`gla_testenv.py`); keys and tokens in the tests are sentinel strings that are searched for in files, log records and error texts.
 - `test_personal_key.py` — the key file and its Credential Manager entry (round trip, the AES secret reused and never replaced, rollback when the entry cannot be saved, every failure as `(None, text)` without the key, expiry and the one-week warning, `clear_key`, registration with `garmin_redact`), the module-level imports, and that the key and the key file are in no mirror, backup, metadata map or log (sections 8, 10 and 11, the last with a real Personal backup and a real mirror run).
 - `test_personal_api.py` — the endpoint table and constants, the exception classes, key handling, token exchange and renewal, the data calls, `connect()` mandatory, 401 and 404 at the token exchange, HTTP 429 and latching, 401 on a data call, request spacing, the call budget, answers of the wrong type, root-logger handlers registered before the key, and `test_connection`.
-- `test_personal_adapter.py` — `build_raw` for a whole day, every row of `MAPPING`, the day selection in `dailysummaries_v2`, the input left unchanged, wrong types, `device_ids`, end to end through the normalizer, the summary and the validator, and that the module is pure.
+- `test_personal_adapter.py` — `build_raw` for a whole day, every row of `MAPPING` and of `TEXT_MAPPING` (v1.7.9.7: the follower rule, the texts, the quality label of a day with only texts), the day selection in `dailysummaries_v2`, the input left unchanged, wrong types, `device_ids`, end to end through the normalizer, the summary and the validator, and that the module is pure.
 - `test_personal_day.py` — `fetch_answers` and `process_day`: the endpoint list held against the adapter, a stored day and its counter, a clear empty answer counted and given up once at the limit, failed endpoints, a refused day, a counter that cannot be written, a stop error without a trace, no value in a result or a log line, and the real `PersonalApi` on a fake session.
 - `test_personal_run.py` — `select_days`: span and order, the three rules, the give-up filter before the budget, the loud argument contract, the end of the range, and with the store and its counters.
 - `test_personal_finish.py` — `day_files`, `log_is_usable`, `apply_personal` (a pure Personal day gets summary, entry and mark; what exists stays; a day that cannot be completed; input and the rest of the archive; the catch-up of a missing mark, `caught_up`) and the parity with `garmin_writer._usable_personal`.
@@ -1129,6 +1129,31 @@ the docstring of the module):
 
 What stays when it is removed: `garmin_quality.record_field_given_up()` (generic, its tests in `tests/test_quality.py`) and the marks already written
 (`field_backfill_attempts["race_predictions"]`, read only by the field-backfill filters).
+
+### The Body Battery repair and its safety copy (v1.7.9.7, removable)
+
+For some months the API answers without a Body Battery series, so the three day values were only in the day aggregates of `raw/`;
+`garmin_repair_body_battery.py` fills them into `summary/`. Before it writes,
+`garmin_migration_snapshot.create_snapshot(stores=("summary", "quality_log"))` copies `summary/` and the quality log to
+`backup/migration/migration_YYYY-MM-DD_HHMMSS.zip`; without a checked copy nothing is written, and no copy is made when no day will be
+written. Way back: close the app, then `python support-tools/archive-maintenance/restore_migration_snapshot.py <name>` (`--list` and
+`--dry-run <name>` first). It puts back every file of the copy that differs, also summaries that a later sync has changed.
+
+**Removal list** — everything that belongs to the repair carries the marker `BODY-BATTERY-REPAIR v1.7.9.7` (grep for it; the same list
+is in the docstring of the module):
+1. `garmin/garmin_repair_body_battery.py` and `tests/test_repair_body_battery.py`.
+2. `compiler/build_manifest.py` — the file list entry and the `SCRIPT_SIGNATURES_BASE` entry.
+3. `run_tests.ps1` and `tests/conftest.py` — the test file entry.
+4. `garmin/garmin_collector.py` — the section "Body Battery repair" (`_run_body_battery_repair()`) and step 3i-2 in `main()`, with its
+   tests in `tests/test_collector.py`.
+5. `app/panel_archive.py::_check_body_battery_repair()`, the lines in `app/outputs/sync.py::run_collector()`, the variable name in
+   `app/garmin_app_controller.py`; `tests/test_qt_app.py::TestBodyBatteryRepairHooks` and the mock lines of the sync tests.
+6. `scheduler/daily_update.py` — `_check_body_battery_repair()` and step 4e-2; the hint in `tests/test_daily_update.py`; the entry in
+   the check lists of `tests/test_static.py` (sections 7n and 7o).
+7. Docs — the sections of this repair in the reference, maintenance and user documents. `CHANGELOG.md` stays as history.
+
+What stays when it is removed: the aggregate fallback of `garmin_normalizer.summarize()`, `garmin_writer.write_summary_only()`,
+`garmin_quality.touch_last_checked()` and the restore of the run overrides in `garmin_app_standalone.py`.
 
 ### The catch-up decision and the give-up counter (v1.7.9.0, K1)
 

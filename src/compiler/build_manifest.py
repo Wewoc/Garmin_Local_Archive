@@ -147,6 +147,7 @@ SHARED_SCRIPTS = [
     "garmin/garmin_repair_devices.py",     # DEVICE-REPAIR v1.7.6.9 — removable
     "garmin/garmin_repair_predictions.py", # PREDICTION-REPAIR v1.7.6.10 — removable
     "garmin/garmin_catchup_predictions.py", # PREDICTION-CATCHUP v1.7.6.11.2 — removable
+    "garmin/garmin_repair_body_battery.py", # BODY-BATTERY-REPAIR v1.7.9.7 — removable
     "garmin/garmin_export_scan.py",        # EXPORT-SCAN v1.7.7 — removable
     "garmin/garmin_export_scan_fit.py",    # EXPORT-SCAN v1.7.7 — removable
     "garmin/garmin_export_scan_day.py",    # EXPORT-SCAN v1.7.7 — removable
@@ -405,6 +406,7 @@ SCRIPT_SIGNATURES_BASE = {
     "garmin/garmin_repair_devices.py": ["def find_candidates", "def repair_devices"],  # DEVICE-REPAIR v1.7.6.9 — removable
     "garmin/garmin_repair_predictions.py": ["def find_candidates", "def repair_predictions"],  # PREDICTION-REPAIR v1.7.6.10 — removable
     "garmin/garmin_catchup_predictions.py": ["def find_candidates", "def catch_up"],  # PREDICTION-CATCHUP v1.7.6.11.2 — removable
+    "garmin/garmin_repair_body_battery.py": ["def find_candidates", "def repair_body_battery"],  # BODY-BATTERY-REPAIR v1.7.9.7 — removable
     "garmin/garmin_export_scan.py": ["def scan", "def scan_field", "def read_values", "def read_rows", "def values_supported", "def read_windows", "def format_report", "def write_report", "def classify"],  # EXPORT-SCAN v1.7.7 — removable
     "garmin/garmin_export_scan_fit.py": ["def scan_fit"],  # EXPORT-SCAN v1.7.7 — removable
     "garmin/garmin_export_scan_day.py": ["def prepare", "def read_day", "def candidates"],  # EXPORT-SCAN v1.7.7 — removable

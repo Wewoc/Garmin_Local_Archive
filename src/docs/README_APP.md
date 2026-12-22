@@ -149,7 +149,7 @@ Click **Save Settings** — settings are remembered between sessions.
 - **One run at a time:** a second Personal run, or a Force-Refetch commit while a run is going, does nothing and says so (the lock `personal/personal_run.lock`).
 - **Session logs:** every Personal run writes its own log in `log/recent/` (prefix `garmin_personal`, the Force-Refetch `personal_force`); after a failed or incomplete run a copy stays in `log/fail/`.
 - **While a sync or another run is going**, the key mask answers "Another operation is still running; please wait." and does nothing, so a running job is not disturbed.
-- **Update Live, the connection test of variant A, the background timer and the Capability Scan** do not start in variant B; each writes one line to the log.
+- **Update Live, the connection test of variant A, the background timer and the Capability Scan** do not start in variant B; each writes one line to the log. The Live Tracking page therefore has no values for today.
 - **The key is personal:** use it only with your own tools and never give it away.
 
 ---

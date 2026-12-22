@@ -405,9 +405,12 @@ detail that goes stale the next time a field is added.
 
 *(v1.7.9.7)* The tools and the field registry are the same in both variants. In variant B some fields stay empty because the Personal API does not deliver or the adapter does not take over the source (full table with origin: README.md, section "Personal API (variant B, source code only)"):
 
-- **Curves:** `stress_series`, `respiration_series`, `steps_series` (no curve; the day values `stress_avg`, `steps_total` and `steps_goal` arrive). `heart_rate_series`, `spo2_series`, `body_battery_series` only for days up to 123 days old.
+- **Curves:** `stress_series`, `respiration_series`, `steps_series` (no curve; the day values `stress_avg`, `steps_total` and `steps_goal` arrive) and `body_battery_series` (no curve: the Personal day holds only the day report). `heart_rate_series` and `spo2_series` only for days up to 123 days old.
 - **Training:** `training_status`, `training_load_7d`, `readiness_score`, `readiness_level`, `readiness_feedback`, `endurance_score`, `hill_score`.
-- **Day values not taken over:** `floors_climbed`, `distance`.
+- **Day values not taken over:** `floors_climbed` and `distance`.
+- **Only after a new fetch:** `body_battery_max`, `body_battery_min`, `body_battery_end`, `body_battery_level`, `body_battery_level_end_of_day` and `stress_qualifier` come from the day entry of the Personal API (the three numbers only next to another number of the day). A day stored before this version has them empty until a Force-Refetch fetches it again.
+- **Not delivered:** `breathing_disruption` (not in the sleep answer); `acwr_status` belongs to the training status.
+- **Different definition:** `stress_avg` and `stress_max` are the day values Garmin reports in variant B; variant A computes them from the stress curve (README.md, same section).
 - **No processed health field in either variant:** race predictions and the sleep movement series.
 
 A query for one of these fields returns the empty values of the field as usual; there is no extra marker for variant B in the answer yet. Origin: the field names come from `maps/garmin_health_map.py`, what B does not deliver from `garmin_personal_adapter.py` (measured on one account, README.md).

@@ -291,7 +291,9 @@ class GarminApp(_GarminAppBase):
 
         Loads the script as a module and calls its main() in a background thread.
         stdout, stderr, and the root logger are redirected to _log_queue.
-        Original streams are restored after the module finishes.
+        Original streams are restored after the module finishes, and so is every
+        variable of env_overrides: it holds for this run only (T1/T2 give it to a
+        subprocess), so a yes, a scan or an import is not repeated by the next run.
         """
         path = script_path(script_name)
         if not path.exists():
@@ -344,6 +346,7 @@ class GarminApp(_GarminAppBase):
                         logging.INFO))
 
             success = False
+            previous = {k: os.environ.get(k) for k in (env_overrides or {})}
             try:
                 env_dict = self._build_env_dict(s, refresh_failed=refresh_failed)
                 env_dict["GARMIN_SESSION_LOG_PREFIX"] = log_prefix
@@ -381,6 +384,11 @@ class GarminApp(_GarminAppBase):
                 sys.stderr           = old_stderr
                 root_logger.handlers = old_handlers
                 root_logger.setLevel(old_level)
+                for k, v in previous.items():       # before _running: the next run must not lose its own
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
                 self._running = False
                 if enable_stop:

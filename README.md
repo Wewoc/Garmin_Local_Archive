@@ -160,15 +160,20 @@ Garmin offers an official Personal API next to the library the app uses today. *
 
 | Metric | In variant B | What stays empty |
 |---|---|---|
-| Training status, training readiness | not in the answers of the Personal API | AI-tool fields `training_status`, `training_load_7d`, `readiness_score`, `readiness_level`, `readiness_feedback` |
+| Training status, training readiness | not in the answers of the Personal API | AI-tool fields `training_status`, `training_load_7d`, `readiness_score`, `readiness_level`, `readiness_feedback` and the alert field `acwr_status` |
 | Endurance score, hill score | not taken over in this version | AI-tool fields `endurance_score`, `hill_score` |
 | Race predictions | not delivered; nothing is stored | no race predictions in the archive |
 | Stress curve, breathing curve, 15-minute steps | only the day totals arrive (average and maximum stress, step total, step goal) | the curves `stress_series`, `respiration_series`, `steps_series`: Timeseries, Heatmaps, Live Tracking, Explorer and Sleep & Recovery show no line for them |
 | Sleep movement | sleep arrives without the movement series (the highest and lowest breathing value come with it) | nothing in the dashboards or AI tools uses the movement series |
-| Heart-rate, HRV, SpO2 and body-battery curves | only up to an age of 123 days | no curve for older days; after a pause of more than 123 days the curve of the missed days cannot be fetched any more |
+| Heart-rate and SpO2 curves | only up to an age of 123 days (the day answers for HRV and Body Battery too) | no curve for older days; after a pause of more than 123 days the curve of the missed days cannot be fetched any more |
+| Body-battery curve | none: the Personal day holds only the day report (about six change points), not the 3-minute series | `body_battery_series` stays empty at every age (Heatmap, Live Tracking, Timeseries, Explorer, Sleep & Recovery) |
 | Floors climbed, distance | not taken over: the Personal values matched variant A on only 7 of 19 days for floors and on 17 of 19 days for distance | AI-tool fields `floors_climbed`, `distance` |
+| Body Battery day values and levels, stress rating | the day entry of the Personal API holds the lowest, highest and latest Body Battery value, the two level events and the stress rating; the three values arrive as numbers only next to another number of the day (a day that holds nothing else stays without data), the two levels and the stress rating arrive as text; measured on 28 days of one account (2026-12-21): highest and lowest equal to variant A on 28 days, latest on 27 (within 1 on 28) | nothing for a day fetched with this version; a day stored before has `body_battery_max`, `body_battery_min`, `body_battery_end`, `body_battery_level`, `body_battery_level_end_of_day` and `stress_qualifier` empty until a Force-Refetch fetches it again (the curve stays empty, see the row above) |
+| Stress average and maximum | both come from the day values Garmin reports (the average matched the Garmin Connect screen on the one day checked); the daily summary of variant A computes them from the day's stress curve instead | nothing stays empty; on 28 days of one account the variant A values were lower by a median of 1.4 (average) and 6.5 (maximum), so an archive that starts with variant A and continues with variant B shows a step there |
+| Breathing disruption | not in the sleep answer of the Personal API (absent on all 60 days of one account) | AI-tool field `breathing_disruption` |
+| Live data (Update Live, Live Tracking) | no live snapshot: the Update Live button starts nothing and `garmin_data/live/live.json` is never written | the Live Tracking page shows dashes for today (Body Battery, heart rate, steps, stress) and, for last night, the line "No live snapshot for last night yet — showing archived data."; the rest of the page reads the archive |
 
-Steps, step goal, calories, intensity minutes, resting heart rate and the average and maximum stress arrived with the same values as in variant A on all 19 days compared. **Source:** counts and names measured by the maintainer on one account on 2026-12-04 (19 days, not every value); other accounts can differ. What is "not taken over" is read from the code (`garmin_personal_adapter.py`). How a Garmin export you import fills these gaps, and how every dashboard looks with a Personal-only archive, has not been checked with real data yet.
+Steps, step goal, calories, intensity minutes and resting heart rate arrived with the same values as in variant A on all 19 days compared; the raw average and maximum stress values were equal too (the stress row above says what the daily summary does with them). **Source:** counts and names measured by the maintainer on one account on 2026-12-04 (19 days, not every value); other accounts can differ. What is "not taken over" is read from the code (`garmin_personal_adapter.py`). How a Garmin export you import fills these gaps has not been checked with real data yet. Some dashboards were looked at with a Personal-only archive of one account: the tabs of metrics that variant B does not deliver stay empty.
 
 ---
 
@@ -200,7 +205,7 @@ The built-in dashboards cover roughly 90% of what most users are looking for —
 <img src="src/screenshots/dashboard_mobile_landscape.jpg" width="800" alt="Garmin Health Analysis Dashboard">
 <br><sub>Analysis dashboard mobile version — daily values vs 90-day personal baseline vs age/fitness-adjusted reference ranges.</sub>
 
-**Live Tracking** — a separate, always-current view: today's progression (Body Battery, Heart Rate, Steps, Stress) plus last night's sleep summary, refreshed automatically after every sync and on demand via an "Update Live" button in the Home tab. Not part of the Create Dashboards selection above — it has its own trigger, by design.
+**Live Tracking** — a separate, always-current view: today's progression (Body Battery, Heart Rate, Steps, Stress) plus last night's sleep summary, refreshed automatically after every sync and on demand via an "Update Live" button in the Home tab. Not part of the Create Dashboards selection above — it has its own trigger, by design. In variant B there is no live snapshot (see the table in the section "Personal API (variant B, source code only)").
 
 ---
 

@@ -35,6 +35,14 @@ What is taken over (key of the raw day <- source):
                      shape the bulk import builds in garmin_import.parse_day.
 A key is set only when its source has the expected type; a key without a source is absent.
 
+Three texts of the same entry go into user_summary through the table TEXT_MAPPING (v1.7.9.7, P6.10b B1):
+the two body-battery levels (the event of the evening and the event at the end of the day) and the
+stress qualifier. A text counts only when it is made of the letters A to Z and "_" (1 to 32 characters;
+the old path takes any non-empty text, this one is stricter on purpose) and it is written in capitals,
+the form of the old path (the Personal API delivers it in lower case). A text is taken only into a
+section that already holds a number: a text alone never makes a day count as having data (the quality
+label stays as it was). stats is a deep copy of user_summary, nested dicts included.
+
 Known differences / not mapped (measured by the maintainer on 2026-12-04 on 19 days, counts only):
   - Not set at all: respiration, steps, the stress and step curves, training_status,
     training_readiness, race_predictions, and in user_summary floorsAscended,
@@ -49,6 +57,11 @@ Known differences / not mapped (measured by the maintainer on 2026-12-04 on 19 d
   - SpO2 has four more names and a list in an hourly grid (monitoringEnvironmentValues).
   - Body battery arrives as pairs [timestamp, value], not as triples [timestamp, status, value].
     The quality level of a Personal day is decided by later blocks (P2/P3), not by this adapter.
+  - The Body Battery day values (bodyBattery.maxValue, minValue and latestValue) are taken over under the names
+    of the old path (user_summary.bodyBatteryHighestValue, bodyBatteryLowestValue, bodyBatteryMostRecentValue,
+    v1.7.9.7, P6.10b B2). A Personal day has no 3-minute series, so garmin_normalizer.summarize uses them for
+    body_battery_max, body_battery_min and body_battery_end. They count only next to another number of
+    user_summary (_FOLLOWERS): a day that holds nothing else is not made a day with data by them.
   - The day series (heart rate, HRV, SpO2, body battery) exist only up to an age of 123 days.
 
 device_ids() collects the device ids the answers name: the activity events of the body battery in
@@ -77,9 +90,33 @@ MAPPING = (
     ("user_summary.moderateIntensityMinutes", "intensityMinutes.moderate"),
     ("user_summary.vigorousIntensityMinutes", "intensityMinutes.vigorous"),
     ("user_summary.restingHeartRate",         "heartRate.restingValue"),
+    ("user_summary.bodyBatteryHighestValue",    "bodyBattery.maxValue"),
+    ("user_summary.bodyBatteryLowestValue",     "bodyBattery.minValue"),
+    ("user_summary.bodyBatteryMostRecentValue", "bodyBattery.latestValue"),
     ("stress.averageStressLevel",             "stress.avgLevel"),
     ("stress.maxStressLevel",                 "stress.maxLevel"),
 )
+
+# Rows of MAPPING that count only next to another number of their section (v1.7.9.7, P6.10b B2): they describe the day,
+# but a day that holds nothing else must not become a day with data (the quality label and the writability of the
+# day would change, as they would for a text alone, see TEXT_MAPPING).
+_FOLLOWERS = (
+    "user_summary.bodyBatteryHighestValue",
+    "user_summary.bodyBatteryLowestValue",
+    "user_summary.bodyBatteryMostRecentValue",
+)
+
+# ── Texts: target (section.path) <- source path inside one entry of dailysummaries_v2 (v1.7.9.7, P6.10b B1) ─
+# Read by build_raw() like MAPPING, but the value is a text. The part before the first dot of the target is the
+# section of the raw day, the rest a nested path inside it ("a.b" is {"a": {"b": value}}), the form of the old
+# path. A text counts only through _text(): the letters A to Z and "_", 1 to _TEXT_MAX characters, in capitals.
+TEXT_MAPPING = (
+    ("user_summary.bodyBatteryDynamicFeedbackEvent.bodyBatteryLevel",         "bodyBattery.dynamicFeedbackEvent.bodyBatteryLevel"),
+    ("user_summary.endOfDayBodyBatteryDynamicFeedbackEvent.bodyBatteryLevel", "bodyBattery.endOfDayDynamicFeedbackEvent.bodyBatteryLevel"),
+    ("user_summary.stressQualifier",                                          "stress.qualifier"),
+)
+_TEXT_MAX = 32
+_TEXT_FORM = re.compile(r"[A-Za-z_]+")
 
 # ── Fixed texts (no value of the arguments ever goes into an error) ──────────────────────────────
 _TXT_BAD_DAY       = "a day (datetime.date or text YYYY-MM-DD) is required"
@@ -120,6 +157,13 @@ def _is_number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def _text(value):
+    """The text in capitals when `value` is a str made of the letters A to Z and "_" (1 to _TEXT_MAX characters), else None."""
+    if isinstance(value, str) and len(value) <= _TEXT_MAX and _TEXT_FORM.fullmatch(value):
+        return value.upper()
+    return None
+
+
 def _dig(entry, path: str):
     """The value at the dotted path inside nested dicts, or None when any step is missing or no dict."""
     for key in path.split("."):
@@ -127,6 +171,13 @@ def _dig(entry, path: str):
             return None
         entry = entry.get(key)
     return entry
+
+
+def _put(out: dict, parts: list, value) -> None:
+    """Set `value` at the nested path `parts` inside `out` ({"a": {"b": value}} for ["a", "b"]); missing dicts on the way are created."""
+    for key in parts[:-1]:
+        out = out.setdefault(key, {})
+    out[parts[-1]] = value
 
 
 def _day_entry(response, day: str):
@@ -141,13 +192,35 @@ def _day_entry(response, day: str):
 
 
 def _mapped(entry) -> dict:
-    """{section: {name: value}} for the rows of MAPPING whose source in `entry` is a number; sections without a value are left out."""
+    """
+    {section: {name: value}} for the rows of MAPPING whose source in `entry` is a number; sections without a value are left out.
+    A row of _FOLLOWERS counts only when its section already holds a number of another row.
+    """
     out: dict = {}
+    later: list = []
     for target, source in MAPPING:
         section, name = target.split(".", 1)
         value = _dig(entry, source)
-        if _is_number(value):
+        if not _is_number(value):
+            continue
+        if target in _FOLLOWERS:
+            later.append((section, name, value))
+        else:
             out.setdefault(section, {})[name] = value
+    for section, name, value in later:
+        if out.get(section):
+            out[section][name] = value
+    return out
+
+
+def _mapped_texts(entry) -> dict:
+    """{section: {nested}} for the rows of TEXT_MAPPING whose source in `entry` is a valid text (see _text); sections without a value are left out."""
+    out: dict = {}
+    for target, source in TEXT_MAPPING:
+        section, path = target.split(".", 1)
+        value = _text(_dig(entry, source))
+        if value is not None:
+            _put(out.setdefault(section, {}), path.split("."), value)
     return out
 
 
@@ -194,9 +267,12 @@ def build_raw(day, responses) -> dict:
     entry = _day_entry(data.get("dailysummaries_v2"), day_str)
     if entry is not None:
         mapped = _mapped(entry)
+        for section, values in _mapped_texts(entry).items():
+            if mapped.get(section):  # a text alone never makes a section (the quality label would change)
+                mapped[section].update(values)
         if mapped.get("user_summary"):
             raw["user_summary"] = mapped["user_summary"]
-            raw["stats"] = dict(mapped["user_summary"])
+            raw["stats"] = copy.deepcopy(mapped["user_summary"])
         if mapped.get("stress"):
             raw["stress"] = mapped["stress"]
     return raw

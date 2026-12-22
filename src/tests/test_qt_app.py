@@ -4720,6 +4720,7 @@ class TestRestingHrRepairHooks:
         app._panel_archive._check_resting_hr_repair.return_value = repair
         app._panel_archive._check_device_repair.return_value = False          # v1.7.6.9: not asked / declined
         app._panel_archive._check_prediction_repair.return_value = False      # v1.7.6.10: not asked / declined
+        app._panel_archive._check_body_battery_repair.return_value = False   # v1.7.9.7: not asked
         app._panel_archive._check_prediction_catchup.return_value = False      # v1.7.6.11.2: not asked / declined
         app._panel_archive._check_track_migration.return_value = None      # v1.7.6.3: not asked / declined
         app._panel_archive._check_bulk_rebuild.return_value = None         # v1.7.6.5: not asked / declined
@@ -4865,6 +4866,7 @@ class TestTrackMigrationHooks:
         app._panel_archive._check_resting_hr_repair.return_value = repair
         app._panel_archive._check_device_repair.return_value = False          # v1.7.6.9: not asked / declined
         app._panel_archive._check_prediction_repair.return_value = False      # v1.7.6.10: not asked / declined
+        app._panel_archive._check_body_battery_repair.return_value = False   # v1.7.9.7: not asked
         app._panel_archive._check_prediction_catchup.return_value = False      # v1.7.6.11.2: not asked / declined
         app._panel_archive._check_track_migration.return_value = track
         app._panel_archive._check_bulk_rebuild.return_value = None         # v1.7.6.5: not asked / declined
@@ -5044,6 +5046,7 @@ class TestBulkRebuildHooks:
         app._panel_archive._check_resting_hr_repair.return_value = repair
         app._panel_archive._check_device_repair.return_value = False          # v1.7.6.9: not asked / declined
         app._panel_archive._check_prediction_repair.return_value = False      # v1.7.6.10: not asked / declined
+        app._panel_archive._check_body_battery_repair.return_value = False   # v1.7.9.7: not asked
         app._panel_archive._check_prediction_catchup.return_value = False      # v1.7.6.11.2: not asked / declined
         app._panel_archive._check_track_migration.return_value = track
         app._panel_archive._check_bulk_rebuild.return_value = rebuild
@@ -5734,6 +5737,7 @@ class TestDeviceRepairHooks:
         app._panel_archive._check_resting_hr_repair.return_value = False
         app._panel_archive._check_device_repair.return_value = repair
         app._panel_archive._check_prediction_repair.return_value = False
+        app._panel_archive._check_body_battery_repair.return_value = False   # v1.7.9.7: not asked
         app._panel_archive._check_prediction_catchup.return_value = False      # v1.7.6.11.2: not asked / declined
         app._panel_archive._check_track_migration.return_value = None
         app._panel_archive._check_bulk_rebuild.return_value = None
@@ -5847,11 +5851,129 @@ class TestPredictionRepairHooks:
         app._panel_archive._check_resting_hr_repair.return_value = False
         app._panel_archive._check_device_repair.return_value = False
         app._panel_archive._check_prediction_repair.return_value = repair
+        app._panel_archive._check_body_battery_repair.return_value = False   # v1.7.9.7: not asked
         app._panel_archive._check_prediction_catchup.return_value = False      # v1.7.6.11.2: not asked / declined
         app._panel_archive._check_track_migration.return_value = None
         app._panel_archive._check_bulk_rebuild.return_value = None
         _sync.run_collector(panel)
         app._panel_archive._check_prediction_repair.assert_called_once_with(base_dir=str(tmp_path))
+        assert app._run.call_args.kwargs["env_overrides"] == expected
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  BODY-BATTERY-REPAIR v1.7.9.7 — removable
+#  Popup of the Body Battery repair (panel_archive) and its trigger in sync.py
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TestBodyBatteryRepairHooks:
+
+    AGG = {"bodyBatteryHighestValue": 88, "bodyBatteryLowestValue": 23, "bodyBatteryMostRecentValue": 61}
+
+    @classmethod
+    def _archive(cls, base, days):
+        """days: {date: "lack" | "full" | "none"} — raw days with aggregates and the summary as before / after the fix."""
+        import json
+        import garmin_normalizer as normalizer
+        raw_dir, sum_dir = base / "garmin_data" / "raw", base / "garmin_data" / "summary"
+        raw_dir.mkdir(parents=True)
+        sum_dir.mkdir(parents=True)
+        for d, kind in days.items():
+            us = {"totalSteps": 7000}
+            raw = {"date": d, "user_summary": {**us, **({} if kind == "none" else cls.AGG)}}
+            (raw_dir / f"garmin_raw_{d}.json").write_text(json.dumps(raw), encoding="utf-8")
+            stored = normalizer.summarize(raw if kind == "full" else {"date": d, "user_summary": us})
+            (sum_dir / f"garmin_{d}.json").write_text(json.dumps(stored), encoding="utf-8")
+
+    @staticmethod
+    def _check(base):
+        from unittest.mock import MagicMock
+        from app.panel_archive import PanelArchive
+        return PanelArchive._check_body_battery_repair(MagicMock(), str(base))
+
+    def test_no_raw_folder_asks_nothing(self, tmp_path):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMessageBox
+        with patch.object(QMessageBox, "question") as q:
+            assert self._check(tmp_path) is False
+        q.assert_not_called()
+
+    def test_nothing_to_fill_asks_nothing(self, tmp_path):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMessageBox
+        self._archive(tmp_path, {"2025-06-01": "full", "2025-06-02": "none"})
+        with patch.object(QMessageBox, "question") as q:
+            assert self._check(tmp_path) is False
+        q.assert_not_called()
+
+    def test_confirmed_returns_true_and_names_the_number_and_the_safety_copy(self, tmp_path):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMessageBox
+        self._archive(tmp_path, {"2025-06-01": "lack", "2025-06-02": "lack", "2025-06-03": "full", "2025-06-04": "none"})
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes) as q:
+            assert self._check(tmp_path) is True
+        title, text = q.call_args.args[1], q.call_args.args[2]
+        assert title == "Body Battery — Backup Required"
+        assert "2 day(s) of your archive lack the Body Battery day values" in text
+        assert "Only summary/ of these days is written; raw/ stays" in text
+        assert "A safety copy of summary/ and the quality log is made first" in text and "another field" in text
+        assert "I have a backup" in text
+
+    def test_declined_returns_false(self, tmp_path):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMessageBox
+        self._archive(tmp_path, {"2025-06-01": "lack"})
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+            assert self._check(tmp_path) is False
+
+    def test_the_check_writes_nothing(self, tmp_path):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMessageBox
+        self._archive(tmp_path, {"2025-06-01": "lack", "2025-06-02": "full"})
+        before = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self._check(tmp_path)
+        assert {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+    def test_error_in_the_scan_asks_nothing(self, tmp_path):
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMessageBox
+        self._archive(tmp_path, {"2025-06-01": "lack"})
+        with patch("garmin_repair_body_battery.find_candidates", side_effect=RuntimeError("boom")), \
+                patch.object(QMessageBox, "question") as q:
+            assert self._check(tmp_path) is False
+        q.assert_not_called()
+
+    def test_the_scan_reads_the_folder_of_the_settings(self, tmp_path):
+        from unittest.mock import patch
+        self._archive(tmp_path, {"2025-06-01": "lack"})
+        with patch("garmin_repair_body_battery.find_candidates", return_value={"repairable": [], "unusable": []}) as fc:
+            self._check(tmp_path)
+        assert fc.call_args.kwargs == {"raw_dir": tmp_path / "garmin_data" / "raw",
+                                       "summary_dir": tmp_path / "garmin_data" / "summary"}
+
+    @pytest.mark.parametrize("repair, expected", [(True, {"GARMIN_BODY_BATTERY_REPAIR": "1"}), (False, {})])
+    def test_sync_passes_the_trigger_only_after_a_yes(self, tmp_path, repair, expected):
+        from unittest.mock import MagicMock
+        from app.outputs import sync as _sync
+        panel = MagicMock()
+        app = panel._app
+        app._timer_active = False
+        app._connection_verified = True
+        app.settings = {"backup_raw_backfill_asked": True}
+        app._panel_settings._collect_settings.return_value = {
+            "email": "a@b.c", "password": "x", "base_dir": str(tmp_path),
+            "sync_mode": "recent", "sync_days": "90", "sync_from": "", "sync_to": ""}
+        app._panel_archive._check_failed_days_popup.return_value = False
+        app._panel_archive._check_schema_migration.return_value = False
+        app._panel_archive._check_resting_hr_repair.return_value = False
+        app._panel_archive._check_device_repair.return_value = False
+        app._panel_archive._check_prediction_repair.return_value = False
+        app._panel_archive._check_body_battery_repair.return_value = repair
+        app._panel_archive._check_prediction_catchup.return_value = False
+        app._panel_archive._check_track_migration.return_value = None
+        app._panel_archive._check_bulk_rebuild.return_value = None
+        _sync.run_collector(panel)
+        app._panel_archive._check_body_battery_repair.assert_called_once_with(base_dir=str(tmp_path))
         assert app._run.call_args.kwargs["env_overrides"] == expected
 
 
@@ -5972,6 +6094,7 @@ class TestPredictionCatchupHooks:
         app._panel_archive._check_resting_hr_repair.return_value = False
         app._panel_archive._check_device_repair.return_value = False
         app._panel_archive._check_prediction_repair.return_value = False
+        app._panel_archive._check_body_battery_repair.return_value = False   # v1.7.9.7: not asked
         app._panel_archive._check_prediction_catchup.return_value = catchup
         app._panel_archive._check_track_migration.return_value = None
         app._panel_archive._check_bulk_rebuild.return_value = None

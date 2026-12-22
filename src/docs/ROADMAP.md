@@ -41,17 +41,48 @@ measures derived from it are separate steps.
 
 ### v1.7.9.10 — Tests and mutation round for the new modules
 
-Property tests and a Cosmic Ray round over the modules built in v1.7.9.x; last
-step of the line.
+Property tests and a Cosmic Ray round over the modules built in v1.7.9.x up to
+this step. What v1.7.9.11 builds brings its own tests and mutation round.
 
 *Pre-condition: v1.7.9.9.*
+
+---
+
+### v1.7.9.11 — Variant B finishing touches: live data (investigation first) and dashboards without empty tabs
+
+Variant B has no live snapshot today: the "Update Live" button starts nothing and
+the Live Tracking page has no data for the current day. This step first
+investigates what the Personal API delivers for the current day and which of the
+live fields it covers. Whether and how a live path is built is decided after that
+finding and written down before anything is built. The options are a path of its
+own for the live snapshot, a reduced snapshot, or no path with a documented
+limit. Tests and a mutation round for whatever is built belong to this step.
+
+A second, cosmetic part: a tab, a column or a curve in a dashboard appears only
+if the archive holds at least one value for it. Until then a day-based field
+without any value still gets an empty tab, and the heatmap always shows all six
+of its tabs. The rule moves into one shared helper that the HTML, Excel and
+mobile output use, and a short note on each page says what is not shown. In
+variant A the output changes only where a field is missing for the whole period.
+The tests of the dashboards are adjusted with it.
+
+*Pre-condition: v1.7.9.10.*
+
+---
+
+### v1.7.9.12 — Magnitude connector for MCP
+
+Besides Cloud (OpenAI and Anthrooic) and Ollama, the MCP server gets a connector for Magnitude (local
+inference). This is the last step of the line.
+
+*Pre-condition: v1.7.9.11.*
 
 ---
 
 **Not in this line:** a published download asset for build B (the local build
 is v1.7.9.8), a combined build with both
 access paths, and a Personal API path for the steps backfill, race-prediction
-catch-up, capability scan and live fetch.
+catch-up and capability scan (the live fetch is v1.7.9.11).
 
 **Candidates (not scheduled):** a hint in the dashboards themselves for the metrics that variant B does not deliver (today the README, the user guide and the settings say it); the display of the source that wins a day (`day_winners()`), which has a use only with two sources in one archive. The day label for steps treats a skeleton array
 as data; the steps backfill has no age window. Both are pinned by tests first,
@@ -80,6 +111,8 @@ steps. No new features.
   fresh dependency map; the reliability audit follows as a before/after
   comparison.
 - Close gaps in the existing test suites that have grown since v1.3.
+- The resting-heart-rate and race-prediction repairs mark each day as soon as
+  it is written, like the Body Battery repair.
 
 *Pre-condition: v1.7.9.10.*
 

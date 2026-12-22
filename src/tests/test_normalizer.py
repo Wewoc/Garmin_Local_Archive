@@ -777,6 +777,59 @@ check("P1.1 counter-check: old dict forms still fill training",
        _p11_old["training_status"], _p11_old["vo2max"]] == [74, "HIGH", "GOOD_TO_GO", 4, 51.3])
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  3c. Body battery from the day aggregates (v1.7.9.7, P6.10b B2)
+# ══════════════════════════════════════════════════════════════════════════════
+section("3c. garmin_normalizer — body battery from the day aggregates")
+import copy as _copy3c
+
+_AGG_US = {"bodyBatteryHighestValue": 91, "bodyBatteryLowestValue": 22, "bodyBatteryMostRecentValue": 47}
+
+
+def _bb3(s):
+    return [s["stress"]["body_battery_max"], s["stress"]["body_battery_min"], s["stress"]["body_battery_end"]]
+
+
+check("3c aggregates in user_summary: max, min and end come from their own names", _bb3(_sum(user_summary=dict(_AGG_US))) == [91, 22, 47])
+check("3c aggregates in stats alone: the same", _bb3(_sum(stats=dict(_AGG_US))) == [91, 22, 47])
+check("3c user_summary comes before stats, field by field",
+      _bb3(_sum(user_summary=dict(_AGG_US),
+                stats={"bodyBatteryHighestValue": 11, "bodyBatteryLowestValue": 12, "bodyBatteryMostRecentValue": 13})) == [91, 22, 47])
+check("3c a field that user_summary lacks or holds unusable comes from stats (per field)",
+      _bb3(_sum(user_summary={"bodyBatteryHighestValue": True, "bodyBatteryLowestValue": 22},
+                stats={"bodyBatteryHighestValue": 77, "bodyBatteryLowestValue": 5, "bodyBatteryMostRecentValue": 33})) == [77, 22, 33])
+check("3c a usable series wins over the aggregates (stress.bodyBatteryValuesArray)",
+      _bb3(_sum(stress={"bodyBatteryValuesArray": [[0, "M", 40], [1, "M", 90], [2, "M", 60]]},
+                user_summary=dict(_AGG_US))) == [90.0, 40.0, 60.0])
+check("3c the list form body_battery (dicts with value) is a series too and wins",
+      _bb3(_sum(body_battery=[{"value": 35}, {"value": 15}], user_summary=dict(_AGG_US))) == [35, 15, 15])
+check("3c the Personal form (a list of [timestamp, value] pairs) is no series: the aggregates are used",
+      _bb3(_sum(body_battery=[[1788220800000, 63], [1788224400000, 58]], user_summary=dict(_AGG_US))) == [91, 22, 47])
+check("3c an unusable series array counts as no series: the aggregates are used",
+      _bb3(_sum(stress={"bodyBatteryValuesArray": [[0, "M", "x"]]}, user_summary=dict(_AGG_US))) == [91, 22, 47])
+for _bad, _what in ((True, "a bool"), (False, "False"), ("88", "a text"), (None, "None"), (float("nan"), "NaN"),
+                    (float("inf"), "Infinity"), (float("-inf"), "-Infinity"), ([5], "a list"), ({"v": 5}, "a dict")):
+    check(f"3c {_what} as an aggregate does not count; the other field is not affected",
+          _bb3(_sum(user_summary={"bodyBatteryHighestValue": _bad, "bodyBatteryLowestValue": 22,
+                                  "bodyBatteryMostRecentValue": _bad})) == [None, 22, None])
+check("3c 0 is a number and counts (no truthiness trap)",
+      _bb3(_sum(user_summary={"bodyBatteryHighestValue": 0, "bodyBatteryLowestValue": 0, "bodyBatteryMostRecentValue": 0})) == [0, 0, 0])
+check("3c a float counts and is kept as delivered", _bb3(_sum(user_summary={"bodyBatteryHighestValue": 88.5}))[0] == 88.5)
+check("3c an int stays an int (no conversion); a day with a series holds floats (the documented difference)",
+      type(_bb3(_sum(user_summary=dict(_AGG_US)))[0]) is int
+      and type(_bb3(_sum(stress={"bodyBatteryValuesArray": [[0, "M", 40]]}))[0]) is float)
+check("3c a huge int does not raise OverflowError (math.isfinite is not asked for an int) and is kept as delivered",
+      _bb3(_sum(user_summary={"bodyBatteryHighestValue": 10 ** 400}))[0] == 10 ** 400)
+check("3c only one aggregate: only that field is filled", _bb3(_sum(user_summary={"bodyBatteryHighestValue": 91})) == [91, None, None])
+check("3c user_summary is no dict: the stats are used; both are no dict: everything None, no crash",
+      _bb3(_sum(user_summary=[1, 2], stats=dict(_AGG_US))) == [91, 22, 47]
+      and _bb3(_sum(user_summary=[1, 2], stats="x")) == [None, None, None])
+check("3c no aggregates and no series: everything None", _bb3(_sum(user_summary={"totalSteps": 5})) == [None, None, None])
+_raw3c = {"date": "2025-02-03", "user_summary": dict(_AGG_US), "stats": dict(_AGG_US)}
+_before3c = _copy3c.deepcopy(_raw3c)
+normalizer.summarize(_raw3c)
+check("3c summarize does not change the raw day", _raw3c == _before3c)
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  3z. Mutation round v1.7.6.12 — survivors of the Cosmic Ray run (changed lines of garmin_normalizer)
 # ══════════════════════════════════════════════════════════════════════════════
 section("3z. garmin_normalizer — mutation round v1.7.6.12")

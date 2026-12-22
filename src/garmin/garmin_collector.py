@@ -1590,6 +1590,36 @@ def _run_prediction_repair(quality_data: dict) -> None:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  Body Battery repair — BODY-BATTERY-REPAIR v1.7.9.7 — removable
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _run_body_battery_repair(quality_data: dict) -> None:
+    """
+    Fills the Body Battery day values of the summaries that lack them although the raw day holds them (the
+    API answered with no series for those days). The work is done by garmin_repair_body_battery; this wrapper
+    only starts it.
+
+    quality_data is the run's own quality log, handed through like the other repairs get it: the days are
+    marked on this object and saved. The caller must not hold QUALITY_LOCK. A safety copy of summary/ and the
+    quality log is made first; without it nothing is written.
+
+    Runs after the user confirmed the popup in the GUI (GARMIN_BODY_BATTERY_REPAIR=1). No API call, no login.
+
+    Non-fatal: any error is a warning and the sync goes on. Days that failed are offered again at the next
+    start.
+    """
+    try:
+        import garmin_repair_body_battery as _bb
+        result = _bb.repair_body_battery(should_stop=_is_stopped, quality_data=quality_data)
+    except Exception as e:
+        log.warning(f"  Body Battery repair skipped: {e}")
+        return
+    if result.get("failed"):
+        log.warning(f"  Body Battery repair: {result['failed']} problem(s) ({result.get('reason') or 'see above'}) — "
+                    f"see the lines above; days whose summary was not written are offered again at the next start")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  Prediction catch-up — PREDICTION-CATCHUP v1.7.6.11.2 — removable
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -2224,6 +2254,13 @@ def main(stop_event=None):
     # it is read, like 3e and 3h; the run's quality_data is passed on.
     if os.environ.pop("GARMIN_PREDICTION_REPAIR", None) == "1":
         _run_prediction_repair(quality_data)
+
+    # ── 3i-2. Body Battery repair — BODY-BATTERY-REPAIR v1.7.9.7 — removable ───
+    # Before the login, after 3i (the prediction repair may rewrite raw/ days and their summaries first).
+    # Writes summary/ only. Variable removed as soon as it is read, like 3e, 3h and 3i; the run's
+    # quality_data is passed on.
+    if os.environ.pop("GARMIN_BODY_BATTERY_REPAIR", None) == "1":
+        _run_body_battery_repair(quality_data)
 
     # ── 3j. Prediction catch-up trigger — PREDICTION-CATCHUP v1.7.6.11.2 — removable ──
     # Only READ here, before the login, and removed from the environment at once: the catch-up itself runs in

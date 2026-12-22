@@ -59,9 +59,14 @@ PERSONAL API KEY (variant B only)
   log/fail/ after a failed or incomplete run). A second run at the
   same time does nothing and says so.
   What variant B does not deliver (training status and readiness,
-  race predictions, the stress, breathing and 15-minute step curves,
-  curves older than 123 days, floors and distance): see the table
-  in README.md, section "Personal API (variant B, source code only)".
+  race predictions, the stress, breathing, Body Battery and 15-minute
+  step curves, curves older than 123 days, floors and distance, the
+  breathing disruption): see the table in README.md, section "Personal
+  API (variant B, source code only)". Stress average and maximum are
+  the day values Garmin reports there and can differ a little from
+  variant A (same table). The Body Battery day values and levels and
+  the stress rating arrive for days fetched with this version; a day
+  stored before shows them after a Force-Refetch.
 
 DATA FOLDER
   Folder for the local archive — e.g. C:\Garmin\Data
@@ -157,6 +162,23 @@ the number of requests (one request covers up to one year, newest first). After 
   - a safety copy of raw/ and the quality log is made first (backup/migration).
 The daily sync only warns with the number; the request itself needs the app.
 The daily update only mentions that days can be corrected; it changes nothing.
+
+Body Battery day values (v1.7.9.7): for some days Garmin sends no Body Battery
+curve, only the highest, lowest and last level of the day. Earlier versions left
+these three values empty. If your archive holds such days, a popup
+"Body Battery - Backup Required" appears before the sync starts. It names the
+number of days.
+After "Yes":
+  - a safety copy of summary/ and the quality log is made first
+    (backup/migration/migration_*.zip); without it nothing is written;
+  - only the three values in summary/ are filled; raw/ is not changed. A day
+    whose summary would change in another field as well stays as it is;
+  - the days are marked, so AI queries (MCP) show the values after the next
+    sync.
+The Body Battery curve of these days stays empty, Garmin did not send it. The
+daily update only mentions that days can be filled. To put the safety copy back,
+use the restore tool described below; it also puts back summaries that a later
+sync has changed.
 
 Correction of the resting heart rate (v1.7.5.7): earlier versions of the
 Bulk Import stored the 7-day average of the resting heart rate instead of
@@ -488,6 +510,9 @@ plus last night's sleep summary — always current. Not part of the dashboard
 list above; it refreshes automatically after every Daily Sync, or on demand
 via the "Update Live" button (next to Daily Sync).
 Takes about 30-60 seconds; progress shown in the log.
+In variant B there is no Update Live and no live snapshot: the page
+shows dashes for today (see README.md, section "Personal API (variant B,
+source code only)").
 
 Files tab: Excel overview of all archived days (v).
 
@@ -1312,6 +1337,8 @@ Update Live button
   Tracking dashboard — without running a full Daily Sync. Takes about
   30–60 seconds. Also runs automatically after every Daily Sync — use
   this button to check in between.
+  In variant B this button does not start; it writes one line to the
+  log and the Live Tracking page keeps its dashes.
 
 Log: Simple / Log: Detailed
   Toggles the log output level in the GUI. Simple shows only key

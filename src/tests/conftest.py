@@ -102,6 +102,7 @@ collect_ignore = [
     "test_repair_devices.py",     # DEVICE-REPAIR v1.7.6.9 — removable
     "test_repair_predictions.py", # PREDICTION-REPAIR v1.7.6.10 — removable
     "test_catchup_predictions.py", # PREDICTION-CATCHUP v1.7.6.11.2 — removable
+    "test_repair_body_battery.py", # BODY-BATTERY-REPAIR v1.7.9.7 — removable
     "test_export_scan.py",         # EXPORT-SCAN v1.7.7 — removable
     "test_export_scan_fit.py",     # EXPORT-SCAN v1.7.7 — removable
     "test_export_scan_day.py",     # EXPORT-SCAN v1.7.7 — removable

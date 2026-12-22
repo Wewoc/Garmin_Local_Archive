@@ -378,6 +378,25 @@ def _check_prediction_repair(base_dir: Path) -> int:
     return count
 
 
+def _check_body_battery_repair(base_dir: Path) -> int:
+    """BODY-BATTERY-REPAIR v1.7.9.7 — removable.
+
+    Counts days whose summary lacks the Body Battery day values although the raw day holds them and warns
+    once. Like the other repair hints this never stops the run; the days are filled from the app (Sync Garmin
+    asks). Returns the number of days; 0 on any error."""
+    try:
+        import garmin_repair_body_battery as _bb
+        garmin_dir = base_dir / "garmin_data"
+        found = _bb.find_candidates(raw_dir=garmin_dir / "raw", summary_dir=garmin_dir / "summary")
+    except Exception:
+        return 0
+    count = len(found["repairable"])
+    if count:
+        log.warning(f"  {count} day(s) lack the Body Battery day values although the raw data hold them.")
+        log.warning("  Open the app and run Sync Garmin once to fill them (a safety copy is made first).")
+    return count
+
+
 def _check_prediction_catchup(base_dir: Path) -> int:
     """PREDICTION-CATCHUP v1.7.6.11.2 — removable.
 
@@ -974,6 +993,11 @@ def main() -> int:
     # Warning only, the run goes on.
     if not personal:
         _check_prediction_repair(base_dir)
+
+    # ── 4e-2. Body Battery repair hint — BODY-BATTERY-REPAIR v1.7.9.7 — removable ──
+    # Warning only, the run goes on.
+    if not personal:
+        _check_body_battery_repair(base_dir)
 
     # ── 4f. Prediction catch-up hint — PREDICTION-CATCHUP v1.7.6.11.2 — removable ──
     # Warning only, the run goes on.

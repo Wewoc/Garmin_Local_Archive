@@ -387,6 +387,8 @@ selection (selection happens client-side), so bounds cannot be scoped to
 "selected fields" at build time — this matches the existing precedent for
 multi-source specialists, which also don't scope bounds per-selection.
 
+*(v1.7.9.7)* In variant B `garmin_data/live/live.json` is never written: its only writer, `garmin_live_fetch.py`, runs only through the `garminconnect` access of variant A, and "Update Live" is blocked in variant B (`app/a_only_guard.py`). The page is built from the archive; the values for today stay empty (dashes) and the sleep block shows the line "No live snapshot for last night yet — showing archived data." (`layouts/render/live.py`).
+
 ### `custom_dash_builder` — Custom Dashboard Builder (v1.6.4)
 
 Not a specialist file — `dashboards/custom_dash_builder.py` builds an
@@ -453,11 +455,11 @@ password itself is never persisted, only the on/off preference.
 
 | Specialist | Fields that stay empty in B |
 |---|---|
-| `timeseries_garmin_html-xls_dash` | `stress_series`, `respiration_series`; `heart_rate_series`, `spo2_series`, `body_battery_series` only for days up to 123 days old |
-| `heatmap_garmin_html_dash` | `steps_series`, `stress_series`, `respiration_series`; the other three series as above |
-| `live_tracking_html_dash` | `steps_series`, `stress_series`; `heart_rate_series`, `body_battery_series` as above |
-| `explorer_garmin-context_html_dash` | intraday `stress` and `respiration`; `heart_rate` and `body_battery` as above |
-| `sleep_recovery_context_dash` | intraday `stress` and `respiration`; `heart_rate` and `body_battery` as above |
+| `timeseries_garmin_html-xls_dash` | `stress_series`, `respiration_series`, `body_battery_series`; `heart_rate_series`, `spo2_series` only for days up to 123 days old |
+| `heatmap_garmin_html_dash` | `steps_series`, `stress_series`, `respiration_series`, `body_battery_series`; the other two series as above |
+| `live_tracking_html_dash` | `steps_series`, `stress_series`, `body_battery_series`; `heart_rate_series` as above |
+| `explorer_garmin-context_html_dash` | intraday `stress`, `respiration` and `body_battery`; `heart_rate` as above |
+| `sleep_recovery_context_dash` | intraday `stress`, `respiration` and `body_battery`; `heart_rate` as above |
 
 Origin: the field lists are read from the specialists' own field tables (`_FIELDS`, `_METRICS`, `_TODAY_FIELDS`); what B does not deliver is read from `garmin_personal_adapter.py` and was measured on one account (README.md, source note).
 

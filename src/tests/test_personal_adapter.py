@@ -30,6 +30,7 @@ import garmin_personal_adapter as ad  # noqa: E402
 import garmin_personal_api as pa  # noqa: E402
 import garmin_normalizer  # noqa: E402
 import garmin_validator  # noqa: E402
+import garmin_quality as quality  # noqa: E402
 
 _SRC = Path(__file__).parent.parent
 DAY = "2026-12-01"
@@ -64,7 +65,7 @@ def _entry(day=DAY, **over):
         "intensityMinutes": {"moderate": 17, "vigorous": 9},
         "heartRate": {"restingValue": 51, "minValue": 41, "maxValue": 172},
         "stress": {"avgLevel": 29, "maxLevel": 83},
-        "bodyBattery": {"activityEvents": [{"deviceId": 3512007001, "eventType": "RECOVERY"}]},
+        "bodyBattery": {"activityEvents": [{"deviceId": 3512007001, "eventType": "RECOVERY"}], "maxValue": 88, "minValue": 23, "latestValue": 61},
     }
     e.update(over)
     return e
@@ -95,7 +96,8 @@ def _responses():
 _EXPECTED_KEYS = {"date", "sleep", "heart_rates", "hrv", "spo2", "body_battery", "activities", "max_metrics",
                   "user_summary", "stats", "stress"}
 _EXPECTED_US = {"totalSteps": 7321, "dailyStepGoal": 9100, "totalKilocalories": 2413, "activeKilocalories": 587,
-                "moderateIntensityMinutes": 17, "vigorousIntensityMinutes": 9, "restingHeartRate": 51}
+                "moderateIntensityMinutes": 17, "vigorousIntensityMinutes": 9, "restingHeartRate": 51,
+                "bodyBatteryHighestValue": 88, "bodyBatteryLowestValue": 23, "bodyBatteryMostRecentValue": 61}
 _EXPECTED_STRESS = {"averageStressLevel": 29, "maxStressLevel": 83}
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -126,7 +128,7 @@ check("2 body_battery -> body_battery, unchanged (the pairs stay pairs)",
       R["body_battery"] == [[1788220800000, 63], [1788224400000, 58]])
 check("2 activities_search -> activities, unchanged", R["activities"] == _responses()["activities_search"])
 check("2 maxmet_daily -> max_metrics, unchanged", R["max_metrics"] == _responses()["maxmet_daily"])
-check("2 user_summary holds exactly the seven mapped values of the entry of the day", R["user_summary"] == _EXPECTED_US)
+check("2 user_summary holds exactly the ten mapped values of the entry of the day", R["user_summary"] == _EXPECTED_US)
 check("2 stress holds exactly the two mapped values", R["stress"] == _EXPECTED_STRESS)
 check("2 stats equals user_summary", R["stats"] == R["user_summary"])
 check("2 stats is its own dict, not the object of user_summary", R["stats"] is not R["user_summary"])
@@ -167,6 +169,9 @@ _EXPECTED_MAPPING = (
     ("user_summary.moderateIntensityMinutes", "intensityMinutes.moderate"),
     ("user_summary.vigorousIntensityMinutes", "intensityMinutes.vigorous"),
     ("user_summary.restingHeartRate", "heartRate.restingValue"),
+    ("user_summary.bodyBatteryHighestValue", "bodyBattery.maxValue"),
+    ("user_summary.bodyBatteryLowestValue", "bodyBattery.minValue"),
+    ("user_summary.bodyBatteryMostRecentValue", "bodyBattery.latestValue"),
     ("stress.averageStressLevel", "stress.avgLevel"),
     ("stress.maxStressLevel", "stress.maxLevel"),
 )
@@ -186,6 +191,8 @@ def _nest(path, value):
 
 
 for _i, (_target, _source) in enumerate(ad.MAPPING):
+    if _target in ad._FOLLOWERS:
+        continue
     _section, _name = _target.split(".")
     _value = 1000 + _i * 7 + 3
     _r = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_nest(_source, _value)]}})
@@ -209,16 +216,168 @@ for _i, (_target, _source) in enumerate(ad.MAPPING):
     _rn = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_nest(_source, -4)]}})
     check(f"3 row {_target}: a negative int counts (the adapter does not judge ranges)", _rn.get(_section) == {_name: -4})
 
+# the three body battery rows are followers: they count only next to another number of user_summary
+check("3 the followers are exactly the three body battery rows, and every one is a row of MAPPING",
+      ad._FOLLOWERS == ("user_summary.bodyBatteryHighestValue", "user_summary.bodyBatteryLowestValue",
+                        "user_summary.bodyBatteryMostRecentValue") and all(t in [m[0] for m in ad.MAPPING] for t in ad._FOLLOWERS))
+_COMPANION = {"movement": {"steps": {"value": 4321}}}
+_US_COMP = {"totalSteps": 4321}
+for _target, _source in ad.MAPPING:
+    if _target not in ad._FOLLOWERS:
+        continue
+    _section, _name = _target.split(".")
+
+    def _ent_f(value, _source=_source):
+        e = _nest(_source, value)
+        e.update(_COMPANION)
+        return e
+
+    _ra = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_nest(_source, 77)]}})
+    check(f"3 follower {_target}: alone it sets nothing (a day that holds nothing else stays without data)", _ra == {"date": DAY})
+    _rw = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_ent_f(77)]}})
+    check(f"3 follower {_target}: next to a number it arrives, stats equals user_summary",
+          _rw.get("user_summary") == {**_US_COMP, _name: 77} and _rw.get("stats") == _rw.get("user_summary") and set(_rw) == {"date", "user_summary", "stats"})
+    for _bad, _what in ((True, "a bool"), (False, "False"), ("12", "a text"), (None, "None"), ([5], "a list"), ({"v": 5}, "a dict"),
+                        (float("nan"), "NaN"), (float("inf"), "Infinity")):
+        _rb = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_ent_f(_bad)]}})
+        check(f"3 follower {_target}: {_what} as the source does not count (only the companion number is set)",
+              _rb == {"date": DAY, "user_summary": _US_COMP, "stats": _US_COMP})
+    check(f"3 follower {_target}: 0 is a number and counts",
+          ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_ent_f(0)]}}).get("user_summary") == {**_US_COMP, _name: 0})
+    _rs = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [{**_nest(_source, 77), "stress": {"avgLevel": 33}}]}})
+    check(f"3 follower {_target}: a number in the stress section does not count as its companion (user_summary is not made)",
+          _rs == {"date": DAY, "stress": {"averageStressLevel": 33}})
+
 _partial = _entry()
 del _partial["movement"]["steps"]["goal"], _partial["stress"]
 _rp = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_partial]}})
 check("3 a missing source leaves exactly that key out (the rest of user_summary stays, stress is absent)",
-      "dailyStepGoal" not in _rp["user_summary"] and len(_rp["user_summary"]) == 6 and "stress" not in _rp
+      "dailyStepGoal" not in _rp["user_summary"] and len(_rp["user_summary"]) == 9 and "stress" not in _rp
       and _rp["stats"] == _rp["user_summary"])
 check("3 an entry without any mapped source: no user_summary, no stats, no stress",
       set(ad.build_raw(DAY, {"dailysummaries_v2": {"data": [{"calendarDate": DAY, "other": {"a": 1}}]}})) == {"date"})
 check("3 stress with one of the two keys: only that key",
       ad.build_raw(DAY, {"dailysummaries_v2": {"data": [{"calendarDate": DAY, "stress": {"avgLevel": 33}}]}})["stress"] == {"averageStressLevel": 33})
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  3b. The text table, row by row (v1.7.9.7, P6.10b B1)
+# ══════════════════════════════════════════════════════════════════════════════
+section("3b. TEXT_MAPPING — every row")
+
+_EXPECTED_TEXT_MAPPING = (
+    ("user_summary.bodyBatteryDynamicFeedbackEvent.bodyBatteryLevel", "bodyBattery.dynamicFeedbackEvent.bodyBatteryLevel"),
+    ("user_summary.endOfDayBodyBatteryDynamicFeedbackEvent.bodyBatteryLevel", "bodyBattery.endOfDayDynamicFeedbackEvent.bodyBatteryLevel"),
+    ("user_summary.stressQualifier", "stress.qualifier"),
+)
+check("3b TEXT_MAPPING is a tuple of (target, source path) pairs and holds exactly the agreed rows",
+      ad.TEXT_MAPPING == _EXPECTED_TEXT_MAPPING and isinstance(ad.TEXT_MAPPING, tuple))
+check("3b the text targets are unique and every one lies in user_summary",
+      len({t for t, _ in ad.TEXT_MAPPING}) == len(ad.TEXT_MAPPING) and all(t.startswith("user_summary.") for t, _ in ad.TEXT_MAPPING))
+_tts = [t for t, _ in ad.TEXT_MAPPING]
+_nts = [t for t, _ in ad.MAPPING]
+check("3b no text target is, or lies below or above, a number target (a table collision would hide a value)",
+      not any(a == b or a.startswith(b + ".") or b.startswith(a + ".") for a in _tts for b in _nts))
+check("3b no text target lies below or above another text target",
+      not any(a != b and (a.startswith(b + ".") or b.startswith(a + ".")) for a in _tts for b in _tts))
+check("3b the limit is 32 characters", ad._TEXT_MAX == 32)
+
+
+def _at(d, parts):
+    for p in parts:
+        if not isinstance(d, dict) or p not in d:
+            return None
+        d = d[p]
+    return d
+
+
+_BAD_TEXTS = (
+    (True, "a bool"), (False, "False"), (5, "a number"), (1.5, "a float"), (None, "None"), (["CALM"], "a list"),
+    ({"v": "CALM"}, "a dict"), ("", "an empty text"), (" ", "a blank"), ("CALM ", "a trailing blank"),
+    ("CALM\n", "a trailing line break"), ("CA LM", "a blank inside"), ("CALM1", "a digit"), ("CA-LM", "a hyphen"),
+    ("\u00c4LM", "a non-ASCII letter"), ("\u00df", "a sharp s (its capital form would be two letters)"),
+    (SENTINEL, "a sentinel text"), ("A" * 33, "33 characters"),
+)
+
+# a text alone never makes a section (the quality label would change), so every row gets one number next to it
+_NUM_ENTRY = {"movement": {"steps": {"value": 4321}}}
+_US_NUM = {"totalSteps": 4321}
+
+
+def _ent_t(source, value):
+    e = _nest(source, value)
+    e.update(_NUM_ENTRY)
+    return e
+
+
+for _target, _source in ad.TEXT_MAPPING:
+    _sec, _rest = _target.split(".", 1)
+    _parts = _rest.split(".")
+    _lab = _parts[-1] if len(_parts) == 1 else _parts[0]
+    _r = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_ent_t(_source, "very_stressful")]}})
+    check(f"3b row {_lab}: a lower-case text arrives in capitals at {_rest}", _at(_r.get(_sec), _parts) == "VERY_STRESSFUL")
+    _nested: dict = {}
+    _cur = _nested
+    for _p in _parts[:-1]:
+        _cur = _cur.setdefault(_p, {})
+    _cur[_parts[-1]] = "VERY_STRESSFUL"
+    _expect = {**_US_NUM, **_nested}
+    check(f"3b row {_lab}: user_summary holds the number and exactly that text, stats equals it, no other section",
+          _r.get(_sec) == _expect and _r.get("stats") == _expect and set(_r) == {"date", "user_summary", "stats"})
+    check(f"3b row {_lab}: stats is a deep copy (no dict is shared with user_summary)",
+          _r["stats"] is not _r["user_summary"]
+          and (len(_parts) == 1 or _r["stats"][_parts[0]] is not _r["user_summary"][_parts[0]]))
+    _r["stats"].clear()
+    check(f"3b row {_lab}: clearing stats does not change user_summary", _at(_r["user_summary"], _parts) == "VERY_STRESSFUL")
+    _rc = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_ent_t(_source, "BALANCED")]}})
+    check(f"3b row {_lab}: a capital text stays as it is", _at(_rc.get(_sec), _parts) == "BALANCED")
+    _r32 = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_ent_t(_source, "a_" * 16)]}})
+    check(f"3b row {_lab}: 32 characters are accepted (and written in capitals)", _at(_r32.get(_sec), _parts) == "A_" * 16)
+    for _bad, _what in _BAD_TEXTS:
+        _rb = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_ent_t(_source, _bad)]}})
+        check(f"3b row {_lab}: {_what} as the source does not count (only the number is set)",
+              _rb == {"date": DAY, "user_summary": _US_NUM, "stats": _US_NUM})
+    _rs = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_ent_t(_source, SENTINEL)]}})
+    check(f"3b row {_lab}: the sentinel text is nowhere in the result", SENTINEL not in json.dumps(_rs))
+
+_RESP_T = {"dailysummaries_v2": {"data": [_entry(
+    bodyBattery={"activityEvents": [{"deviceId": 3512007001, "eventType": "RECOVERY"}], "maxValue": 88, "minValue": 23, "latestValue": 61,
+                 "dynamicFeedbackEvent": {"bodyBatteryLevel": "high", "feedbackShortType": "SHORT_SENTINEL", "eventTimestampGmt": "2026-12-01T20:00:00.0"},
+                 "endOfDayDynamicFeedbackEvent": {"bodyBatteryLevel": "low", "feedbackLongType": "LONG_SENTINEL"}},
+    stress={"avgLevel": 29, "maxLevel": 83, "qualifier": "calm"})]}}
+_RESP_T_BEFORE = copy.deepcopy(_RESP_T)
+_rt = ad.build_raw(DAY, _RESP_T)
+_US_T = {**_EXPECTED_US, "bodyBatteryDynamicFeedbackEvent": {"bodyBatteryLevel": "HIGH"},
+         "endOfDayBodyBatteryDynamicFeedbackEvent": {"bodyBatteryLevel": "LOW"}, "stressQualifier": "CALM"}
+check("3b texts and numbers together: user_summary holds the ten numbers and the three texts, stats equals it",
+      _rt["user_summary"] == _US_T and _rt["stats"] == _US_T and _rt["stats"] is not _rt["user_summary"])
+check("3b the stress section stays the two numbers (the qualifier is not in it)", _rt["stress"] == _EXPECTED_STRESS)
+check("3b only bodyBatteryLevel is taken out of an event: its other keys and the activity events are nowhere in the result",
+      not any(s in json.dumps(_rt) for s in ("SHORT_SENTINEL", "LONG_SENTINEL", "eventTimestampGmt", "3512007001", "RECOVERY")))
+check("3b the answers are not changed", _RESP_T == _RESP_T_BEFORE)
+_ro = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [{"calendarDate": DAY, "stress": {"qualifier": "unknown"}}]}})
+check("3b a day with a text and no number: nothing is set (a text alone never makes a section)", _ro == {"date": DAY})
+_rs2 = ad.build_raw(DAY, {"dailysummaries_v2": {"data": [{"calendarDate": DAY, "stress": {"avgLevel": 33, "qualifier": "calm"}}]}})
+check("3b stress numbers and a qualifier but no user_summary number: the stress section stays, user_summary and stats are not made for the text",
+      _rs2 == {"date": DAY, "stress": {"averageStressLevel": 33}})
+_q_empty = quality.assess_quality(garmin_normalizer.normalize(ad.build_raw(DAY, {}), "api"))
+_q_txt_only = quality.assess_quality(garmin_normalizer.normalize(_ro, "api"))
+_q_num = quality.assess_quality(garmin_normalizer.normalize(ad.build_raw(DAY, {"dailysummaries_v2": {"data": [_entry()]}}), "api"))
+_q_num_txt = quality.assess_quality(garmin_normalizer.normalize(_rt, "api"))
+check("3b the quality label of a day with a text and no number is the label of an empty day", _q_txt_only == _q_empty)
+check("3b the quality label of the day with numbers is the same with and without the texts", _q_num_txt == _q_num)
+check("3b counter-test: the label of an empty day and of a day with numbers differ, so the two checks above are not vacuous", _q_empty != _q_num)
+check("3b the result is plain JSON (dumps and loads give the same dict)", json.loads(json.dumps(_rt)) == _rt)
+
+_nt = garmin_normalizer.normalize(_rt, "api")
+_St = garmin_normalizer.summarize(_nt)
+check("3b end to end: the three alerts fields of the summary hold the capital words",
+      (_St["alerts"]["body_battery_level"], _St["alerts"]["body_battery_level_end_of_day"], _St["alerts"]["stress_qualifier"])
+      == ("HIGH", "LOW", "CALM"))
+_S_no = garmin_normalizer.summarize(garmin_normalizer.normalize(ad.build_raw(DAY, _responses()), "api"))
+check("3b counter-test: the same day without the texts has the three alerts fields empty, so the check above is not vacuous",
+      (_S_no["alerts"]["body_battery_level"], _S_no["alerts"]["body_battery_level_end_of_day"], _S_no["alerts"]["stress_qualifier"])
+      == (None, None, None))
+check("3b the validator accepts the day with the texts", garmin_validator.validate(_rt)["status"] == "ok")
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  4. Choosing the entry of the day
@@ -454,6 +613,8 @@ check("9 steps 7321, goal 9100, calories total 2413 and active 587, intensity mi
       (S["day"]["steps"], S["day"]["steps_goal"], S["day"]["calories_total"], S["day"]["calories_active"],
        S["day"]["intensity_min_moderate"], S["day"]["intensity_min_vigorous"]) == (7321, 9100, 2413, 587, 17, 9))
 check("9 stress average 29 and maximum 83 (the aggregate)", (S["stress"]["stress_avg"], S["stress"]["stress_max"]) == (29, 83))
+check("9 body battery 88 / 23 / 61: the day aggregates (a Personal day has no series, the list of pairs gives none)",
+      (S["stress"]["body_battery_max"], S["stress"]["body_battery_min"], S["stress"]["body_battery_end"]) == (88, 23, 61))
 check("9 not mapped, so empty in the summary: floors and distance", S["day"]["floors_climbed"] is None and S["day"]["distance_km"] is None)
 check("9 the activity arrives (name, type, minutes, km, heart rates, calories)",
       len(S["activities"]) == 1 and S["activities"][0]["name"] == "Morning Run" and S["activities"][0]["type"] == "running"

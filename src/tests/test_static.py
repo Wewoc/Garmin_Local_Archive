@@ -1824,6 +1824,7 @@ check("7n der Datenordner wird vor dem Start gesetzt (archive_env.apply_base_dir
 _sy_forbidden = {"_run_connection_test", "run_live_fetch", "_run_live_fetch", "_timer_stop", "_timer_active", "_panel_timer",
                  "_panel_connection", "QMessageBox", "_check_raw_backfill_popup", "_check_failed_days_popup",
                  "_check_schema_migration", "_check_resting_hr_repair", "_check_device_repair", "_check_prediction_repair",
+                 "_check_body_battery_repair",
                  "_check_prediction_catchup", "_check_track_migration", "_check_bulk_rebuild", "refresh_failed",
                  "threading", "os", "environ", "Thread"}
 _sy_forbidden |= {"importlib", "subprocess", "keyring", "load_key", "store_key", "key_info"}
@@ -1913,7 +1914,7 @@ def _du_side(call):
 
 
 _du_a_only = ("_load_password", "_detect_gap", "_check_version", "_check_resting_hr_repair", "_check_track_migration",
-              "_check_device_repair", "_check_prediction_repair", "_check_prediction_catchup")
+              "_check_device_repair", "_check_prediction_repair", "_check_body_battery_repair", "_check_prediction_catchup")
 check("7o main() ruft jeden Schritt, den nur Variante A hat, genau einmal und nur auf der A-Seite einer Bedingung über `personal`: "
       + ", ".join(f"{_f}={len(_du_calls(_du_main, _f))}/{_du_side(_du_calls(_du_main, _f)[0]) if _du_calls(_du_main, _f) else '-'}" for _f in _du_a_only),
       all(len(_du_calls(_du_main, _f)) == 1 and _du_side(_du_calls(_du_main, _f)[0]) == "A" for _f in _du_a_only))
