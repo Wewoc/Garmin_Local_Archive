@@ -33,19 +33,21 @@ sys.path.insert(0, str(_ROOT / "compiler"))
 sys.path.insert(0, str(Path(__file__).parent))
 
 import build_manifest as manifest
+import build_venv
 from support import check, skip, section, summary
 
 # ── Build root ─────────────────────────────────────────────────────────────────
 # Both build targets write output to the project root (--distpath = root)
 _BUILD_ROOT  = _ROOT
 _SCRIPTS_DIR = _BUILD_ROOT / "scripts"
-_T2_EXE      = _BUILD_ROOT / "Garmin_Local_Archive.exe"
-_T2_ZIP      = _BUILD_ROOT / "Garmin_Local_Archive.zip"
-_T2_CHECKSUM = _BUILD_ROOT / "Garmin_Local_Archive.zip.sha256"
-_T3_DIR      = _BUILD_ROOT / "Garmin_Local_Archive_Standalone"         # --onedir folder
-_T3_EXE      = _T3_DIR / "Garmin_Local_Archive_Standalone.exe"         # EXE inside folder
-_T3_ZIP      = _BUILD_ROOT / "Garmin_Local_Archive_Standalone.zip"
-_T3_CHECKSUM = _BUILD_ROOT / "Garmin_Local_Archive_Standalone.zip.sha256"
+_NAMES       = build_venv.names_for(build_venv.tree_variant(_ROOT))    # v1.7.9.8: the names of this tree's variant
+_T2_EXE      = _BUILD_ROOT / _NAMES["t2_exe"]
+_T2_ZIP      = _BUILD_ROOT / _NAMES["t2_zip"]
+_T2_CHECKSUM = _BUILD_ROOT / _NAMES["t2_checksum"]
+_T3_DIR      = _BUILD_ROOT / _NAMES["t3_exe"][:-4]                     # --onedir folder
+_T3_EXE      = _T3_DIR / _NAMES["t3_exe"]                              # EXE inside folder
+_T3_ZIP      = _BUILD_ROOT / _NAMES["t3_zip"]
+_T3_CHECKSUM = _BUILD_ROOT / _NAMES["t3_checksum"]
 _MCP_EXE     = _BUILD_ROOT / "mcp_server.exe"                          # T3.3 (--onefile)
 
 _T2_BUILT  = _T2_EXE.exists()
@@ -299,7 +301,7 @@ else:
     with zipfile.ZipFile(_T2_ZIP, "r") as zf:
         _names = set(zf.namelist())
         check("ZIP contains EXE",
-              "Garmin_Local_Archive.exe" in _names)
+              _NAMES["t2_exe"] in _names)
         check("ZIP contains scripts/garmin_app.py",
               "scripts/garmin_app.py" in _names)
         check("ZIP contains scheduler/daily_update.bat",
@@ -369,7 +371,7 @@ else:
         _names_sa = set(zf.namelist())
         # T3.1 — flat layout: EXE + _internal/ directly in ZIP root
         check("combined ZIP contains Standalone EXE (flat in root)",
-              "Garmin_Local_Archive_Standalone.exe" in _names_sa)
+              _NAMES["t3_exe"] in _names_sa)
         check("combined ZIP contains _internal/ (flat, --onedir)",
               any(n.startswith("_internal/") for n in _names_sa))
         # T3.2 flat in ZIP root

@@ -19,6 +19,9 @@
 # One check for all of them: a_only_notice(what). It returns None in variant A and a fixed sentence in variant B, so
 # no entry point carries its own logic. `what` must be a fixed word of the caller, never data, a path or a key.
 #
+# The release files of the two variants differ by one suffix (v1.7.9.8, P7.1): ASSET_SUFFIX_BY_VARIANT here, the
+# file names themselves in updater.release_names(suffix).
+#
 # No imports, no third-party code — safe for all build targets, like version.py.
 
 BUILD_VARIANT = "A"
@@ -26,6 +29,8 @@ BUILD_VARIANT = "A"
 VARIANTS = ("A", "B")
 
 REQUIREMENTS_BY_VARIANT = {"A": "requirements.txt", "B": "requirements-personal.txt"}
+
+ASSET_SUFFIX_BY_VARIANT = {"A": "", "B": "_personal_API"}
 
 
 def is_personal_variant() -> bool:
@@ -35,6 +40,13 @@ def is_personal_variant() -> bool:
     if BUILD_VARIANT not in VARIANTS:
         raise ValueError(f"BUILD_VARIANT must be one of {VARIANTS}, found {BUILD_VARIANT!r}")
     return BUILD_VARIANT == "B"
+
+
+def asset_suffix() -> str:
+    """The suffix of this tree's release files: "" for variant A, "_personal_API" for variant B. A program updates
+    itself only from files with its own suffix. An unknown variant raises ValueError (from is_personal_variant):
+    it must never fall back to the files of A."""
+    return ASSET_SUFFIX_BY_VARIANT["B" if is_personal_variant() else "A"]
 
 
 def a_only_notice(what: str):

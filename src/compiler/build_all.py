@@ -7,6 +7,9 @@ build_all.py
 Runs both build targets sequentially:
   Target 2 — Garmin_Local_Archive.exe          (Python required)
   Target 3 — Garmin_Local_Archive_Standalone.exe (no Python required)
+Since v1.7.9.8 (P7.3) one run builds both variants: A in this folder, then B
+(Personal API, names with "_personal_API") from a copy (build_b.py). At the
+end src/ holds 8 release files: T2 and T3, A and B, each ZIP + .sha256.
 
 If Target 2 fails, Target 3 is not started.
 Note: Standalone build embeds all dependencies and takes significantly longer.
@@ -22,12 +25,15 @@ import hashlib
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from datetime import datetime
 from pathlib import Path
 
 import build
+import build_b
 import build_standalone
+import build_venv
 
 
 class _Tee:
@@ -193,6 +199,12 @@ def main() -> None:
 
     try:
         print(f"build_all.py — {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}")
+        started = time.time()
+
+        if build_venv.tree_variant(_root) != "A":
+            print("\n  ✗ The working folder is not variant A — build aborted "
+                  "(python compiler/select_variant.py A).")
+            sys.exit(1)
 
         phase("Pre-build: verifying Plotly bundle ...")
         ensure_plotly_bundle(_root)
@@ -241,7 +253,7 @@ def main() -> None:
         # Real gate, unlike check_cve_whitelist below: returncode aborts the
         # build, T3.1 is not shipped with an artifact that fails its own
         # loadability check.
-        t31_exe = _root / "Garmin_Local_Archive_Standalone" / "Garmin_Local_Archive_Standalone.exe"
+        t31_exe = build_b.exe_paths(_root, "A")[1]
         if t31_exe.exists():
             if run_and_tee([str(t31_exe), "--self-test"]) != 0:
                 print("\n  ✗ T3.1 self-test failed — a module in SHARED_SCRIPTS "
@@ -260,6 +272,19 @@ def main() -> None:
             sys.exit(1)
 
         print(f"\n  ✓ [{_ts()}] App logic tests passed.")
+
+        phase("Post-build: content of the variant A EXE files ...")
+        build_b.check_exe_content(_root, "A", build_venv.venv_dir_for("A") / "Scripts" / "python.exe", run_and_tee)
+
+        build_b.build(_root, run_and_tee, phase)
+
+        phase("Post-build: the 8 release files ...")
+        wrong = build_b.check_release_files(_root, started)
+        if wrong:
+            for line in wrong:
+                print(f"  ✗ {line}")
+            sys.exit(1)
+        print("  ✓ 8 release files: T2 and T3, variant A and B, each ZIP with its .sha256.")
 
         phase("Post-build: CVE whitelist check (informational only) ...")
 

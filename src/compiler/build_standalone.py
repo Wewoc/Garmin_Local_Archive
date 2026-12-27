@@ -150,7 +150,7 @@ def build_exe(root: Path, name: str, entry_point: Path, venv_python: Path,
             sys.exit(1)
 
 
-    hidden = manifest.HIDDEN_IMPORTS_COMMON + manifest.HIDDEN_IMPORTS_T3_EXTRA
+    hidden = manifest.hidden_imports(build_venv.tree_variant(root), "t3")
     hidden_args = []
     for h in hidden:
         hidden_args += ["--hidden-import", h]
@@ -202,15 +202,16 @@ def build_combined_zip(root: Path):
     Baustein 6/12). Upload BOTH files to the GitHub release, not just
     the ZIP.
     """
-    zip_path      = root / "Garmin_Local_Archive_Standalone.zip"
-    checksum_path = root / "Garmin_Local_Archive_Standalone.zip.sha256"
-    t31_dir   = root / "Garmin_Local_Archive_Standalone"   # --onedir output folder
+    names = build_venv.names_for(build_venv.tree_variant(root))
+    zip_path      = root / names["t3_zip"]
+    checksum_path = root / names["t3_checksum"]
+    t31_dir   = root / names["t3_exe"][:-4]   # --onedir output folder
     du_exe    = root / "daily_update.exe"
     mcp_exe   = root / "mcp_server.exe"
     helper_ps1 = root / "updater_helper.ps1"
     info_dir  = root / "info"
 
-    print("\n  Creating Garmin_Local_Archive_Standalone.zip (T3.1 + T3.2 + T3.3) ...")
+    print(f"\n  Creating {zip_path.name} (T3.1 + T3.2 + T3.3) ...")
 
     if not t31_dir.exists():
         print(f"  ✗ T3.1 folder not found: {t31_dir}")
@@ -261,8 +262,7 @@ def build_combined_zip(root: Path):
     print(f"  -> {checksum_path}")
     print("  ZIP: flat layout — EXE + _internal/ + daily_update.exe + "
           "mcp_server.exe + updater_helper.ps1 + info/")
-    print("  Upload BOTH Garmin_Local_Archive_Standalone.zip AND "
-          "Garmin_Local_Archive_Standalone.zip.sha256 to the GitHub release.")
+    print(f"  Upload BOTH {zip_path.name} AND {checksum_path.name} to the GitHub release.")
 
 
 def main():
@@ -293,9 +293,11 @@ def main():
     print("\n[3/3] Building ...")
 
     # --- T3.1: GUI — --onedir (permanent unpack, fast startup) ---
-    print("\n  --- T3.1: Garmin_Local_Archive_Standalone (--onedir) ---")
+    names = build_venv.names_for(build_venv.tree_variant(root))
+    gui_name = names["t3_exe"][:-4]
+    print(f"\n  --- T3.1: {gui_name} (--onedir) ---")
     build_exe(root,
-              name="Garmin_Local_Archive_Standalone",
+              name=gui_name,
               entry_point=root / "garmin_app_standalone.py",
               venv_python=venv_python,
               windowed=True,
@@ -333,7 +335,7 @@ def main():
 
     build_combined_zip(root)
 
-    print("\n  Done. Distribute Garmin_Local_Archive_Standalone.zip — no Python installation needed on target.")
+    print(f"\n  Done. Distribute {names['t3_zip']} — no Python installation needed on target.")
 
 
 if __name__ == "__main__":

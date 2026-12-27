@@ -9,7 +9,8 @@ Single source of truth for all build lists shared between build.py and
 build_standalone.py. Add new modules here — both builds pick them up
 automatically.
 
-No logic, no imports, no side effects — pure data.
+No imports, no side effects — data, plus one small pure function: hidden_imports(variant, target),
+which puts the hidden-import list of a variant together (v1.7.9.8, P7.2).
 """
 
 # ── Shared scripts (all modules except entry points) ──────────────────────────
@@ -277,7 +278,7 @@ SCRIPT_SIGNATURES_BASE = {
     "app/garmin_app_settings.py": ["def load_settings", "def save_settings", "def load_password", "def save_password"],
     "app/garmin_dashboard_presets.py": ["def load_presets", "def save_preset", "def delete_preset"],
     "dashboards/custom_dash_builder.py": ["def build_ad_hoc_specialist", "def list_available_fields"],
-    "garmin/build_variant.py": ["def is_personal_variant", "def a_only_notice"],   # v1.7.9.7 (P6a, P6b-1)
+    "garmin/build_variant.py": ["def is_personal_variant", "def a_only_notice", "def asset_suffix"],   # v1.7.9.7 (P6a, P6b-1)
     "app/garmin_app_controller.py": ["def build_env_dict", "def check_connection", "def timer_run_repair", "def check_integrity", "def timer_run_source_backfill", "def timer_run_steps_backfill", "def timer_run_bulk_field_backfill"],
     "app/panel_settings.py":    ["class PanelSettings"],
     "app/panel_connection.py":  ["class PanelConnection"],
@@ -434,7 +435,7 @@ SCRIPT_SIGNATURES_BASE = {
     "date_utils.py": ["def date_range"],
     "garmin/atomic_io.py": ["def write_atomic", "def write_atomic_stream", "def write_tmp", "def replace_with_retry", "def remove_quietly"],  # v1.7.8.2
     "process_status.py": ["def is_mcp_running", "def write_lock", "def clear_lock", "def is_running", "def get_pid"],
-    "updater.py": ["def resolve_release_asset", "def prepare_update"],
+    "updater.py": ["def release_names", "def resolve_release_asset", "def prepare_update"],
     "garmin/garmin_redact.py": ["def redact"],
     "app/panel_chat.py": ["class PanelChat"],
     "app/panel_mcp.py": ["class PanelMcp"],
@@ -500,6 +501,9 @@ REQUIRED_DATA_FILES = [
 # install the venv straight from requirements.txt (the actually-maintained,
 # complete dependency list) instead of a second, narrower, drift-prone copy.
 BUILD_VENV_DIR = r"D:\Garmin\.venv_gla"
+# v1.7.9.8 (P7.2): variant B (Personal API) builds in its own venv next to it, installed from
+# requirements-personal.txt, so that garminconnect cannot get into a B build.
+BUILD_VENV_SUFFIX_B = "_b"
 
 
 # ── Hidden imports (PyInstaller --hidden-import, both targets) ────────────────
@@ -600,3 +604,24 @@ HIDDEN_IMPORTS_T3_EXTRA = [
     "starlette",
     "uvicorn",
 ]
+
+# ── Variant B (v1.7.9.8, P7.2) ────────────────────────────────────────────────
+# A_ONLY: the entries of COMMON that only the garminconnect path of variant A needs; a B build leaves them out.
+HIDDEN_IMPORTS_A_ONLY = ["garminconnect", "curl_cffi", "curl_cffi.requests", "ua_generator"]
+# B_ADD: what a B build must name itself. requests is imported by clients/ollama_client.py and
+# garmin/garmin_personal_api.py (loose scripts PyInstaller does not analyse); in T2 of variant A it comes in
+# through garminconnect.
+HIDDEN_IMPORTS_B_ADD = ["requests"]
+
+
+def hidden_imports(variant: str, target: str) -> list:
+    """The hidden imports of one build. variant "A" or "B", target "t2" or "t3"; anything else raises ValueError
+    (a build of an unknown variant must not quietly be built as A). Each name once, A exactly as before v1.7.9.8."""
+    if variant not in ("A", "B") or target not in ("t2", "t3"):
+        raise ValueError(f"unknown build: variant {variant!r}, target {target!r}")
+    names = list(HIDDEN_IMPORTS_COMMON)
+    if variant == "B":
+        names = [n for n in names if n not in HIDDEN_IMPORTS_A_ONLY] + HIDDEN_IMPORTS_B_ADD
+    if target == "t3":
+        names += HIDDEN_IMPORTS_T3_EXTRA
+    return list(dict.fromkeys(names))

@@ -221,7 +221,8 @@ it fits directly into one WCM credential entry.
     │                                  call site, and doc lookups (v1.6.0.4.3).
     │                                  is_t3_standalone() (v1.7.2.4) — build-
     │                                  target gate for the self-updater.
-    │                                  is_t2_standard(reference_file=None)
+    │                                  is_t2_standard(reference_file=None,
+    │                                  exe_name=None — the variant's EXE name, v1.7.9.8)
     │                                  (v1.7.2.4-Nacherweiterung) — its T2
     │                                  pendant; takes an explicit reference
     │                                  file for the non-frozen case, since
@@ -263,8 +264,9 @@ it fits directly into one WCM credential entry.
     │                                  verify + extract to a sibling
     │                                  _update_pending/ folder; fail-closed if
     │                                  the release publishes no checksum).
-    │                                  T2_ZIP_ASSET_NAME/T3_ZIP_ASSET_NAME (+
-    │                                  their .sha256 pendants) — the
+    │                                  release_names(suffix) (v1.7.9.8) is the one
+    │                                  source of the release file names of a
+    │                                  variant ("" or "_personal_API") — the
     │                                  functions themselves are target-
     │                                  agnostic, only the constants differ.
     │                                  UPDATE_SUCCESS_FLAG_NAME +
@@ -360,12 +362,14 @@ it fits directly into one WCM credential entry.
     │
     ├── compiler/                   ← Build scripts
     │   ├── build.py
-    │   ├── build_all.py
+    │   ├── build_all.py              ← builds variant A, then B (v1.7.9.8), 8 release files
+    │   ├── build_b.py                ← variant B: copy to %TEMP%, select B, build, check the 8 files (v1.7.9.8)
     │   ├── build_all_github.py     ← CI-only entry point (v1.7.3.4) — calls
     │   │                              build_all.main() unchanged, then publishes
     │   │                              a GitHub Release. Never imported locally.
     │   ├── build_manifest.py       ← Single source of truth for all script lists
     │   ├── build_standalone.py
+    │   ├── exe_modules.py            ← module list of a built EXE: is garminconnect in it (v1.7.9.8)
     │   ├── build_venv.py           ← ensure_build_venv(root, step) — shared
     │   │                              by build.py/build_standalone.py (v1.7.3.2,
     │   │                              replaces two identical copies). Not in
@@ -857,8 +861,8 @@ checksum file, so both distributed targets can self-update.
 `compiler/build_all.py` runs `run_tests.ps1` (all suites, one list) before the build. After both targets complete, `test_build_output.py` runs as a post-build gate.
 `compiler/build_manifest.py` is the single source of truth for all script lists.
 
-**Variant A and variant B (v1.7.9.7):** one source tree, two builds. `garmin/build_variant.py` holds the constant `BUILD_VARIANT` (`"A"`, the default: the `garminconnect` library as before; `"B"`: the official Personal API with the user's own key); `python compiler/select_variant.py A|B|--check` writes it, and `REQUIREMENTS_BY_VARIANT` names the matching requirements file (`requirements.txt` or `requirements-personal.txt`). The build scripts do not know the variant: they build the state of the constant (today `"A"`), and variant B is source code only (no asset, no updater, no executable; an executable is planned as block v1.7.9.8). `run_T1_B.bat` starts a copy of the program in variant B for a test.
+**Variant A and variant B (v1.7.9.7):** one source tree, two builds. `garmin/build_variant.py` holds the constant `BUILD_VARIANT` (`"A"`, the default: the `garminconnect` library as before; `"B"`: the official Personal API with the user's own key); `python compiler/select_variant.py A|B|--check` writes it, and `REQUIREMENTS_BY_VARIANT` names the matching requirements file (`requirements.txt` or `requirements-personal.txt`). Since v1.7.9.8 the build knows the variant: `build_all.py` builds A in the working folder and B from a copy in `%TEMP%` (`build_b.py`), with a package profile (`build_manifest.hidden_imports(variant, target)`), a venv (`build_venv.venv_dir_for`) and file names (`updater.release_names(build_variant.asset_suffix())`, `"_personal_API"` for B) per variant; the working folder stays on A. `run_tests.ps1 -Variant B` runs the B suites. `run_T1_B.bat` starts a copy of the program in variant B for a test.
 
 **Post-v1.7.2 (garmin_collector-3_experiment, Bausteine 27/31/32/33):** both `compiler/build.py`'s and `compiler/build_standalone.py`'s `build_exe()` now invoke PyInstaller from a shared, isolated venv (`compiler/build_manifest.py::BUILD_VENV_DIR`, `D:\Garmin\.venv_gla`) instead of `sys.executable` — `ensure_build_venv()` creates it on first use, installs `requirements.txt` + PyInstaller into it, and reuses it afterwards. Prevents a package installed globally for a different project on the same build machine from being swept into a GLA build (root cause of a >8 GB T3 ZIP, see `CHANGELOG.md`). New `compiler/build_gui.py` ("🦄 Garmin Local Archiv Builder", `bat/run_build_gui.bat`) wraps the manual "copy working dir into a build folder, then run `build_all.py`" workflow into one Tkinter window with a live, elapsed-time-stamped log — not a new build target, just a GUI front end for the existing `build_all.py` sequence (`build_all.py`, whose pre-build gate runs `run_tests.ps1`). Verified end-to-end on a real Windows build. **(v1.7.3.2)** `ensure_build_venv()` itself used to be two identical copies, one in each of `build.py`/`build_standalone.py` — now lives once in `compiler/build_venv.py`, both scripts call `build_venv.ensure_build_venv(root, step=...)`; `step` is each script's own progress-print prefix ("1/4" vs "1/3" — the two scripts have a different total step count, unrelated to this change).
 
-**v1.7.3.4 — GitHub Actions CI/CD:** `build_all.py`'s script body lives in a `main()` function now (was directly under `if __name__ == "__main__":`), so it can be imported — behavior is otherwise unchanged for a local `python build_all.py` run. `compiler/build_venv.py::ensure_build_venv()` reads an optional `GLA_BUILD_VENV_DIR` env var before falling back to `build_manifest.BUILD_VENV_DIR`, so CI never touches the local dev machines' hardcoded `D:\Garmin\.venv_gla`. New CI-only entry point `compiler/build_all_github.py` calls `build_all.main()` unchanged, then — only on success — publishes a GitHub Release (tag `vX.Y.Z` from `version.py`) with the four `build.py`/`build_standalone.py` outputs as assets; never imported by any local build script. Four new workflows under `.github/workflows/`: `test-suite.yml` (runs `run_tests.ps1` on every push to `main`, `windows-latest`), `vulture-check.yml` (dead-code gate, `check_vulture.py`'s exit code), `cve-check.yml` (report-only, `check_cve_whitelist.py` always exits 0 by design), `build-release.yml` (`workflow_dispatch`-only — manual, one click, not every push cuts a release). See `CHANGELOG.md` for the full list and the path-separator/encoding bugs the first real runs surfaced.
+**v1.7.3.4 — GitHub Actions CI/CD:** `build_all.py`'s script body lives in a `main()` function now (was directly under `if __name__ == "__main__":`), so it can be imported — behavior is otherwise unchanged for a local `python build_all.py` run. `compiler/build_venv.py::ensure_build_venv()` reads an optional `GLA_BUILD_VENV_DIR` env var before falling back to `build_manifest.BUILD_VENV_DIR`, so CI never touches the local dev machines' hardcoded `D:\Garmin\.venv_gla`. New CI-only entry point `compiler/build_all_github.py` calls `build_all.main()` unchanged, then — only on success — publishes a GitHub Release (tag `vX.Y.Z` from `version.py`) with the eight `build.py`/`build_standalone.py` outputs as assets (v1.7.9.8: A and B; created as a draft, published after all uploads, deleted on a failed upload); never imported by any local build script. Four new workflows under `.github/workflows/`: `test-suite.yml` (runs `run_tests.ps1` on every push to `main`, `windows-latest`), `vulture-check.yml` (dead-code gate, `check_vulture.py`'s exit code), `cve-check.yml` (report-only, `check_cve_whitelist.py` always exits 0 by design), `build-release.yml` (`workflow_dispatch`-only — manual, one click, not every push cuts a release). See `CHANGELOG.md` for the full list and the path-separator/encoding bugs the first real runs surfaced.

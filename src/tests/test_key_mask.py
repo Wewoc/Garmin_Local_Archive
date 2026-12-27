@@ -179,6 +179,14 @@ def _finish_test(mask, env):
 
 # ── 1. build, states and buttons ────────────────────────────────────────────────────────────────
 
+def test_link_to_the_key_page_sits_below_the_key_field(qtbot):
+    mask = Env().build(qtbot)
+    link, layout = mask._link, mask.layout()
+    assert 'href="https://connect.garmin.com/app/settings/personalApiToken"' in link.text()
+    assert link.openExternalLinks()
+    assert layout.indexOf(link) == layout.indexOf(mask._key) + 1
+
+
 def test_the_key_field_is_a_password_field(qtbot):
     from PyQt6.QtWidgets import QLineEdit as _LE
 

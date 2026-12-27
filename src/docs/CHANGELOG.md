@@ -1,5 +1,23 @@
 # Garmin Local Archive — Changelog
 
+## v1.7.9.8 — Build B as a download: one build run makes both variants, each updates only to itself
+
+`build_all.py` now builds variant A and variant B in one run and leaves eight release files: T2 and T3 of both variants, each ZIP with its `.sha256`. Variant B files carry `_personal_API` in the name. The GitHub release workflow publishes all eight. Variant A is unchanged in names and content.
+
+**What changed:**
+- **Names and updates** (P7.1): `build_variant.asset_suffix()` and `updater.release_names(suffix)` are the one source of the release file names; `frozen_paths.is_t2_standard()` takes the EXE name. The app and the daily run take only the files of their own variant, an unknown variant never takes those of A. The daily run of variant B now checks for a new version.
+- **Build profile** (P7.2): `build_manifest.hidden_imports(variant, target)` leaves `garminconnect` and its helpers out of B and adds `requests`; B has its own build venv from `requirements-personal.txt` and aborts if `garminconnect` is installed in it.
+- **One run for both** (P7.3; `compiler/build_b.py` and `compiler/exe_modules.py`, new): A is built in the working folder, B from a copy in `%TEMP%`; the working folder stays on A. Every built EXE is opened and checked for the presence (A) or absence (B) of `garminconnect`; all eight files are checked at the end. `run_tests.ps1 -Variant B` runs the B suites with the B venv.
+- **Release** (P7.4; `compiler/build_all_github.py`): eight files are uploaded; the release is created as a draft and published only after the last upload. A failed upload deletes the draft and fails the run; a published release is never deleted.
+- **Key page link** (variant B): below the key field a link opens the page at Garmin Connect where the key is created.
+- **Docs**: the T2 instructions name the packages of variant B; README, SECURITY, user and maintainer documents say that B is a download and that one computer account should run one variant only.
+
+**Known limits:** nothing is published yet and the release workflow has not run on GitHub (variant B never under Python 3.11 or on a runner); a real self-update of a B program can be shown only with the release after the first B release; A and B installed side by side share settings, Credential Manager and lock files (from the code: the auto-update of one can close the other); the T2 program of variant B and its `daily_update.exe` and `mcp_server.exe` were not started.
+
+**New modules:** `compiler/build_b.py`, `compiler/exe_modules.py`
+**Changed modules:** `garmin/build_variant.py`, `updater.py`, `frozen_paths.py`, `garmin_app_base.py`, `scheduler/daily_update.py`, `compiler/build_manifest.py`, `compiler/build_venv.py`, `compiler/build.py`, `compiler/build_standalone.py`, `compiler/build_all.py`, `compiler/build_all_github.py`, `app/key_mask.py`, `run_tests.ps1`, `version.py`; tests `test_variant.py`, `test_updater.py`, `test_daily_update.py`, `test_qt_app.py`, `test_static.py`, `test_build_output.py`
+**Test result:** 14577 checks in 89 suites, 0 failed (whole suite via `generate_metrics`, isolated, 2026-12-27, Python 3.13.9), 221 modules in `SHARED_SCRIPTS`; `ruff` clean, Python 3.11 syntax check passes; Vulture 0 findings; `build_dep_map` 28 new (every new handler looked at), 1 gone, 0 regressions; `doc_guard` A 448/448 signatures, B 206/207 modules (the easter egg only)
+
 ## v1.7.9.7 — Build B, source only: the program runs on the official Personal API with your own key (switch, key input, sync, daily run, Force-Refetch)
 
 The second access path of this line can now be used. A build is either variant A (the `garminconnect` library, as before) or variant B (the official Garmin Connect Personal API with your own key). The variant is a constant that a selection script writes, and a second requirements profile leaves `garminconnect` out. In variant B the key is entered in the settings, the sync button and the daily run start the Personal run, and the Force-Refetch fetches days again into the Personal store, shows what would change and writes only what you confirm. What only variant A can do reports one fixed sentence instead of starting. Build B is source code only: no download asset, no updater and no executable yet (block v1.7.9.8). Variant A is unchanged, and the default stays "A".

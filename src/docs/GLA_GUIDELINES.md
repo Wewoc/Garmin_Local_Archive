@@ -140,7 +140,7 @@ model reads it, except through the opt-in cache of v1.7.8.1 ("Diary in MCP": the
 `diary_cache_feed`, the table `mcp_diary_days`, the three tools of `clients/mcp_diary.py`, registered only while that switch is on). Everything is removable (marker
 `DIARY v1.7.8 — REMOVABLE`). Details: `REFERENCE_DIARY.md`, `MAINTENANCE_DIARY.md`.
 
-**Personal API (v1.7.9.x):** the official Garmin Connect Personal API is a second access beside `garminconnect`. It is not a layer and not part of the API sync path: its answers go to a store of their own, `garmin_data/personal/` (sole writer `garmin_personal_writer.py`), never into `raw/`; the key lies encrypted in `garmin_data/log/personal_key.enc` (`garmin_personal_key.py`). One run is `garmin_personal_orchestrator.run_personal()`, a thin orchestrator over shared modules with no branch in `garmin_collector.main()`; since v1.7.9.7 it is started only through `garmin_personal_entry.py` (the Sync buttons of the app in variant B and the daily run), under a lock (`personal/personal_run.lock`, `garmin_personal_lock.py`). `garmin_writer` and the broker `garmin_health_map` join the store with `raw/` per key (API, Personal store, export; a tie goes to `raw/`). The Personal Force-Refetch (`garmin_personal_force.py`, v1.7.9.6) fetches days the store already holds again, shows what would change and writes what the user confirms, always through the sole writers and with safety copies; since v1.7.9.7 the app reaches it in variant B (`garmin_personal_force_run.py`, `app/outputs/force_refetch_personal.py`). **Variants (v1.7.9.7):** one source tree, two builds. `garmin/build_variant.py` holds the switch (`"A"`: `garminconnect`, the default; `"B"`: the Personal API with the user's own key); `compiler/select_variant.py` writes it, and in variant B everything that only variant A can do reports a fixed sentence (`app/a_only_guard.py`) instead of starting. Variant B is source code only (an executable is planned as v1.7.9.8). Details: `REFERENCE_GARMIN.md`, `MAINTENANCE_GARMIN.md`, `REFERENCE_INVARIANTS.md`.
+**Personal API (v1.7.9.x):** the official Garmin Connect Personal API is a second access beside `garminconnect`. It is not a layer and not part of the API sync path: its answers go to a store of their own, `garmin_data/personal/` (sole writer `garmin_personal_writer.py`), never into `raw/`; the key lies encrypted in `garmin_data/log/personal_key.enc` (`garmin_personal_key.py`). One run is `garmin_personal_orchestrator.run_personal()`, a thin orchestrator over shared modules with no branch in `garmin_collector.main()`; since v1.7.9.7 it is started only through `garmin_personal_entry.py` (the Sync buttons of the app in variant B and the daily run), under a lock (`personal/personal_run.lock`, `garmin_personal_lock.py`). `garmin_writer` and the broker `garmin_health_map` join the store with `raw/` per key (API, Personal store, export; a tie goes to `raw/`). The Personal Force-Refetch (`garmin_personal_force.py`, v1.7.9.6) fetches days the store already holds again, shows what would change and writes what the user confirms, always through the sole writers and with safety copies; since v1.7.9.7 the app reaches it in variant B (`garmin_personal_force_run.py`, `app/outputs/force_refetch_personal.py`). **Variants (v1.7.9.7; both built and released since v1.7.9.8):** one source tree, two builds. `garmin/build_variant.py` holds the switch (`"A"`: `garminconnect`, the default; `"B"`: the Personal API with the user's own key); `compiler/select_variant.py` writes it, and in variant B everything that only variant A can do reports a fixed sentence (`app/a_only_guard.py`) instead of starting. Variant B is source code only (an executable is planned as v1.7.9.8). Details: `REFERENCE_GARMIN.md`, `MAINTENANCE_GARMIN.md`, `REFERENCE_INVARIANTS.md`.
 
 ---
 
@@ -672,7 +672,8 @@ the build aborts immediately on a mismatch rather than producing a broken
 EXE that fails at runtime.
 
 Both build scripts run PyInstaller from a shared, isolated venv
-(`compiler/build_manifest.py::BUILD_VENV_DIR`), not the system Python —
+(`compiler/build_manifest.py::BUILD_VENV_DIR`; since v1.7.9.8 variant B has its own venv with the
+suffix `_b`, built from `requirements-personal.txt`), not the system Python —
 prevents a package installed for a different project on the build machine
 from being swept into a GLA build (a >8 GB T3 ZIP was traced to exactly
 that; see `CHANGELOG.md`). `compiler/build_gui.py` ("🦄 Garmin Local
@@ -684,7 +685,11 @@ copy-then-build workflow, not a new build target.
 manual, one-click trigger, never automatic on push). It runs the same
 `build_all.py` pipeline through a thin CI-only wrapper
 (`compiler/build_all_github.py`) and, only on success, publishes a
-GitHub Release with the four build outputs attached. Local builds via
+GitHub Release with the eight build outputs (v1.7.9.8: T2 and T3 of
+variant A and B, each ZIP with its `.sha256`). The release is created as a
+draft and published only after all uploads; a failed upload deletes the
+draft and fails the run. `build_all.py` builds A in the working folder and
+B from a copy in `%TEMP%`. Local builds via
 `build_all.py`/`build_gui.py` are unaffected and remain the primary
 path.
 

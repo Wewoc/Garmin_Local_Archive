@@ -499,7 +499,7 @@ from datetime import date as _date  # noqa: E402
 _GAP_BIG = (_date(2026, 1, 1), _date(2026, 1, 31), 31)
 _VARIANT_LINE = "  ✗ The program file build_variant.py could not be read or holds an unknown variant (neither A nor B). Nothing was started."
 _SETTINGS_LINES = ["  Settings missing or incomplete.", "  Please open the app and save your settings first."]
-_B_ORDER = ["variant", "saved", "folder_check", "schema_check", "sync", "context", "dash"]
+_B_ORDER = ["variant", "saved", "folder_check", "schema_check", "version", "sync", "context", "dash"]
 _A_ORDER = ["variant", "password", "folder_check", "schema_check", "rhr", "track", "device", "prediction", "bodybattery",
             "catchup", "version", "gap", "sync", "context", "dash"]
 
@@ -587,17 +587,17 @@ def _run_v(arch, personal=True, saved=True, email="", extra=None, outdated=False
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-section("D7. daily_update.main(): variant B has no e-mail, no password, no hints, no gap detection, no version check")
+section("D7. daily_update.main(): variant B has no e-mail, no password, no hints, no gap detection")
 
 with _isolated_log_env("du_b") as _b:
     _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive")
     check("D7 B without an e-mail (settings saved): the run goes on and ends with exit code 0", _code == 0)
-    check("D7 B order: variant, settings check, folder check, schema check, sync, context sync, dashboards (nothing of variant A in between)",
+    check("D7 B order: variant, settings check, folder check, schema check, version check, sync, context sync, dashboards (nothing of variant A in between)",
           _order == _B_ORDER)
     check("D7 B the password is never loaded", _m["password"].call_count == 0)
     check("D7 B the sync sees an empty GARMIN_EMAIL and an empty GARMIN_PASSWORD", _seen == {"email": "", "password": "", "migrate": None})
-    check("D7 B the two B lines are in the log (no update check, the Personal run chooses its days)",
-          "  Update check is off in variant B." in _rec.m["info"] and "  Variant B: the Personal run chooses its days itself." in _rec.m["info"])
+    check("D7 B the B line is in the log (the Personal run chooses its days)",
+          "  Variant B: the Personal run chooses its days itself." in _rec.m["info"])
     check("D7 B no gap line of variant A", not any("Gap detected" in x or "yesterday sync" in x for x in _rec.m["info"]))
     check("D7 B the daily log is started and closed, the redact filter attached", _m["start_log"].call_count == 1
           and _m["attach"].call_count == 1 and _m["close"].call_count == 1)
@@ -614,7 +614,8 @@ with _isolated_log_env("du_b_gap") as _b:
 with _isolated_log_env("du_b_version") as _b:
     _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", newer=("v9.9.9", {"x": 1}),
                                                    extra={"daily_update_auto_update": True})
-    check("D7 B a newer release (and auto-update on): no version check, exit code 0, never 5", _code == 0 and _m["version"].call_count == 0)
+    check("D7 B a newer release (auto-update on, not an installed EXE): checked once, a warning, exit code 5",
+          _code == 5 and _m["version"].call_count == 1 and "  Update available: v9.9.9" in _rec.m["warning"])
 
 with _isolated_log_env("du_b_migrate") as _b:
     _code, _m, _rec, _env, _order, _seen = _run_v(_b / "archive", outdated=True, extra={"daily_update_auto_migrate": True})
@@ -877,5 +878,78 @@ check("D10 a reload that fails: False, the fixed line with the type, the entry p
 check("D10 garmin_config is back at its values after a failed reload too",
       _cfgd.SESSION_LOG_PREFIX == "garmin" and isinstance(_cfgd.SYNC_DAYS, int))
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+section("D9. v1.7.9.8 (P7.1): the unattended update takes only the release files of its own variant")
+
+import sys as _sys9  # noqa: E402
+import build_variant as _bv9  # noqa: E402
+
+
+def _release9(*suffixes):
+    return {"assets": [{"name": name, "browser_download_url": "https://example.invalid/" + name}
+                       for s in suffixes for name in _du.updater.release_names(s).values() if not name.endswith(".exe")]}
+
+
+def _apply9(tmp, variant, is_t3, release):
+    """(prepare_update calls, helper starts, error text) of one _apply_update_unattended() run; nothing real is touched."""
+    prepare, popen = MagicMock(), MagicMock()
+    error = ""
+    with patch.object(_bv9, "BUILD_VARIANT", variant), \
+            patch.object(_du.updater, "prepare_update", prepare), \
+            patch.object(_du.subprocess, "Popen", popen), \
+            patch.object(_du.subprocess, "run"), \
+            patch.object(_du.process_status, "get_pid", return_value=None), \
+            patch.object(_du.process_status, "is_mcp_running", return_value=False), \
+            patch.object(_du, "_repo_root", tmp), \
+            patch.object(_sys9, "executable", str(tmp / "daily_update.exe")):
+        try:
+            _du._apply_update_unattended(release, is_t3)
+        except RuntimeError as e:
+            error = str(e)
+    return prepare.call_args_list, popen.call_count, error
+
+
+with _isolated_log_env("du_upd") as _b:
+    _both = _release9("", "_personal_API")
+    for _variant, _suffix in (("A", ""), ("B", "_personal_API")):
+        for _is_t3, _key in ((False, "t2"), (True, "t3")):
+            _calls, _starts, _err = _apply9(_b, _variant, _is_t3, _both)
+            _n = _du.updater.release_names(_suffix)
+            check(f"D9 {_variant} {_key}: a release with A and B files: exactly the {_variant} ZIP and checksum, one helper start",
+                  _err == "" and _starts == 1 and len(_calls) == 1
+                  and _calls[0].args[1] == "https://example.invalid/" + _n[f"{_key}_zip"]
+                  and _calls[0].args[2] == "https://example.invalid/" + _n[f"{_key}_checksum"])
+    for _variant, _other in (("B", ""), ("A", "_personal_API")):
+        for _is_t3 in (False, True):
+            _calls, _starts, _err = _apply9(_b, _variant, _is_t3, _release9(_other))
+            check(f"D9 {_variant} {'t3' if _is_t3 else 't2'}: a release with only the other variant's files: "
+                  "an error, nothing downloaded, no helper",
+                  "ZIP asset" in _err and not _calls and _starts == 0)
+
+
+def _gate9(tmp, variant, exe_present):
+    """main() with a newer release and auto-update on, from a T2 layout under tmp that holds exe_present."""
+    (tmp / "scheduler").mkdir(parents=True)
+    (tmp / exe_present).write_text("x")
+    apply = MagicMock()
+    with patch.object(_bv9, "BUILD_VARIANT", variant), \
+            patch.object(_du, "__file__", str(tmp / "scheduler" / "daily_update.py")), \
+            patch.object(_du.frozen_paths, "is_t3_standalone", return_value=False), \
+            patch.object(_du, "_apply_update_unattended", apply):
+        code, *_ = _run_v(tmp / "archive", personal=variant == "B", newer=("v9.9.9", {"assets": []}),
+                          extra={"daily_update_auto_update": True}, email="" if variant == "B" else "a@example.invalid")
+    return code, apply.call_count
+
+
+with _isolated_log_env("du_gate_b") as _b:
+    check("D9 gate: B with its own T2 EXE applies the update",
+          _gate9(_b / "i", "B", "Garmin_Local_Archive_personal_API.exe") == (0, 1))
+with _isolated_log_env("du_gate_b_a") as _b:
+    check("D9 gate: B next to only the A EXE applies nothing (exit code 5)",
+          _gate9(_b / "i", "B", "Garmin_Local_Archive.exe") == (5, 0))
+with _isolated_log_env("du_gate_a_b") as _b:
+    check("D9 gate: A next to only the B EXE applies nothing (exit code 5)",
+          _gate9(_b / "i", "A", "Garmin_Local_Archive_personal_API.exe") == (5, 0))
 
 summary()

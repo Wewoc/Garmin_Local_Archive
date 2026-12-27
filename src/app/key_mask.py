@@ -103,6 +103,9 @@ _TXT_BUSY_REFRESH = "Another operation is still running; the key state is read a
 _TXT_TIP_KEY = ("Paste the key from the Garmin Connect website. "
                 "The key stays in the clipboard until you copy something else.")
 _TXT_HINT_KEY = "Personal API key"
+_URL_KEY = "https://connect.garmin.com/app/settings/personalApiToken"      # where the user creates the key
+_TXT_LINK_KEY = "\u2192 Create your key at Garmin Connect"
+_HTML_LINK = '<a href="{url}"{style}>{text}</a>'
 _TXT_HINT_DATE = "YYYY-MM-DD"
 _TXT_TIP_RUNTIME = "The runtime you chose when you created the key on the Garmin Connect website."
 
@@ -159,6 +162,14 @@ class KeyMask(QWidget):
         self._key.setPlaceholderText(_TXT_HINT_KEY)
         self._key.setToolTip(_TXT_TIP_KEY)
         layout.addWidget(self._key)
+
+        color = self._colors.get("text")                        # the default link blue is unreadable on a dark theme
+        style = f' style="color: {color};"' if isinstance(color, str) and color else ""
+        self._link = QLabel(_HTML_LINK.format(url=_URL_KEY, style=style, text=_TXT_LINK_KEY))
+        self._link.setTextFormat(Qt.TextFormat.RichText)        # a constant of this module, never text from outside
+        self._link.setOpenExternalLinks(True)
+        self._link.setToolTip(_URL_KEY)
+        layout.addWidget(self._link)
 
         row = QHBoxLayout()
         self._runtime = QComboBox()

@@ -44,8 +44,9 @@ Console behaviour:
 Variant B (v1.7.9.7, P6e-3b, the official Personal API): the same script, the same steps 1 to 7, but without what only
 variant A has. No e-mail and no password (step 1 asks instead whether the app ever saved its settings), no hints 4b to 4f,
 no gap detection and no hard stop (the Personal run chooses its days itself), no schema migration (a schema that is
-outdated stops the run with exit code 1 and one more line), no version check and no auto-update (the releases it asks for
-are those of variant A). Step 8 reloads garmin_config, so that the values of step 7 reach the run, and calls
+outdated stops the run with exit code 1 and one more line). Version check and auto-update run in both variants since
+v1.7.9.8; each variant takes only its own release files (build_variant.asset_suffix()).
+Step 8 reloads garmin_config, so that the values of step 7 reach the run, and calls
 garmin_personal_entry.main() in this process; its two flags decide: had_errors is a failed step (exit code 3), had_incomplete
 one warning line. A build_variant.py that cannot be read or holds an unknown variant stops the run before anything else (exit code 3).
 
@@ -477,16 +478,13 @@ def _apply_update_unattended(release_json: dict, is_t3: bool) -> None:
     own process is never frozen under T2, so is_t3_standalone() alone
     can't tell T2 apart from T1 from inside this function; the caller
     already did that work with is_t2_standard(__file__)."""
-    if is_t3:
-        zip_asset_name, checksum_asset_name = (
-            updater.T3_ZIP_ASSET_NAME, updater.T3_ZIP_CHECKSUM_ASSET_NAME)
-    else:
-        zip_asset_name, checksum_asset_name = (
-            updater.T2_ZIP_ASSET_NAME, updater.T2_ZIP_CHECKSUM_ASSET_NAME)
+    import build_variant   # lazy, like in _is_personal(): garmin/ is on sys.path by now
+    names = updater.release_names(build_variant.asset_suffix())
+    target = "t3" if is_t3 else "t2"
 
-    zip_url = updater.resolve_release_asset(release_json, zip_asset_name)
+    zip_url = updater.resolve_release_asset(release_json, names[f"{target}_zip"])
     checksum_url = updater.resolve_release_asset(
-        release_json, checksum_asset_name)
+        release_json, names[f"{target}_checksum"])
     if not zip_url:
         raise RuntimeError(
             f"release has no {'T3' if is_t3 else 'T2'} ZIP asset")
@@ -912,7 +910,7 @@ def main() -> int:
     log.info(f"Date:    {date.today().isoformat()}")
 
     # ── 0. Variant (v1.7.9.7, P6e-3b) ─────────────────────────────────────────
-    # Asked once, before anything else: variant B has no e-mail, no password, no gap detection and no version check
+    # Asked once, before anything else: variant B has no e-mail, no password and no gap detection
     # (the steps below say so with `personal`). A variant that is neither A nor B, or a build_variant.py that cannot be read,
     # stops here, loudly, and starts nothing: it must not run as A. Any exception is the same stop and only the fixed line is
     # logged (never the text of the exception). The line goes to the console only, the daily log is not started yet.
@@ -1005,12 +1003,8 @@ def main() -> int:
         _check_prediction_catchup(base_dir)
 
     # ── 5. Version check (non-blocking)───────────────────────────────────────
-    # B: no check. The releases it asks for are those of variant A; an auto-update would put variant A in its place.
-    if personal:
-        update_available, release_json = None, None
-        log.info("  Update check is off in variant B.")
-    else:
-        update_available, release_json = _check_version()
+    # Both variants (v1.7.9.8): the release is the same, the files an update takes are those of the own variant.
+    update_available, release_json = _check_version()
     if update_available:
         log.warning(f"  A new version is available: {update_available}")
         log.warning(f"  You are running: {APP_VERSION}")
@@ -1094,7 +1088,9 @@ def main() -> int:
     if update_available:
         auto_apply = bool(s.get("daily_update_auto_update", False))
         is_t3 = frozen_paths.is_t3_standalone()
-        is_updatable_target = is_t3 or frozen_paths.is_t2_standard(__file__)
+        import build_variant
+        t2_exe = updater.release_names(build_variant.asset_suffix())["t2_exe"]
+        is_updatable_target = is_t3 or frozen_paths.is_t2_standard(__file__, t2_exe)
         if auto_apply and is_updatable_target:
             log.warning(f"  Update available: {update_available} — "
                         f"applying automatically.")

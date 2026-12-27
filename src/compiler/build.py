@@ -40,8 +40,6 @@ from pathlib import Path
 import build_manifest as manifest
 import build_venv
 
-APP_NAME = "Garmin_Local_Archive"
-
 SCRIPTS         = manifest.SCRIPTS
 INFO_INCLUDE    = manifest.INFO_INCLUDE
 SCRIPT_SIGNATURES = {
@@ -106,14 +104,20 @@ def validate_scripts(root: Path):
     print("  ✓ All scripts and data files present and valid.")
 
 
+def app_name(root: Path) -> str:
+    """The EXE name of the tree's variant, without ".exe"."""
+    return build_venv.names_for(build_venv.tree_variant(root))["t2_exe"][:-4]
+
+
 def build_exe(root: Path, venv_python: Path):
+    APP_NAME = app_name(root)
     entry_point = root / "garmin_app.py"
     print(f"\n[3/4] Building {APP_NAME}.exe (Target 2 — Python required) ...")
 
     asset_data = []
 
     hidden_args = []
-    for h in manifest.HIDDEN_IMPORTS_COMMON:
+    for h in manifest.hidden_imports(build_venv.tree_variant(root), "t2"):
         hidden_args += ["--hidden-import", h]
 
     cmd = [
@@ -135,6 +139,7 @@ def build_exe(root: Path, venv_python: Path):
 
 
 def build_zip(root: Path):
+    APP_NAME = app_name(root)
     exe           = root / f"{APP_NAME}.exe"
     zip_path      = root / f"{APP_NAME}.zip"
     checksum_path = root / f"{APP_NAME}.zip.sha256"
@@ -277,7 +282,7 @@ def main():
 
     build_exe(root, venv_python)
 
-    exe = root / f"{APP_NAME}.exe"
+    exe = root / f"{app_name(root)}.exe"
     print(f"\n  ✓ Build successful: {exe}")
 
     build_zip(root)

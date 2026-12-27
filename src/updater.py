@@ -54,21 +54,29 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-# Asset-Namen exakt wie von compiler/build_standalone.py::build_combined_zip()
-# erzeugt bzw. (Bauauftrag-Schritt 12) künftig zusätzlich hochgeladen.
-T3_ZIP_ASSET_NAME           = "Garmin_Local_Archive_Standalone.zip"
-T3_ZIP_CHECKSUM_ASSET_NAME  = T3_ZIP_ASSET_NAME + ".sha256"
-
-# T2-Pendant (v1.7.2.4-Nacherweiterung, Baustein 27) — exakt wie von
-# compiler/build.py::build_zip() erzeugt (APP_NAME = "Garmin_Local_Archive").
-T2_ZIP_ASSET_NAME           = "Garmin_Local_Archive.zip"
-T2_ZIP_CHECKSUM_ASSET_NAME  = T2_ZIP_ASSET_NAME + ".sha256"
-
 UPDATE_PENDING_DIRNAME = "_update_pending"
 
 # v1.7.2.4.1 — Startup-Handshake zwischen der (neu gestarteten) GUI und
 # updater_helper.ps1. Leere Datei, nur ihre Existenz zählt.
 UPDATE_SUCCESS_FLAG_NAME = "_update_success.flag"
+
+
+def release_names(suffix: str) -> dict:
+    """
+    Die Dateinamen eines Builds (v1.7.9.8, P7.1): ZIP, Checksum-Datei und
+    GUI-EXE für T2 und T3. `suffix` kommt von build_variant.asset_suffix()
+    ("" für Variante A, "_personal_API" für Variante B) und hat bewusst
+    keinen Vorgabewert: wer ihn vergisst, soll laut scheitern und nicht
+    still die Dateien von A nehmen. daily_update.exe und mcp_server.exe
+    heißen in beiden Varianten gleich und stehen deshalb nicht hier.
+    """
+    names = {}
+    for key, stem in (("t2", "Garmin_Local_Archive" + suffix),
+                      ("t3", "Garmin_Local_Archive_Standalone" + suffix)):
+        names[f"{key}_zip"] = f"{stem}.zip"
+        names[f"{key}_checksum"] = f"{stem}.zip.sha256"
+        names[f"{key}_exe"] = f"{stem}.exe"
+    return names
 
 
 def resolve_release_asset(release_json: dict, asset_name: str) -> str | None:

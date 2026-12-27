@@ -1505,8 +1505,11 @@ for _n in ast.walk(_km_tree):
         _km_docs.add(id(_n.body[0].value))
 _km_strings = [_n.value for _n in ast.walk(_km_tree)
                if isinstance(_n, ast.Constant) and isinstance(_n.value, str) and id(_n) not in _km_docs]
+# the only two exceptions, by exact value: the web address of Garmin's key page and the HTML frame of that link
+_KM_LINK_STRINGS = ("https://connect.garmin.com/app/settings/personalApiToken", '<a href="{url}"{style}>{text}</a>')
 check("7k keine Zeichenkette (ohne Docstrings) nennt Einstellungen, Schlüsselbund, Konfiguration oder einen Pfad",
-      not any(_w in _s.lower() for _s in _km_strings for _w in ("settings", "keyring", "credential", ".json", "/", "\\", "garmin_config")))
+      not any(_w in _s.lower() for _s in _km_strings if _s not in _KM_LINK_STRINGS
+              for _w in ("settings", "keyring", "credential", ".json", "/", "\\", "garmin_config")))
 
 
 def _km_importer(source):
@@ -1913,11 +1916,14 @@ def _du_side(call):
     return None
 
 
-_du_a_only = ("_load_password", "_detect_gap", "_check_version", "_check_resting_hr_repair", "_check_track_migration",
+_du_a_only = ("_load_password", "_detect_gap", "_check_resting_hr_repair", "_check_track_migration",
               "_check_device_repair", "_check_prediction_repair", "_check_body_battery_repair", "_check_prediction_catchup")
 check("7o main() ruft jeden Schritt, den nur Variante A hat, genau einmal und nur auf der A-Seite einer Bedingung über `personal`: "
       + ", ".join(f"{_f}={len(_du_calls(_du_main, _f))}/{_du_side(_du_calls(_du_main, _f)[0]) if _du_calls(_du_main, _f) else '-'}" for _f in _du_a_only),
       all(len(_du_calls(_du_main, _f)) == 1 and _du_side(_du_calls(_du_main, _f)[0]) == "A" for _f in _du_a_only))
+_du_version = _du_calls(_du_main, "_check_version")
+check("7o die Versionsprüfung läuft genau einmal und in beiden Varianten (v1.7.9.8), auf keiner Seite von `personal`",
+      len(_du_version) == 1 and _du_side(_du_version[0]) is None)
 _du_saved = _du_calls(_du_main, "_settings_saved")
 check("7o die Prüfung der gespeicherten Einstellungen läuft genau einmal und nur in B", len(_du_saved) == 1 and _du_side(_du_saved[0]) == "B")
 _du_isp = _du_calls(_du_main, "_is_personal")
@@ -2377,6 +2383,22 @@ check("7j test_home_isolated.py steht in run_tests.ps1 (pytest, nicht auskomment
 # ══════════════════════════════════════════════════════════════════════════════
 # section("8. mypy — type checking")
 # Uncomment and implement when mypy is added to the toolchain.
+
+# ── 7q (v1.7.9.8, P7.3): the B suite list of run_tests.ps1 ────────────────────
+import re  # noqa: E402
+
+_rt = (_ROOT / "run_tests.ps1").read_text(encoding="utf-8")
+_b_block = re.search(r"^\$BSuites = @\((.*?)\)", _rt, re.M | re.S)
+_b_suites = re.findall(r'"(test_\w+\.py)"', _b_block.group(1)) if _b_block else []
+_b_expected = {p.name for p in (_ROOT / "tests").glob("test_personal_*.py")} | {
+    "test_session_log.py", "test_key_status.py", "test_key_mask.py", "test_key_mask_wiring.py",
+    "test_force_refetch_personal.py", "test_backup_personal.py", "test_density.py", "test_updater.py"}
+check("7q run_tests.ps1 -Variant B: exactly every test_personal_*.py and the other B suites, each once "
+      f"(missing {sorted(_b_expected - set(_b_suites))}, extra {sorted(set(_b_suites) - _b_expected)})",
+      sorted(_b_suites) == sorted(_b_expected))
+_run_labels = re.findall(r'^Run-And-Tee\s+"(?:python|pytest)"\s+@\([^)]*\)\s+"([^"]+)"', _rt, re.M)
+check("7q every B suite has its Run-And-Tee line (else it would be skipped without a word)",
+      set(_b_suites) <= set(_run_labels))
 
 # ── Summary ────────────────────────────────────────────────────────────────────
 summary()

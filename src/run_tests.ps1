@@ -1,5 +1,21 @@
 # run_tests.ps1 - Garmin Local Archive
 # Output gleichzeitig auf Konsole und in Log-Datei (UTF-8 ohne BOM).
+# Ohne Parameter laufen alle Suiten. -Variant B (v1.7.9.8, P7.3): nur die Suiten aus $BSuites, gedacht fuer die
+# B-Kopie von compiler/build_b.py. -Python <python.exe>: alle Suiten mit diesem Interpreter (B-venv ohne garminconnect).
+param(
+    [ValidateSet("A", "B")][string]$Variant = "A",
+    [string]$Python = ""
+)
+
+# Die Suiten, die fuer Variante B zaehlen. test_static wacht ueber die Liste.
+$BSuites = @(
+    "test_personal_key.py", "test_personal_api.py", "test_personal_adapter.py", "test_personal_writer.py",
+    "test_personal_run.py", "test_personal_day.py", "test_personal_orchestrator.py", "test_personal_finish.py",
+    "test_personal_force.py", "test_personal_lock.py", "test_personal_entry.py", "test_personal_force_run.py",
+    "test_personal_sync.py", "test_session_log.py", "test_key_status.py", "test_key_mask.py",
+    "test_key_mask_wiring.py", "test_force_refetch_personal.py", "test_backup_personal.py", "test_density.py",
+    "test_updater.py"
+)
 
 $ErrorActionPreference = "Continue"
 $LOGFILE = Join-Path $PSScriptRoot "test_all_log.txt"
@@ -26,6 +42,11 @@ function Write-Log {
 
 function Run-And-Tee {
     param([string]$Command, [string[]]$Arguments, [string]$SuiteLabel)
+    if ($Variant -eq "B" -and $BSuites -notcontains $SuiteLabel) { return }
+    if ($Python) {
+        if ($Command -eq "pytest") { $Arguments = @("-m", "pytest") + $Arguments }
+        $Command = $Python
+    }
     $collectedLines = New-Object System.Collections.Generic.List[string]
     # Zuruecksetzen, damit ein nicht startbares Kommando nicht den Exit-Code der Vor-Suite erbt
     $global:LASTEXITCODE = $null
@@ -169,6 +190,11 @@ Run-And-Tee "pytest"  @("tests/test_chat_session_store.py", "-v")   "test_chat_s
 Run-And-Tee "pytest"  @("tests/test_cloud_credential_store.py", "-v") "test_cloud_credential_store.py"
 Run-And-Tee "pytest"  @("tests/test_mcp_process.py", "-v")           "test_mcp_process.py"
 Run-And-Tee "python" @("tests/test_static.py")          "test_static.py"
+
+# Ein Name in $BSuites ohne Run-And-Tee-Zeile (oder ein Lauf ohne Suite) darf nicht gruen sein
+if ($Variant -eq "B" -and $Script:SuiteSummaries.Count -ne $BSuites.Count) {
+    $Script:FailedSuites += "B-Liste: $($Script:SuiteSummaries.Count) von $($BSuites.Count) Suiten gelaufen"
+}
 
 # Gesamt-Zusammenfassung
 $summaryLine = [string]::new([char]0x2550, 57)

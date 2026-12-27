@@ -9,13 +9,16 @@ CI-only entry point (.github/workflows/build-release.yml, workflow_dispatch).
 Runs build_all.main() completely unchanged — the local build pipeline
 (tests, Target 2, Target 3, post-build validation) does not know or care
 whether it is running locally or in CI — then, only on success, publishes
-a GitHub Release carrying the four build.py/build_standalone.py output
-files (Garmin_Local_Archive.zip[.sha256], Garmin_Local_Archive_Standalone
-.zip[.sha256]).
+a GitHub Release carrying the eight build.py/build_standalone.py output
+files (v1.7.9.8: T2 and T3, variant A and B, each ZIP with its .sha256;
+variant B with "_personal_API" in the name). The variant B venv is made by
+the build itself next to the A venv.
 
 build_all.main() raises SystemExit(1) on any test/build failure (see its
 own sys.exit(1) calls); since that is never caught here, no Release is
-created unless the entire local pipeline actually succeeded.
+created unless the entire local pipeline actually succeeded. The release is
+created as a draft, the files are uploaded, and only then it is published
+(v1.7.9.8); a failed upload deletes the draft and ends the run with an error.
 
 Sets GLA_BUILD_VENV_DIR before importing build_all, so build_venv.py's
 ensure_build_venv() (compiler/build_venv.py) builds in a CI-owned venv
@@ -35,6 +38,7 @@ from pathlib import Path
 import requests
 
 import build_all
+import build_venv
 
 # Neither of these needs to happen before the imports above — build_all's
 # own GLA_BUILD_VENV_DIR read and this module's prints all happen later,
@@ -52,12 +56,10 @@ sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 _root = Path(__file__).parent.parent   # compiler/ → src/
 
-_ASSET_FILES = [
-    "Garmin_Local_Archive.zip",
-    "Garmin_Local_Archive.zip.sha256",
-    "Garmin_Local_Archive_Standalone.zip",
-    "Garmin_Local_Archive_Standalone.zip.sha256",
-]
+# v1.7.9.8 (P7.4): the 8 release files — T2 and T3, variant A and B, each ZIP with its .sha256. The names come from
+# the same place the build and the program's update use (build_venv.names_for).
+_ASSET_FILES = [build_venv.names_for(variant)[f"{target}_{kind}"]
+                for variant in ("A", "B") for target in ("t2", "t3") for kind in ("zip", "checksum")]
 
 
 def _read_app_version() -> str:
@@ -95,18 +97,55 @@ def _api(method: str, url: str, **kwargs):
     return resp
 
 
-def _create_release(tag: str, notes: str, prerelease: bool) -> dict:
-    repo = os.environ["GITHUB_REPOSITORY"]
+def _releases_url(suffix: str = "") -> str:
+    return f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/releases{suffix}"
+
+
+def _published_release_exists(tag: str) -> bool:
+    """GitHub answers 404 when no published release has this tag (drafts are not listed here)."""
+    try:
+        _api("GET", _releases_url(f"/tags/{tag}"))
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 404:
+            return False
+        raise
+    return True
+
+
+def _create_draft(tag: str, notes: str, prerelease: bool) -> dict:
+    """A draft is not public and creates no tag; _publish_release() makes it public."""
     payload = {
         "tag_name": tag,
         "name": tag,
         "body": notes,
+        "draft": True,
+        "prerelease": prerelease,
+    }
+    return _api("POST", _releases_url(), json=payload).json()
+
+
+def _publish_release(release_id: int, prerelease: bool) -> dict:
+    payload = {
         "draft": False,
         "prerelease": prerelease,
         "make_latest": "false" if prerelease else "true",
     }
-    return _api("POST", f"https://api.github.com/repos/{repo}/releases",
-                json=payload).json()
+    return _api("PATCH", _releases_url(f"/{release_id}"), json=payload).json()
+
+
+def _remove_draft(release_id: int):
+    """After a failure. Deletes the release only while GitHub says it is still a draft: a publish request whose
+    answer got lost may have succeeded. Returns the release if it turns out to be published, else None."""
+    try:
+        release = _api("GET", _releases_url(f"/{release_id}")).json()
+        if release["draft"] is False:
+            return release
+        _api("DELETE", _releases_url(f"/{release_id}"))
+        print("  The draft release was deleted — nothing was published.")
+    except Exception as exc:
+        print(f"  ⚠ The draft release (id {release_id}) could not be removed ({type(exc).__name__}: {exc}). "
+              "Look at the releases page and delete it by hand.")
+    return None
 
 
 def _upload_asset(upload_url: str, path: Path) -> None:
@@ -124,16 +163,39 @@ def main() -> None:
     notes = _release_notes()
     prerelease = os.environ.get("GLA_RELEASE_PRERELEASE", "false").strip().lower() == "true"
 
-    print(f"\nCreating GitHub Release {tag} (prerelease={prerelease}) ...")
-    release = _create_release(tag, notes, prerelease)
+    # before the release exists: a release without all of its files must not be published
+    missing = [name for name in _ASSET_FILES if not (_root / name).is_file()]
+    if missing:
+        print(f"  ✗ Expected build output missing: {', '.join(missing)} — no release was created.")
+        sys.exit(1)
 
-    for name in _ASSET_FILES:
-        path = _root / name
-        if not path.exists():
-            print(f"  ✗ Expected build output missing: {path}")
-            sys.exit(1)
-        print(f"  Uploading {name} ...")
-        _upload_asset(release["upload_url"], path)
+    # a draft could be created next to an existing release of the same tag and would fail only when published
+    if _published_release_exists(tag):
+        print(f"  ✗ A release {tag} is already published — no release was created.")
+        sys.exit(1)
+
+    print(f"\nCreating draft release {tag} (prerelease={prerelease}) ...")
+    release = _create_draft(tag, notes, prerelease)
+
+    # the draft becomes public only after the last upload; a failure (also a cancelled run) removes it
+    uploaded = False
+    try:
+        for name in _ASSET_FILES:
+            print(f"  Uploading {name} ...")
+            _upload_asset(release["upload_url"], _root / name)
+        uploaded = True
+        print("  Publishing ...")
+        release = _publish_release(release["id"], prerelease)
+    except BaseException as exc:
+        print(f"  ✗ The release failed: {type(exc).__name__}: {exc}")
+        published = _remove_draft(release["id"])
+        if published is None:
+            raise
+        if not uploaded:  # published from outside during the uploads: incomplete, never a success, never deleted
+            print("  ✗ The release is PUBLIC but files are missing. Delete it by hand on the releases page.")
+            raise
+        print("  The release is published after all, with all files; only GitHub's answer was lost.")
+        release = published
 
     print(f"\n✓ Release published: {release['html_url']}")
 

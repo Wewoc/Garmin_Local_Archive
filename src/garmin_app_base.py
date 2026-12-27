@@ -653,14 +653,18 @@ class GarminApp(QMainWindow):
         downloads, not worth risking T3's reliability to chase further).
         """
         is_t3 = frozen_paths.is_t3_standalone()
-        if is_t3:
-            zip_asset_name, checksum_asset_name, gui_exe_name = (
-                updater.T3_ZIP_ASSET_NAME, updater.T3_ZIP_CHECKSUM_ASSET_NAME,
-                "Garmin_Local_Archive_Standalone.exe")
-        else:
-            zip_asset_name, checksum_asset_name, gui_exe_name = (
-                updater.T2_ZIP_ASSET_NAME, updater.T2_ZIP_CHECKSUM_ASSET_NAME,
-                "Garmin_Local_Archive.exe")
+        # v1.7.9.8 (P7.1): each variant updates only from its own release files.
+        import build_variant
+        try:
+            names = updater.release_names(build_variant.asset_suffix())
+        except ValueError:
+            self._log("✗ Update failed: the build variant of this program is "
+                      "not known. Nothing was changed.")
+            return
+        target = "t3" if is_t3 else "t2"
+        zip_asset_name, checksum_asset_name, gui_exe_name = (
+            names[f"{target}_zip"], names[f"{target}_checksum"],
+            names[f"{target}_exe"])
 
         def worker():
             zip_url = updater.resolve_release_asset(

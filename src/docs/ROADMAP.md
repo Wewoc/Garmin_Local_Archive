@@ -6,7 +6,7 @@
 
 ---
 
-**Currently stable — v1.7.9.7**
+**Currently stable — v1.7.9.8**
 
 ---
 
@@ -14,18 +14,6 @@
 
 An optional second access path through Garmin's official Personal API. Every
 step is its own release; the order below is the build order.
-
-### v1.7.9.8 — Build B as an executable (local build)
-
-- The build scripts take the variant: a second package profile without
-  `garminconnect` and its helpers, own EXE and ZIP names for variant B.
-- The updater of a variant B build never offers an update of variant A, and the
-  updater of variant A never offers one of variant B.
-- Built locally by the maintainer; no download asset is published.
-
-*Pre-condition: v1.7.9.7.*
-
----
 
 ### v1.7.9.9 — Risk assessment (analysis only)
 
@@ -79,8 +67,7 @@ inference). This is the last step of the line.
 
 ---
 
-**Not in this line:** a published download asset for build B (the local build
-is v1.7.9.8), a combined build with both
+**Not in this line:** a combined build with both
 access paths, and a Personal API path for the steps backfill, race-prediction
 catch-up and capability scan (the live fetch is v1.7.9.11).
 

@@ -1,4 +1,4 @@
-# Garmin Local Archive — Desktop App v1.7.9.7
+# Garmin Local Archive — Desktop App v1.7.9.8
 
 Drei Dokumente:
   QUICKSTART.txt   → first-time setup in a few minutes
@@ -60,6 +60,12 @@ info/                        ← documentation (optional)
 
 ```bash
 pip install garminconnect openpyxl keyring
+```
+
+Variant B (`Garmin_Local_Archive_personal_API.zip`, see "Variant B: the Personal API") needs these instead:
+
+```bash
+pip install requests openpyxl keyring cryptography
 ```
 
 **Step 3 — Run the app**
@@ -142,9 +148,11 @@ Click **Save Settings** — settings are remembered between sessions.
 
 ## Variant B: the Personal API
 
-*(v1.7.9.7, source code only)* In variant B the app uses the official Garmin Personal API with your own key instead of the `garminconnect` library. How to switch the source tree and the table of what variant B does not deliver are in the README (section "Personal API (variant B, source code only)").
+*(v1.7.9.7; release files since v1.7.9.8)* In variant B the app uses the official Garmin Personal API with your own key instead of the `garminconnect` library. The release files of variant B carry `_personal_API` in the name (ZIP and EXE); they are installed like the variant A files described above. How to switch the source tree and the table of what variant B does not deliver are in the README (section "Personal API (variant B)").
 
-- **Settings → Personal API key:** paste the key, choose the runtime you set at Garmin (or an exact date), **Save key**. The status line shows whether a key is stored and how long it lasts; **Test connection** asks the Personal API once; **Remove key** asks first. The key is never shown again, never written to a log, a mirror or a backup. The Garmin account fields (Email, Password) are hidden in variant B.
+Use one variant per computer account: unzip into its own folder and do not run A and B side by side (they share settings, Credential Manager and lock files; the automatic update of one can close the other). Variant B updates only to variant B files.
+
+- **Settings → Personal API key:** the link below the field opens the page at Garmin Connect where you create the key; paste the key, choose the runtime you set at Garmin (or an exact date), **Save key**. The status line shows whether a key is stored and how long it lasts; **Test connection** asks the Personal API once; **Remove key** asks first. The key is never shown again, never written to a log, a mirror or a backup. The Garmin account fields (Email, Password) are hidden in variant B.
 - **Sync Garmin** and the daily sync (`daily_update`, Task Scheduler) fetch through the Personal API. **Force-Refetch** asks for days, shows what would change and writes only what you confirm; a day that cannot be written is left out of the review. If a stop (key, Garmin, call budget) ends the fetch, the days fetched so far are still offered for review.
 - **One run at a time:** a second Personal run, or a Force-Refetch commit while a run is going, does nothing and says so (the lock `personal/personal_run.lock`).
 - **Session logs:** every Personal run writes its own log in `log/recent/` (prefix `garmin_personal`, the Force-Refetch `personal_force`); after a failed or incomplete run a copy stays in `log/fail/`.

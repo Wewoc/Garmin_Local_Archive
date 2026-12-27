@@ -195,17 +195,27 @@ _t2_case4 = _TMPDIR / "t2_case4"; _t2_case4.mkdir()
 _t2_c4_scheduler = _t2_case4 / "scheduler"; _t2_c4_scheduler.mkdir()
 _t2_c4_ref = _t2_c4_scheduler / "daily_update.py"; _t2_c4_ref.write_text("x")
 (_t2_case4 / "Garmin_Local_Archive.exe").write_text("x")
+_EXE_A = updater.release_names("")["t2_exe"]
+_EXE_B = updater.release_names("_personal_API")["t2_exe"]
 check("not frozen, reference_file = scheduler/daily_update.py with a "
       "Garmin_Local_Archive.exe sibling two levels up (real T2 "
       "daily_update.py run) -> True",
-      frozen_paths.is_t2_standard(str(_t2_c4_ref)) is True)
+      frozen_paths.is_t2_standard(str(_t2_c4_ref), _EXE_A) is True)
+check("v1.7.9.8: only the A EXE is there, asked for the B EXE -> False",
+      frozen_paths.is_t2_standard(str(_t2_c4_ref), _EXE_B) is False)
+try:
+    frozen_paths.is_t2_standard(str(_t2_c4_ref))
+    _raised = False
+except ValueError:
+    _raised = True
+check("v1.7.9.8: reference_file without an EXE name raises (no silent A name)", _raised)
 
 _t2_case5 = _TMPDIR / "t2_case5"; _t2_case5.mkdir()
 _t2_c5_scheduler = _t2_case5 / "scheduler"; _t2_c5_scheduler.mkdir()
 _t2_c5_ref = _t2_c5_scheduler / "daily_update.py"; _t2_c5_ref.write_text("x")
 check("not frozen, reference_file without the EXE sibling (T1 dev "
       "checkout) -> False",
-      frozen_paths.is_t2_standard(str(_t2_c5_ref)) is False)
+      frozen_paths.is_t2_standard(str(_t2_c5_ref), _EXE_A) is False)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -314,45 +324,61 @@ finally:
 # ══════════════════════════════════════════════════════════════════════════════
 section("5. updater.py — resolve_release_asset()")
 
+_N = updater.release_names("")
+_NB = updater.release_names("_personal_API")
+check("v1.7.9.8: the names of variant A are the published ones",
+      _N == {"t2_zip": "Garmin_Local_Archive.zip", "t2_checksum": "Garmin_Local_Archive.zip.sha256",
+             "t2_exe": "Garmin_Local_Archive.exe",
+             "t3_zip": "Garmin_Local_Archive_Standalone.zip",
+             "t3_checksum": "Garmin_Local_Archive_Standalone.zip.sha256",
+             "t3_exe": "Garmin_Local_Archive_Standalone.exe"})
+check("v1.7.9.8: the names of variant B carry the suffix before the extension",
+      _NB == {"t2_zip": "Garmin_Local_Archive_personal_API.zip",
+              "t2_checksum": "Garmin_Local_Archive_personal_API.zip.sha256",
+              "t2_exe": "Garmin_Local_Archive_personal_API.exe",
+              "t3_zip": "Garmin_Local_Archive_Standalone_personal_API.zip",
+              "t3_checksum": "Garmin_Local_Archive_Standalone_personal_API.zip.sha256",
+              "t3_exe": "Garmin_Local_Archive_Standalone_personal_API.exe"})
+
 _release = {
     "tag_name": "v1.7.2.4",
     "assets": [
-        {"name": updater.T2_ZIP_ASSET_NAME,
+        {"name": _N["t2_zip"],
          "browser_download_url": "https://example.com/t2.zip"},
-        {"name": updater.T2_ZIP_CHECKSUM_ASSET_NAME,
+        {"name": _N["t2_checksum"],
          "browser_download_url": "https://example.com/t2.zip.sha256"},
-        {"name": updater.T3_ZIP_ASSET_NAME,
+        {"name": _N["t3_zip"],
          "browser_download_url": "https://example.com/t3.zip"},
-        {"name": updater.T3_ZIP_CHECKSUM_ASSET_NAME,
+        {"name": _N["t3_checksum"],
          "browser_download_url": "https://example.com/t3.zip.sha256"},
     ],
 }
 
 check("finds the T3 ZIP, not the T2 ZIP sitting next to it",
-      updater.resolve_release_asset(_release, updater.T3_ZIP_ASSET_NAME)
+      updater.resolve_release_asset(_release, _N["t3_zip"])
       == "https://example.com/t3.zip")
 check("finds the T3 checksum asset",
-      updater.resolve_release_asset(_release, updater.T3_ZIP_CHECKSUM_ASSET_NAME)
+      updater.resolve_release_asset(_release, _N["t3_checksum"])
       == "https://example.com/t3.zip.sha256")
 check("v1.7.2.4-Nacherweiterung: finds the T2 ZIP, not the T3 ZIP "
       "sitting next to it",
-      updater.resolve_release_asset(_release, updater.T2_ZIP_ASSET_NAME)
+      updater.resolve_release_asset(_release, _N["t2_zip"])
       == "https://example.com/t2.zip")
 check("v1.7.2.4-Nacherweiterung: finds the T2 checksum asset",
-      updater.resolve_release_asset(_release, updater.T2_ZIP_CHECKSUM_ASSET_NAME)
+      updater.resolve_release_asset(_release, _N["t2_checksum"])
       == "https://example.com/t2.zip.sha256")
 check("asset name not present at all -> None, no crash",
       updater.resolve_release_asset(_release, "does_not_exist.zip") is None)
 check("release JSON with no 'assets' key at all -> None, no crash",
       updater.resolve_release_asset({"tag_name": "v1.7.2.4"},
-                                     updater.T3_ZIP_ASSET_NAME) is None)
+                                     _N["t3_zip"]) is None)
 check("empty assets list -> None, no crash",
       updater.resolve_release_asset({"assets": []},
-                                     updater.T3_ZIP_ASSET_NAME) is None)
+                                     _N["t3_zip"]) is None)
 check("asset present but missing browser_download_url -> None, no crash",
       updater.resolve_release_asset(
-          {"assets": [{"name": updater.T3_ZIP_ASSET_NAME}]},
-          updater.T3_ZIP_ASSET_NAME) is None)
+          {"assets": [{"name": _N["t3_zip"]}]},
+          _N["t3_zip"]) is None)
 
 # Mutation-test findings (Cosmic Ray pilot): the name match must be exact
 # equality, not an ordering and not an identity check.
@@ -360,20 +386,20 @@ _release_other_first = {
     "assets": [
         {"name": "zzz_other.zip",
          "browser_download_url": "https://example.com/other.zip"},
-        {"name": updater.T3_ZIP_ASSET_NAME,
+        {"name": _N["t3_zip"],
          "browser_download_url": "https://example.com/t3.zip"},
     ],
 }
 check("asset listed after an alphabetically later name is still found, "
       "not shadowed by it",
       updater.resolve_release_asset(_release_other_first,
-                                    updater.T3_ZIP_ASSET_NAME)
+                                    _N["t3_zip"])
       == "https://example.com/t3.zip")
-_name_copy = "".join(list(updater.T3_ZIP_ASSET_NAME))
+_name_copy = "".join(list(_N["t3_zip"]))
 check("asset name matches by value, not by object identity (names come "
       "from parsed JSON)",
-      _name_copy == updater.T3_ZIP_ASSET_NAME
-      and _name_copy is not updater.T3_ZIP_ASSET_NAME
+      _name_copy == _N["t3_zip"]
+      and _name_copy is not _N["t3_zip"]
       and updater.resolve_release_asset(_release, _name_copy)
       == "https://example.com/t3.zip")
 

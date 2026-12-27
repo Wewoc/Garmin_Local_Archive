@@ -45,7 +45,7 @@ Fünf Funktionen, bewusst getrennt statt einer Funktion mit Nebeneffekten:
       dritte "Update"-Button im Popup erscheint bzw. ob
       daily_update.py seine Auto-Apply-Logik überhaupt ausführt.
 
-  is_t2_standard(reference_file=None) — True nur für T2 (--onefile GUI-
+  is_t2_standard(reference_file=None, exe_name=None) — True nur für T2 (--onefile GUI-
       EXE + scripts/-Sidecar, Python auf dem Zielsystem nötig). Zwei
       Aufrufkontexte, weil T2s Daily-Sync-Pfad NIE frozen läuft:
         - GUI-EXE (frozen): sys.executable ist die EXE selbst, exe_dir
@@ -55,7 +55,8 @@ Fünf Funktionen, bewusst getrennt statt einer Funktion mit Nebeneffekten:
         - daily_update.py (nie frozen — Starte_Daily_Sync.bat ruft den
           Python-Interpreter, sys.executable zeigt dorthin, nicht auf
           die Installation): Aufrufer übergibt sein eigenes __file__ als
-          reference_file, Install-Root ist parent.parent
+          reference_file (und dazu exe_name, den GUI-EXE-Namen der Variante,
+          seit v1.7.9.8), Install-Root ist parent.parent
           (scheduler/daily_update.py -> Root/). Ohne reference_file in
           diesem Fall: False (kein Raten).
       T1 (Dev) liefert in beiden Fällen False. Für v1.7.2.4-Nach-
@@ -151,7 +152,8 @@ def is_t3_standalone() -> bool:
             and (exe_dir / "mcp_server.exe").exists())
 
 
-def is_t2_standard(reference_file: str | None = None) -> bool:
+def is_t2_standard(reference_file: str | None = None,
+                   exe_name: str | None = None) -> bool:
     """
     True nur für T2 (--onefile GUI-EXE + scripts/-Sidecar, Python auf
     dem Zielsystem nötig).
@@ -165,7 +167,9 @@ def is_t2_standard(reference_file: str | None = None) -> bool:
     ruft den Python-Interpreter direkt): reference_file muss das __file__
     des Aufrufers sein (z. B. scheduler/daily_update.py), Install-Root ist
     dann reference_file.parent.parent. Ohne reference_file: False, kein
-    Raten.
+    Raten. exe_name ist der GUI-EXE-Name dieser Variante
+    (updater.release_names(...)["t2_exe"], v1.7.9.8) und mit
+    reference_file Pflicht (ValueError), ohne Vorgabe auf den Namen von A.
     """
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).parent
@@ -175,5 +179,7 @@ def is_t2_standard(reference_file: str | None = None) -> bool:
 
     if reference_file is None:
         return False
+    if not exe_name:
+        raise ValueError("is_t2_standard(reference_file) needs the EXE name of this variant")
     install_root = Path(reference_file).resolve().parent.parent
-    return (install_root / "Garmin_Local_Archive.exe").exists()
+    return (install_root / exe_name).exists()

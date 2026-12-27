@@ -52,7 +52,7 @@ Sole write authority: `garmin_security.py`.
 
 ## Personal API Key
 
-The optional Personal API path (v1.7.9.x) reaches Garmin through Garmin's official Personal API with a key that you create at Garmin. Since v1.7.9.7 the app starts it in variant B, which is offered as source code only: the Settings tab has a key entry, **Sync Garmin**, the daily sync and the Force-Refetch fetch through the Personal API, and a lock keeps two Personal runs apart. This section describes how the key is handled.
+The optional Personal API path (v1.7.9.x) reaches Garmin through Garmin's official Personal API with a key that you create at Garmin. Since v1.7.9.7 the app starts it in variant B, which is published as separate release files (`_personal_API` in the name) since v1.7.9.8: the Settings tab has a key entry, **Sync Garmin**, the daily sync and the Force-Refetch fetch through the Personal API, and a lock keeps two Personal runs apart. This section describes how the key is handled.
 
 - Encrypted with **AES-256-GCM** into its own file, `personal_key.enc`, in the log folder
 - The encryption key is derived with the same PBKDF2 routine as the token, from a random secret that is kept in **Windows Credential Manager** under its own entry (`personal_api_enc_key`) — never on disk in plaintext, and never shared with the token's secret
@@ -157,7 +157,7 @@ The MCP server is optional and does not start with the app — only when you sta
 
 ## Self-Update
 
-The Windows builds can update themselves from GitHub Releases, triggered from the app or — only if you enable "Auto-apply updates in Daily Sync" (off by default) — by the scheduled daily sync.
+The Windows builds can update themselves from GitHub Releases (a variant A build only from the variant A files, a variant B build only from the variant B files), triggered from the app or — only if you enable "Auto-apply updates in Daily Sync" (off by default) — by the scheduled daily sync.
 
 - The release ZIP is checked against its SHA-256 checksum file, which is an asset of the same release. A release without a checksum file is refused.
 - The previous version is kept in a backup folder. An update started from the app rolls back automatically if the new version does not start; the unattended variant does not.

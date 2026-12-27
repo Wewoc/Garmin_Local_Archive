@@ -191,9 +191,10 @@ Building your own tool on top of the archive? `gateway_map.py` is the recommende
 | `garmin_app.py` + `build.py` | Desktop GUI entry point + standard EXE build (Python required on target) |
 | `garmin_app_standalone.py` + `build_standalone.py` | Desktop GUI entry point + standalone EXE build (no Python required) |
 | `compiler/build_manifest.py` | Single source of truth for `SHARED_SCRIPTS` — the module list shared between `build.py` and `build_standalone.py`. Pure data, no logic, no side effects. |
-| `compiler/build_all.py` | Runs Target 2 then Target 3 sequentially; aborts Target 3 if Target 2 fails. Includes the Plotly pre-build check (pinned SHA256) before any test or build step. |
+| `compiler/build_b.py`, `compiler/exe_modules.py` | v1.7.9.8. The variant B part of a build (copy to `%TEMP%`, select B there, B suites, both targets, the check of all 8 release files) and the module list of a built EXE (A must contain `garminconnect`, B must not). Build-time tools, not in `SHARED_SCRIPTS`. |
+| `compiler/build_all.py` | Runs Target 2 then Target 3 for variant A, then the same for variant B from a copy (v1.7.9.8; the working folder must be on A); aborts at the first failure. Includes the Plotly pre-build check (pinned SHA256) before any test or build step. |
 | `compiler/build_gui.py` (`bat/run_build_gui.bat`) | "🦄 Garmin Local Archiv Builder" (garmin_collector-3_experiment, Baustein 31) — Tkinter GUI wrapping the manual "copy working dir into a separate build folder, then run build_all.py" workflow into one window. Pick a build target directory, confirm the (explicitly shown) destructive copy, watch a live, elapsed-time-stamped (`[H:MM:SS]` since Start, a stopwatch — not wall-clock) log of `build_all.py`, Cancel/Stop via `taskkill /PID <pid> /T /F` (same tree-kill technique as `clients/mcp_process.py::_kill_pid_tree()`, needed because `build_all.py` spawns further children — PyInstaller itself — that a plain terminate() would not reach). Running `build_all.py` as this GUI's own child means PyInstaller (a grandchild) inherits the same redirected stdout — its console output reaches the GUI's log without any change to `build.py`'s/`build_standalone.py`'s own `build_exe()`, which still writes straight to the real console via `subprocess.run()` (a pre-existing gap in `build_all.py`'s own file-based `_Tee` logging, unresolved there — see `PROTOKOLL_experiment.md`). Only copies the source tree — the shared build venv (`compiler/build_manifest.py::BUILD_VENV_DIR`) is untouched, found and reused from the new location exactly as before. |
-| `compiler/select_variant.py` | `python compiler/select_variant.py` with `A`, `B` or `--check` (v1.7.9.7): writes the one line `BUILD_VARIANT = "..."` in `garmin/build_variant.py` (replaced as a whole) and names the requirements file of the variant; a build-time tool, not in `SHARED_SCRIPTS`; not part of the build scripts (they build the state of the constant) |
+| `compiler/select_variant.py` | `python compiler/select_variant.py` with `A`, `B` or `--check` (v1.7.9.7): writes the one line `BUILD_VARIANT = "..."` in `garmin/build_variant.py` (replaced as a whole) and names the requirements file of the variant; a build-time tool, not in `SHARED_SCRIPTS`; `build_b.py` calls it in the build copy (v1.7.9.8) |
 | `daily_update.py` / `daily_update.exe` | Headless daily sync — runs without the GUI, designed for Windows Task Scheduler automation. Exit codes 0–5 distinguish success, migration-required, missing settings, API error, dashboard error, and update-available. T2 + T3, opt-in (`daily_update_auto_update` setting): if a newer version is available, applies it unattended instead of just notifying — same mechanism as the GUI's own "Update" button, minus restarting the GUI afterward. (v1.7.2.4, extended from T3-only to also T2 in a follow-up round, v1.7.2.4-Nacherweiterung — this script never runs frozen under T2, so its own build-target check needed `frozen_paths.is_t2_standard(__file__)` rather than the `sys.frozen`-based check T3 uses). Opt-in `daily_update_auto_migrate` (v1.7.6.4): outdated summaries no longer stop the run (step 4); after the gap check it makes a checked safety copy (`garmin_migration_snapshot.create_snapshot()`, step 7b, no copy = exit 1 and nothing written), sets `GARMIN_SCHEMA_MIGRATE=1` for the collector's step 3c, removes it after the sync and warns with the number of summaries that are still outdated (step 8b; exit code unchanged). |
 | `version.py` | Single source of truth for `APP_VERSION` — no dependencies, safe for all build targets. `is_newer(latest, current)` (v1.7.2.4) — real int-tuple version-order comparison, not a string-inequality check |
 
@@ -298,7 +299,8 @@ Both `build.py` and `build_standalone.py` build against a shared,
 isolated venv (`compiler/build_manifest.py::BUILD_VENV_DIR`, fixed
 path outside any project copy) instead of `sys.executable` — created on
 first use, reused afterwards, kept in sync with `requirements.txt` on
-every run. Prevents packages installed globally for an unrelated
+every run (variant B: a second venv, suffix `_b`, from
+`requirements-personal.txt`; the build aborts if `garminconnect` is in it). Prevents packages installed globally for an unrelated
 project on the same machine from being swept into a PyInstaller build
 (garmin_collector-3_experiment, Baustein 27 — an unrelated ML/OCR
 project's `torch`/`pandas`/`scipy` had inflated the T3 ZIP past 8 GB
@@ -321,6 +323,9 @@ Produces `Garmin_Local_Archive_Standalone.exe`, `daily_update.exe`, and `Garmin_
 ```bash
 python compiler/build_all.py
 ```
+Builds variant A and variant B in one run (v1.7.9.8) and leaves 8 release
+files in `src/`; `build.py` and `build_standalone.py` alone build the variant
+the tree is set to.
 
 **GUI wrapper (`bat/run_build_gui.bat` / `python compiler/build_gui.py`):**
 copies the working directory into a separate, chosen build folder
@@ -329,7 +334,9 @@ the same `build_all.py` run with a live,
 elapsed-time-stamped log — see `compiler/build_gui.py`'s own module
 docstring and the table entry above for the full reasoning.
 
-Upload `Garmin_Local_Archive.zip` and `Garmin_Local_Archive_Standalone.zip` to the GitHub release page.
+The GitHub release carries 8 files: `Garmin_Local_Archive[_Standalone][_personal_API].zip`, each with its
+`.sha256`. The workflow `build-release.yml` builds and uploads them (draft first, published after the last
+upload). A manual upload needs all 8: the program's update refuses a release without the checksum file.
 
 **T2 ZIP layout (`Garmin_Local_Archive.zip`):**
 Garmin_Local_Archive.exe
@@ -564,7 +571,7 @@ Shared setup and helpers live in `tests/gla_testenv.py`; `test_local.py` stays a
 | `test_personal_finish.py` | `garmin_personal_finish` (v1.7.9.4) — `day_files`, `log_is_usable`, `apply_personal`, the catch-up of the marks (`caught_up`, v1.7.9.5), parity with `garmin_writer._usable_personal` |
 | `test_personal_orchestrator.py` | `garmin_personal_orchestrator` (v1.7.9.3) — `run_personal`: result shape, a normal run, limits, exit codes 0 to 3, marks under the lock, the finish step, the backup step; `PersonalApi` is replaced by a scripted stand-in |
 | `test_personal_force.py` | `garmin_personal_force` (v1.7.9.6) — `preview`, `commit`, `finish_days` with the real writers in a temporary archive: the states of a stored day, the stop words, nothing written by a preview, the four steps in order with a way back, `no_snapshot`, `kept`, `log_not_usable`, the lock contract, the reasons of `finish_days`; the static guards 7d to 7f in `test_static.py` hold its imports and write paths |
-| `test_variant.py` | `build_variant`, `compiler/select_variant.py` and `requirements-personal.txt` (v1.7.9.7); `garmin_api.login()` stops in variant B before the library is imported |
+| `test_variant.py` | `build_variant`, `compiler/select_variant.py` and `requirements-personal.txt` (v1.7.9.7); `garmin_api.login()` stops in variant B before the library is imported; since v1.7.9.8 also the build profile, names, `build_b`, `exe_modules`, the B list of `run_tests.ps1` and the release upload (8 files, draft, failure paths) |
 | `test_personal_lock.py` | `garmin_personal_lock` (v1.7.9.7) — the states, a second handle, a second process, a killed process, a file that is read, copied, deleted or renamed while held, the rules of the module; guard 7g |
 | `test_personal_entry.py`, `test_session_log.py` | `garmin_personal_entry` and `garmin_session_log` (v1.7.9.7) — exit codes, the two flags, the session log in every case, masking, `log/fail/`, cleanup; guard 7m |
 | `test_personal_sync.py` | Sync Garmin and the Daily Sync chain in variant B (v1.7.9.7) — the Personal entry is started without the `garminconnect` steps; guard 7n |
@@ -599,6 +606,7 @@ Shared setup and helpers live in `tests/gla_testenv.py`; `test_local.py` stays a
 ```bash
 python tests/test_<module>.py     # any single file, e.g. python tests/test_writer.py
 pwsh -File run_tests.ps1          # all suites (the single list)
+pwsh -File run_tests.ps1 -Variant B   # the B suites of that list (in a tree set to B; -Python picks the interpreter)
 ```
 
 No network, no GUI, no API calls. Every file cleans up after itself and runs on its own. Check totals are tracked in `docs/METRICS.md` (one row per file) — not restated here to avoid drift.
@@ -1202,7 +1210,7 @@ reference-file case), `process_status.py` (lock files +
 port — `MCP_HTTP_PORT` is swapped temporarily and restored — so a
 running MCP server on the real port cannot collide with the suite), and
 `updater.py` (asset resolution +
-`prepare_update()`, T2 and T3 asset names both covered). **v1.7.2.4.1**
+`prepare_update()`, T2 and T3 asset names of both variants covered). **v1.7.2.4.1**
 adds `updater.write_success_flag()` coverage, plus the first
 automated test that runs `updater_helper.ps1` itself via a real
 `powershell.exe` subprocess (not just its Python-side callers): success
@@ -1311,7 +1319,7 @@ Run after: called automatically by `build_all.py` as post-build step. Can also b
 ```bash
 python compiler/build_all.py
 # Pre-build:  run_tests.ps1 (all suites, one list; aborts on its exit code)
-# Build:      Target 2 → Target 3
+# Build:      Target 2 → Target 3 (variant A), then variant B from a copy; check of the 8 release files
 # Post-build: test_build_output → test_app_logic → run_cve_check (report only, never aborts)
 ```
 

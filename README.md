@@ -36,9 +36,11 @@ Garmin Local Archive is a free, open-source Windows app (full Python source incl
 |---|---|---|
 | [Garmin_Local_Archive_Standalone.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | **Recommended — no setup needed** | Nothing |
 | [Garmin_Local_Archive.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Standard version | Python 3.10+ |
+| [Garmin_Local_Archive_Standalone_personal_API.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Variant B (official Personal API, your own key) | Nothing |
+| [Garmin_Local_Archive_personal_API.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Variant B, standard version | Python 3.10+ |
 
 No install, no terminal. Download, unzip, run.
-Standard version: install dependencies first — `pip install -r requirements.txt`.
+Standard version: install dependencies first — `pip install -r requirements.txt` (variant B: `pip install requests openpyxl keyring cryptography`). Variant B is described under [Personal API](#personal-api-variant-b).
 
 The app checks GitHub for a new version on startup. Updates can be
 downloaded and applied automatically; on the Standalone version this
@@ -146,11 +148,13 @@ The import dialog offers two parts: **Daily values (JSON)** and, since v1.7.6, *
 
 ---
 
-### Personal API (variant B, source code only)
+### Personal API (variant B)
 
-Garmin offers an official Personal API next to the library the app uses today. **Variant B** of this source tree fetches from it instead of the `garminconnect` library, with a key that you create at Garmin and enter in the app. For now it is offered **as source code only**: there is no download, installer or updater for variant B, and the standard app described above is variant A.
+Garmin offers an official Personal API next to the library the app uses today. **Variant B** of this source tree fetches from it instead of the `garminconnect` library, with a key that you create at Garmin and enter in the app. Since v1.7.9.8 every release carries both variants: the files with `_personal_API` in the name are variant B, the others are variant A, the standard app described above. Each variant updates only to its own files.
 
-**Switch to variant B** (from the `src` folder): `python compiler/select_variant.py B` writes the one line `BUILD_VARIANT` in `src/garmin/build_variant.py`, and you install `requirements-personal.txt` instead of `requirements.txt` (the same list without `garminconnect`). `python compiler/select_variant.py A` switches back, `--check` only shows the variant.
+**One variant per computer account.** Unzip each variant into its own folder, and do not run A and B side by side: they share the settings, the Windows Credential Manager and the lock files, and the automatic update of one can close the other.
+
+**Running the source code in variant B** (from the `src` folder): `python compiler/select_variant.py B` writes the one line `BUILD_VARIANT` in `src/garmin/build_variant.py`, and you install `requirements-personal.txt` instead of `requirements.txt` (the same list without `garminconnect`). `python compiler/select_variant.py A` switches back, `--check` only shows the variant.
 
 **In the app:** Settings has a section **Personal API key** (save, test and remove the key, with its expiry date). **Sync Garmin**, the daily sync (Task Scheduler) and the **Force-Refetch** then work through the Personal API; the answers of a day are kept in their own folder `garmin_data/personal/` and never mixed into `raw/`, and where a day exists in both sources the one with more content is used. The store is backed up, carried by the mirror container and restored by the mirror import, and the Archive check reports damaged files of the store. The buttons that need the `garminconnect` access (Update Live, the connection test, the background timer, the Capability Scan) do not start in variant B; they write one line to the log.
 

@@ -4101,22 +4101,83 @@ class TestGarminAppBase:
 
     def _release_json(self):
         import updater as _updater
+        names = _updater.release_names("")
         return {"assets": [
-            {"name": _updater.T3_ZIP_ASSET_NAME,
+            {"name": names["t3_zip"],
              "browser_download_url": "https://example.com/fake.zip"},
-            {"name": _updater.T3_ZIP_CHECKSUM_ASSET_NAME,
+            {"name": names["t3_checksum"],
              "browser_download_url": "https://example.com/fake.zip.sha256"},
         ]}
 
     def _release_json_t2(self):
         """v1.7.2.4-Nacherweiterung — T2-Pendant zu _release_json()."""
         import updater as _updater
+        names = _updater.release_names("")
         return {"assets": [
-            {"name": _updater.T2_ZIP_ASSET_NAME,
+            {"name": names["t2_zip"],
              "browser_download_url": "https://example.com/fake_t2.zip"},
-            {"name": _updater.T2_ZIP_CHECKSUM_ASSET_NAME,
+            {"name": names["t2_checksum"],
              "browser_download_url": "https://example.com/fake_t2.zip.sha256"},
         ]}
+
+    def _run_variant_update(self, qtbot, monkeypatch, tmp_path, variant, target, suffixes):
+        """_start_update() in the given variant against a release that carries the files of `suffixes`.
+        Returns (prepare_update calls, helper argument lists, log lines)."""
+        from unittest.mock import MagicMock
+        import build_variant
+        import updater as _updater
+
+        class _ImmediateThread:
+            def __init__(self, target=None, daemon=None):
+                self._target = target
+            def start(self):
+                self._target()
+        monkeypatch.setattr("garmin_app_base.threading.Thread", _ImmediateThread)
+        app = self._make_test_app(qtbot)
+        getattr(self, f"_simulate_frozen_{target}")(monkeypatch, tmp_path)
+        monkeypatch.setattr(build_variant, "BUILD_VARIANT", variant)
+        prepare_calls, popen_calls, lines = [], [], []
+        monkeypatch.setattr("garmin_app_base.updater.prepare_update",
+                            lambda exe_dir, zip_url, checksum_url: prepare_calls.append((zip_url, checksum_url)))
+        monkeypatch.setattr("garmin_app_base.process_status.is_mcp_running", lambda: False)
+        monkeypatch.setattr("garmin_app_base.process_status.get_pid", lambda name: None)
+        monkeypatch.setattr("garmin_app_base.subprocess.Popen",
+                            lambda args, **kw: popen_calls.append(args) or MagicMock())
+        monkeypatch.setattr(app, "close", lambda: None)
+        monkeypatch.setattr(app, "_log", lambda text, *a: lines.append(text))
+        # The T2 path ends with a modal "please restart" box; it would block the test.
+        monkeypatch.setattr("garmin_app_base.QMessageBox.information", lambda *a, **kw: None)
+        release = {"assets": [{"name": n, "browser_download_url": "https://example.com/" + n}
+                              for s in suffixes for n in _updater.release_names(s).values()]}
+        app._start_update("v9.9.9", release)
+        return prepare_calls, popen_calls, lines
+
+    @pytest.mark.parametrize("variant,suffix", [("A", ""), ("B", "_personal_API")])
+    @pytest.mark.parametrize("target,stem", [("t2", "Garmin_Local_Archive"),
+                                             ("t3", "Garmin_Local_Archive_Standalone")])
+    def test_start_update_takes_only_own_variant_files(
+            self, qtbot, monkeypatch, tmp_path, variant, suffix, target, stem):
+        """v1.7.9.8 (P7.1): one release holds the files of A and of B."""
+        prepare, popen, _lines = self._run_variant_update(
+            qtbot, monkeypatch, tmp_path, variant, target, ("", "_personal_API"))
+        url = f"https://example.com/{stem}{suffix}.zip"
+        assert prepare == [(url, url + ".sha256")]
+        assert popen[0][popen[0].index("-GuiExeName") + 1] == f"{stem}{suffix}.exe"
+
+    @pytest.mark.parametrize("variant,other", [("B", ""), ("A", "_personal_API")])
+    @pytest.mark.parametrize("target", ["t2", "t3"])
+    def test_start_update_ignores_the_other_variants_files(
+            self, qtbot, monkeypatch, tmp_path, variant, other, target):
+        prepare, popen, lines = self._run_variant_update(
+            qtbot, monkeypatch, tmp_path, variant, target, (other,))
+        assert prepare == [] and popen == []
+        assert any("ZIP asset" in line for line in lines)
+
+    def test_start_update_unknown_variant_changes_nothing(self, qtbot, monkeypatch, tmp_path):
+        prepare, popen, lines = self._run_variant_update(
+            qtbot, monkeypatch, tmp_path, "Q", "t3", ("", "_personal_API"))
+        assert prepare == [] and popen == []
+        assert any("build variant" in line for line in lines)
 
     def _simulate_frozen_t3(self, monkeypatch, tmp_path):
         """Setzt sys.frozen/sys.executable gegen ein echtes T3-Verzeichnis,
