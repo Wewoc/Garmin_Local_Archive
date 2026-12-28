@@ -244,7 +244,41 @@ The panel refreshes automatically after every Sync and Bulk Import.
 
 **Antivirus flags the EXE** — this is a false positive common with PyInstaller-built executables. The source code is fully open at github.com/Wewoc/Garmin_Local_Archive. You can whitelist the file in your antivirus settings or build the EXE yourself from source.
 
+> ⚠️ **API Usage Notice:** Variant A uses an unofficial interface. Large-scale data retrieval (e.g., syncing long time ranges in a single run) may trigger rate limiting or temporary IP blocks by Garmin (HTTP 429).
+>
+> It is recommended to:
+> - fetch data in smaller increments
+> - include delays between requests
+> - allow cool-down periods between sync sessions
+
 -> For sync errors, missing dashboard data, context/weather issues, or background timer questions, see USER_GUIDE.txt, Section 8.
+
+---
+
+## Good to know
+
+- HTML dashboards need an internet connection once, to download Plotly (~3 MB). It is cached locally after that.
+- The HTML output of a Custom Dashboard can be encrypted with AES-256 (optional).
+- CSV export: delimiter (`;` or `,`) and decimal separator are chosen together, so German Excel opens the file correctly. Intraday series are not part of the CSV.
+
+---
+
+## Screenshots
+
+![Create Dashboards](../screenshots/Create_report.jpg)
+*Create Dashboards — select dashboards and export as HTML, Excel or JSON.*
+
+![Sleep Dashboard](../screenshots/sleep_dashboard.jpg)
+*One row per night — phase bar, duration, sleep score, quality badge, Garmin feedback text, HRV and Body Battery.*
+
+![Analysis dashboard, mobile](../screenshots/dashboard_mobile_landscape.jpg)
+*Analysis dashboard, mobile version.*
+
+![Export Data](../screenshots/export_data.jpg)
+*Export Data — per-adapter grid for Health/Context/Metadata, JSON/CSV/InfluxDB.*
+
+![Standalone MCP Server](../screenshots/GUI-MCP_1.jpg)
+*Standalone MCP server window (`mcp_server.exe`).*
 
 ---
 

@@ -29,6 +29,31 @@ There is a second problem that only becomes visible when you try to share the da
 
 Garmin Local Archive converts proprietary Garmin data into open, documented JSON formats — readable by any tool, any AI, any script. That is the closer answer to a format question that the healthcare world has not yet solved for wearables.
 
+What "intraday resolution" actually means in practice:
+
+| Metric | API resolution | Data points / day |
+|---|---|---|
+| Heart Rate | ~1 minute | up to 1,440 |
+| Stress | ~3 minutes | up to 480 |
+| Body Battery | ~15 minutes | up to 96 |
+| SpO2 | ~1 hour | up to 24 |
+| Respiration | variable | variable |
+
+---
+
+## What makes this different
+
+This project is as much a statement as it is a tool.
+
+This is not a data export script — it maintains a complete, consistent
+local copy of your Garmin data over time. Your data stays in open formats, readable and analyzable with any tool you choose. Local AI, cloud AI, or no AI at all. **Your data, your call.**
+
+| Feature | Garmin Connect | Cloud-AI Bridges | **Garmin Local Archive** |
+| :--- | :--- | :--- | :--- |
+| **Data storage** | Garmin servers (USA) | US AI servers | **Your machine** |
+| **Privacy risk** | Medium | High (training data risk) | **Minimal** |
+| **Access** | Online only | Requires subscription | **100% offline** |
+
 ---
 
 ## How it was built

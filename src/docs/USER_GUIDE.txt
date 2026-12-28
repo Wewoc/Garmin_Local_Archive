@@ -61,8 +61,8 @@ PERSONAL API KEY (variant B only)
   What variant B does not deliver (training status and readiness,
   race predictions, the stress, breathing, Body Battery and 15-minute
   step curves, curves older than 123 days, floors and distance, the
-  breathing disruption): see the table in README.md, section "Personal
-  API (variant B)". Stress average and maximum are
+  breathing disruption): see the table in PERSONAL_API.md (in the
+  repository under src/docs). Stress average and maximum are
   the day values Garmin reports there and can differ a little from
   variant A (same table). The Body Battery day values and levels and
   the stress rating arrive for days fetched with this version; a day
@@ -511,7 +511,7 @@ list above; it refreshes automatically after every Daily Sync, or on demand
 via the "Update Live" button (next to Daily Sync).
 Takes about 30-60 seconds; progress shown in the log.
 In variant B there is no Update Live and no live snapshot: the page
-shows dashes for today (see README.md, section "Personal API (variant B)").
+shows dashes for today (see PERSONAL_API.md in the repository under src/docs).
 
 Files tab: Excel overview of all archived days (v).
 
