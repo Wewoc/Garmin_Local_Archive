@@ -18,7 +18,7 @@ documentation file, not to the codebase.
 
 - **CodeQL** (default setup): continuous scanning for security
   vulnerabilities in the codebase.
-- **License Bestandsscan** (manually triggered, `.github/workflows/license-scan.yml`):
+- **License Bestandsscan** (on every push to `main`, `.github/workflows/license-scan.yml`):
   - `pip-licenses` — lists licenses of all Python dependencies
   - `ScanCode Toolkit` — scans the entire codebase for embedded
     copyright notices and license fragments

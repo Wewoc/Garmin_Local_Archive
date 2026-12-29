@@ -335,8 +335,16 @@ elapsed-time-stamped log — see `compiler/build_gui.py`'s own module
 docstring and the table entry above for the full reasoning.
 
 The GitHub release carries 8 files: `Garmin_Local_Archive[_Standalone][_personal_API].zip`, each with its
-`.sha256`. The workflow `build-release.yml` builds and uploads them (draft first, published after the last
-upload). A manual upload needs all 8: the program's update refuses a release without the checksum file.
+`.sha256`. The workflow `build-release.yml` has two jobs (v1.7.9.9.1): `build` makes them with read access only and
+hands them over as the artifact `release-files` (kept 3 days); `publish` is the only job that may write. It checks the
+8 files again and uploads them (draft first, published after the last upload); the tag is set on the commit that was
+built. Start the workflow from `main` and do not change workflow files on `main` while it runs: according to its API
+description GitHub then refuses the release. If only `publish` failed, "Re-run failed jobs" repeats it without a new
+build. A manual upload needs all 8: the program's update refuses a release without the checksum file.
+
+**Pinned actions (v1.7.9.9.1):** every `uses:` names a commit and, as a comment, the version it belongs to. Updates do not
+arrive by themselves: look up the commit of the new version in the repository of the action and change it in all
+workflows (`test_static.py`, 7t, fails on a tag or on two different commits of one action).
 
 **T2 ZIP layout (`Garmin_Local_Archive.zip`):**
 Garmin_Local_Archive.exe
@@ -571,7 +579,7 @@ Shared setup and helpers live in `tests/gla_testenv.py`; `test_local.py` stays a
 | `test_personal_finish.py` | `garmin_personal_finish` (v1.7.9.4) — `day_files`, `log_is_usable`, `apply_personal`, the catch-up of the marks (`caught_up`, v1.7.9.5), parity with `garmin_writer._usable_personal` |
 | `test_personal_orchestrator.py` | `garmin_personal_orchestrator` (v1.7.9.3) — `run_personal`: result shape, a normal run, limits, exit codes 0 to 3, marks under the lock, the finish step, the backup step; `PersonalApi` is replaced by a scripted stand-in |
 | `test_personal_force.py` | `garmin_personal_force` (v1.7.9.6) — `preview`, `commit`, `finish_days` with the real writers in a temporary archive: the states of a stored day, the stop words, nothing written by a preview, the four steps in order with a way back, `no_snapshot`, `kept`, `log_not_usable`, the lock contract, the reasons of `finish_days`; the static guards 7d to 7f in `test_static.py` hold its imports and write paths |
-| `test_variant.py` | `build_variant`, `compiler/select_variant.py` and `requirements-personal.txt` (v1.7.9.7); `garmin_api.login()` stops in variant B before the library is imported; since v1.7.9.8 also the build profile, names, `build_b`, `exe_modules`, the B list of `run_tests.ps1` and the release upload (8 files, draft, failure paths) |
+| `test_variant.py` | `build_variant`, `compiler/select_variant.py` and `requirements-personal.txt` (v1.7.9.7); `garmin_api.login()` stops in variant B before the library is imported; since v1.7.9.8 also the build profile, names, `build_b`, `exe_modules`, the B list of `run_tests.ps1` and the release upload (8 files, draft, failure paths); since v1.7.9.9.1 the two commands `build` and `publish`, damaged files and the commit of the tag |
 | `test_personal_lock.py` | `garmin_personal_lock` (v1.7.9.7) — the states, a second handle, a second process, a killed process, a file that is read, copied, deleted or renamed while held, the rules of the module; guard 7g |
 | `test_personal_entry.py`, `test_session_log.py` | `garmin_personal_entry` and `garmin_session_log` (v1.7.9.7) — exit codes, the two flags, the session log in every case, masking, `log/fail/`, cleanup; guard 7m |
 | `test_personal_sync.py` | Sync Garmin and the Daily Sync chain in variant B (v1.7.9.7) — the Personal entry is started without the `garminconnect` steps; guard 7n |
@@ -1109,20 +1117,24 @@ Upstream Plotly.js releases are monitored passively via `tests/check_deps.py` (`
 `tests/check_cve_whitelist.py` runs `pip-audit -r requirements.txt`, then matches
 any reported finding against a whitelist of known-safe usage patterns in
 `cve_whitelist.py` (per-package: which functions/modules from the vulnerable
-package are actually used). Pure report, no automatic build-abort criterion —
+package are actually used; names are compared without regard to case and
+separators, `whitelist_entry()`, v1.7.9.9.1). Pure report, no automatic
+build-abort criterion for findings —
 `pip-audit` and OSV severity fields are not reliable enough for an automated
 gate (decision, see `NOTES_v1_6_0_4_4.md`).
 
 Three verdicts per finding: `relevant` (direct function-name match — the
-vulnerable code path is in use), `not_relevant` (package whitelisted, no
-matching usage), `unsure` (package not whitelisted, or ambiguous). `unsure`
+vulnerable code path is in use), `unsure` (package whitelisted, but no
+function name matches), `not_relevant` (package not in the whitelist). `unsure`
 findings are additionally checked against a local Ollama model
 (`OLLAMA_MODEL`, default `phi4:14b`) — a short text comparison between the
 CVE description and the package's actual usage in the project. Upgrades to
 `relevant` are marked `(via Ollama)` in the report for traceability.
 
-Integrated into `build_all.py` as the final post-build step — return code is
-logged but never aborts the build. Also runnable standalone via
+Integrated into `build_all.py` as the final post-build step — its return code is
+ignored, so it never aborts the build. With `--strict` (v1.7.9.9.1, used by
+`cve-check.yml`) a check without a result (pip-audit did not run, or it checked
+no package) ends with exit code 1; findings never do. Also runnable standalone via
 `run_cve_check.bat` (plain `.bat`, no PowerShell — chosen after a real
 PowerShell encoding/syntax failure during integration attempts, see
 `NOTES_v1_6_0_4_4.md`).
@@ -1328,7 +1340,7 @@ python compiler/build_all.py
 
 Since v1.7.9.5 `test_static.py` section 7c fails when a Personal schema constant is assigned outside `garmin_personal_writer.py` and `garmin_health_map.py` (one owner, one checked copy).
 
-Since v1.7.9.7 `test_static.py` section 7 also holds the rules of variant B: 7g (the Personal lock: exactly two callers, the file name only in `garmin_config` and the writer), 7h (`app/key_status.py` only reads), 7i (`GARMIN_OUTPUT_DIR` is set in-process only at the known places, new code calls `app/archive_env.apply_base_dir`; since v1.7.9.9 a dict passed to `apply_env` counts too), 7j (`tests/conftest.py` redirects the home first), 7k and 7l (the key mask gets every action passed in; the key module and the API only lazily in the wiring, loaded by the settings panel only in variant B), 7m (the entry point and the session log: allowed imports, no key path, one session log, the exit code only from the result), 7n (the B path of `app/outputs/sync.py` starts only the Personal entry), 7o (`scheduler/daily_update.py` in variant B: no e-mail, no password, no gap detection, no version check, no key path), 7q and 7r (the Force-Refetch flow and its app flow).
+Since v1.7.9.7 `test_static.py` section 7 also holds the rules of variant B: 7g (the Personal lock: exactly two callers, the file name only in `garmin_config` and the writer), 7h (`app/key_status.py` only reads), 7i (`GARMIN_OUTPUT_DIR` is set in-process only at the known places, new code calls `app/archive_env.apply_base_dir`; since v1.7.9.9 a dict passed to `apply_env` counts too), 7j (`tests/conftest.py` redirects the home first), 7k and 7l (the key mask gets every action passed in; the key module and the API only lazily in the wiring, loaded by the settings panel only in variant B), 7m (the entry point and the session log: allowed imports, no key path, one session log, the exit code only from the result), 7n (the B path of `app/outputs/sync.py` starts only the Personal entry), 7o (`scheduler/daily_update.py` in variant B: no e-mail, no password, no gap detection, no version check, no key path), 7q and 7r (the Force-Refetch flow and its app flow). Since v1.7.9.9.1 also 7s (the CVE report finds every whitelisted package under each spelling, `--strict`, no workflow swallows a failed step) and 7t (every action pinned to a commit; in `build-release.yml` only the job `publish` may write, the build gets no token, and the files are loaded outside the checkout). Both skip their workflow checks where there is no `.github` folder.
 
 Since v1.7.9.6 `test_static.py` also holds the Personal Force-Refetch: section 5j2 (`garmin_writer.day_winners` only reads), 7d (only the Personal Force-Refetch modules name `force_write_day` and `restore_personal_day_file` or call `write_day` / `import_day_file` with `force=`), 7e (`garmin_force_refetch` takes the Personal writer only inside its Personal functions and builds no path into the silo) and 7f (`garmin_personal_force` imports a fixed set of modules and writes only through the owners).
 

@@ -688,7 +688,10 @@ manual, one-click trigger, never automatic on push). It runs the same
 GitHub Release with the eight build outputs (v1.7.9.8: T2 and T3 of
 variant A and B, each ZIP with its `.sha256`). The release is created as a
 draft and published only after all uploads; a failed upload deletes the
-draft and fails the run. `build_all.py` builds A in the working folder and
+draft and fails the run. Since v1.7.9.9.1 these are two jobs: `build` runs
+the pipeline with read access only, `publish` checks the eight files again
+and is the only job with write access; the tag is set on the built commit.
+`build_all.py` builds A in the working folder and
 B from a copy in `%TEMP%`. Local builds via
 `build_all.py`/`build_gui.py` are unaffected and remain the primary
 path.

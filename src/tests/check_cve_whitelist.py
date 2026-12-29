@@ -9,10 +9,15 @@ Runs pip-audit against the installed environment, then cross-references
 each finding against cve_whitelist.py to flag whether the vulnerable
 package's known-used functions are actually plausibly affected.
 
-This is a REPORT ONLY tool. It never blocks, never aborts the build, and
-never asks for confirmation. Exit code is always 0. The decision whether
-a finding matters stays with the developer — this script narrows the
-list, it does not make the call.
+This is a REPORT ONLY tool. A finding never blocks, never aborts the
+build, and never asks for confirmation: the exit code is 0 with any number
+of findings. The decision whether a finding matters stays with the
+developer — this script narrows the list, it does not make the call.
+
+--strict (used by .github/workflows/cve-check.yml): exit code 1 when there
+is no report at all (pip-audit did not run or returned nothing), so that a
+broken check is not a green run. Without it that case is a printed warning
+and exit code 0 (local build).
 
 Verdict per finding:
   relevant      — package is in the whitelist AND the CVE description
@@ -28,10 +33,11 @@ Verdict per finding:
 
 Run via build_all.py as the final post-build step. Can also be run
 standalone:
-    python tests/check_cve_whitelist.py
+    python tests/check_cve_whitelist.py [--full] [--strict]
 """
 
 import json
+import re
 import subprocess
 import sys
 import urllib.request
@@ -111,6 +117,19 @@ def _normalize(text: str) -> str:
     return text.lower().replace("_", "").replace(".", "").replace(" ", "")
 
 
+def _package_key(name: str) -> str:
+    """The normalized package name (PEP 503): lower case, each run of - _ . is one "-"."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+_WHITELIST_BY_KEY = {_package_key(name): entry for name, entry in cve_whitelist.CVE_WHITELIST.items()}
+
+
+def whitelist_entry(pkg_name: str) -> dict | None:
+    """The whitelist entry of a package, whatever the spelling: pip-audit reports "pyjwt", the list says "PyJWT"."""
+    return _WHITELIST_BY_KEY.get(_package_key(pkg_name))
+
+
 def classify_finding(pkg_name: str, description: str) -> tuple[str, str]:
     """
     Returns (verdict, matched_function_or_empty).
@@ -122,7 +141,7 @@ def classify_finding(pkg_name: str, description: str) -> tuple[str, str]:
     whitelist is a different question: "is the whitelist complete?", not
     "does this description match a known function?").
     """
-    entry = cve_whitelist.CVE_WHITELIST.get(pkg_name)
+    entry = whitelist_entry(pkg_name)
     if entry is None:
         return "not_relevant", ""
 
@@ -355,21 +374,26 @@ def main() -> int:
     print("check_cve_whitelist — Garmin Local Archive CVE relevance filter")
     print()
 
+    # no report: a warning in the local build, a failed run with --strict (CI)
+    no_report = 1 if "--strict" in sys.argv[1:] else 0
+    effect = ("  --strict: a check without a result fails this run." if no_report
+              else "  This is informational only — build is not affected.")
+
     requirements_path = Path(__file__).parent.parent.parent / "requirements.txt"
     if not requirements_path.exists():
         print(f"⚠ requirements.txt not found at {requirements_path}")
-        print("  This is informational only — build is not affected.")
+        print(effect)
         print()
-        return 0
+        return no_report
 
     dependencies = run_pip_audit()
 
-    if dependencies is None:
+    if not dependencies:   # None: it did not run; an empty list: it checked nothing
         print("⚠ pip-audit could not be run (not installed, or no output).")
         print("  Install with: pip install pip-audit")
-        print("  This is informational only — build is not affected.")
+        print(effect)
         print()
-        return 0
+        return no_report
 
     full = "--full" in sys.argv[1:]
 

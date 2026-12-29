@@ -2,11 +2,12 @@
 
 Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 
-## v1.7.9.9 — Settings and live data corrected
+## v1.7.9.9 – v1.7.9.9.1 — Settings and live data corrected
 
 - The scheduled daily sync and the standalone app now use the days and pauses you set, and saving no longer resets the design and the Daily Sync options (v1.7.9.9).
 - After a stopped sync or a failed fetch the last live data stays as it is (v1.7.9.9).
 - The standard version now needs Python 3.12 or newer (v1.7.9.9).
+- The programs contain newer libraries without known vulnerabilities (v1.7.9.9.1).
 
 ## v1.7.9.2 – v1.7.9.8 — Personal API (build B)
 

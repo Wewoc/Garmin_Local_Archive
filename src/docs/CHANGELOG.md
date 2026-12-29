@@ -1,5 +1,22 @@
 # Garmin Local Archive — Changelog
 
+## v1.7.9.9.1 — Newer libraries without known vulnerabilities, a release build that cannot publish by itself
+
+A maintenance step after the security review of v1.7.9.9: libraries, checks and the release workflow. The app itself has no changed code.
+
+**What changed:**
+- **Libraries**: `cryptography` 50.x (before 46.x), `starlette` 1.3.1, `anyio` 4.14.2, `pydantic-settings` 2.14.2, `PyJWT` 2.15.1, in both requirements files and in the Docker test. `pip-audit` reports no known vulnerability for `requirements.txt` any more (before: 35 findings). Tokens, the Personal API key, mirror containers and encrypted dashboards written with the old `cryptography` stay readable, and the other way round.
+- **Release workflow**: two jobs instead of one. `build` runs the tests and the build with read access only; `publish` gets the write access, installs only `requests`, checks the eight files again and publishes them. `compiler/build_all_github.py` has the two commands `build` and `publish <folder>` for it.
+- **Release tag**: set on the commit that was built. Before, GitHub took the newest commit of `main` at the moment of publishing.
+- **GitHub Actions**: every action in the seven workflows is pinned to a commit instead of a movable version tag.
+- **CVE report** (`tests/check_cve_whitelist.py`): package names are compared without regard to case and separators, so findings for `PyJWT` are no longer listed as not relevant. New option `--strict`: a check without a result ends with an error; the CVE workflow uses it. Findings alone still block nothing, and the local build behaves as before.
+- **Report workflows** (CVE, Vulture, licenses): a failed installation now fails the run instead of being ignored.
+
+**Known limits:** the changed workflows had not run on GitHub when this was written, and no program had been built with the new libraries; the Docker test was not built. If the workflow files on `main` change while a release is being built, GitHub is expected to refuse the release (from its API description, not tried); nothing is published then. The separation protects the right to publish, not the content of the programs. The standard version uses the libraries of your own Python: update them with `pip install --upgrade cryptography`.
+
+**Changed modules:** `compiler/build_all_github.py`, `tests/check_cve_whitelist.py`, `version.py`; `requirements.txt`, `requirements-personal.txt`, `support-tools/docker-test/requirements-mcp.txt`; all seven workflows; tests `test_static.py` (sections 7s and 7t), `test_variant.py`
+**Test result:** 14,672 checks in 89 suites, 0 failed (whole suite, Python 3.13.9 with the new libraries); the whole suite also ran on Python 3.14.11 with the new libraries before the last change of a message text. Vulture 0 findings, `ruff` clean.
+
 ## v1.7.9.9 — The settings reach every run, no lost settings on saving, programs built with Python 3.14
 
 A round of corrections around the settings, the live data and the background timer, and a newer Python for the release build. The security risk assessment of this step is an internal document.

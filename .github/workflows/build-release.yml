@@ -14,35 +14,86 @@ on:
         type: string
         default: ""
 
+# Read-only for everything; only the job "publish" below may write
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-release:
+  # Runs the code of all packages (tests, PyInstaller) and therefore gets no token
+  build:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.14"
 
       - name: Install project dependencies
         run: pip install -r requirements.txt
 
-      - name: Run build and publish release
+      - name: Run build
+        working-directory: src/compiler
+        run: python build_all_github.py build
+
+      - name: Hand the release files to the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          path: |
+            src/Garmin_Local_Archive.zip
+            src/Garmin_Local_Archive.zip.sha256
+            src/Garmin_Local_Archive_Standalone.zip
+            src/Garmin_Local_Archive_Standalone.zip.sha256
+            src/Garmin_Local_Archive_personal_API.zip
+            src/Garmin_Local_Archive_personal_API.zip.sha256
+            src/Garmin_Local_Archive_Standalone_personal_API.zip
+            src/Garmin_Local_Archive_Standalone_personal_API.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-log
+          path: src/build_all_log.txt
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.14"
+
+      - name: Install requests (the only package this job needs)
+        run: pip install "requests>=2.34,<3"
+
+      # Outside the checkout, so that nothing in it can replace the script that runs below
+      - name: Get the release files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release-files
+
+      - name: Publish release
         working-directory: src/compiler
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GLA_RELEASE_PRERELEASE: ${{ inputs.prerelease }}
           GLA_RELEASE_NOTES_OVERRIDE: ${{ inputs.release_notes_override }}
-        run: python build_all_github.py
-
-      - name: Upload build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: src/build_all_log.txt
+        run: python build_all_github.py publish "$env:RUNNER_TEMP/release-files"

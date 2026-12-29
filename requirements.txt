@@ -6,7 +6,8 @@
 garminconnect>=0.3.23
 openpyxl>=3.1,<4
 keyring>=25,<26
-cryptography>=46,<47
+# 50.x since 2026-12-29: 46.x has known vulnerabilities that are fixed in 48 to 50
+cryptography>=50,<51
 requests>=2.34,<3
 
 # Cloud LLM connector (garmin_collector-3_experiment, Cloud-LLM-Connector
@@ -24,7 +25,8 @@ openai>=3.14,<4
 # MCP server (v1.7) — pinned exact versions, not >=/no-pin like the rest
 # of this file. Reason: mcp_server.py's FastMCP/tool-decorator usage was
 # built and tested against exactly these versions (verified via pip freeze,
-# 2026-08-23). Unlike garminconnect (deliberately without an upper bound — API
+# 2026-08-23; anyio, pydantic-settings, PyJWT and starlette raised and
+# tested again 2026-12-29). Unlike garminconnect (deliberately without an upper bound — API
 # changes tracked by installing the latest), this SDK chain includes packages
 # that recently crossed major version boundaries after years on ZeroVer
 # (e.g. starlette 1.0.0, released 2026) — an unpinned install here risks
@@ -32,18 +34,18 @@ openai>=3.14,<4
 # range pin (>=1.28,<2) as the primary compatibility guard; the rest of
 # the chain is exact-pinned since it has no equivalent range guard.
 mcp>=1.28,<2
-anyio==4.13.0
+anyio==4.14.2
 httpx==0.28.1
 httpx-sse==0.4.3
 jsonschema==4.26.0
 pydantic==2.12.5
-pydantic-settings==2.12.0
-PyJWT==2.13.0
+pydantic-settings==2.14.2
+PyJWT==2.15.1
 python-multipart==0.0.32
 # Windows-only; the marker lets pip / pip-audit resolve this file on Linux CI.
 pywin32==311; sys_platform == "win32"
 sse-starlette==3.4.8
-starlette==1.0.0
+starlette==1.3.1
 typing-extensions==4.15.0
 typing-inspection==0.4.2
 uvicorn==0.46.0

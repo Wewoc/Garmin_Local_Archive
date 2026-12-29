@@ -2420,5 +2420,107 @@ _run_labels = re.findall(r'^Run-And-Tee\s+"(?:python|pytest)"\s+@\([^)]*\)\s+"([
 check("7q every B suite has its Run-And-Tee line (else it would be skipped without a word)",
       set(_b_suites) <= set(_run_labels))
 
+# ── 7s (v1.7.9.9.1, S13, S14): the CVE report and the three GitHub report runs do not hide a failure ─────────────────
+section("7s. CVE-Prüfer und GitHub-Prüfläufe: Paketnamen ohne Groß-/Kleinschreibung, kein verschluckter Fehler")
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+import check_cve_whitelist as _cve  # noqa: E402
+import cve_whitelist as _cve_list  # noqa: E402
+
+# pip-audit reports the normalized name (PEP 503: lower case, runs of - _ . are one "-"), the whitelist has the name of PyPI
+_cve_missed = [n for n in _cve_list.CVE_WHITELIST
+               if any(_cve.whitelist_entry(v) is not _cve_list.CVE_WHITELIST[n]
+                      for v in (n, n.lower(), n.upper(), re.sub(r"[-_.]+", "-", n).lower(), n.replace("-", "_")))
+               ] if hasattr(_cve, "whitelist_entry") else ["whitelist_entry is missing"]
+check(f"7s every whitelist package is found under each spelling of its name (missed {_cve_missed})", _cve_missed == [])
+check("7s a finding for \"pyjwt\" is not called not_relevant (the whitelist says PyJWT)",
+      _cve.classify_finding("pyjwt", "some text")[0] == "unsure")
+check("7s a package outside the whitelist stays not_relevant", _cve.classify_finding("py-jwt-other", "x") == ("not_relevant", ""))
+
+
+def _cve_main(args, deps):
+    """main() with a replaced pip-audit run -> (exit code, printed text)."""
+    old_run, old_argv, out = _cve.run_pip_audit, sys.argv, io.StringIO()
+    _cve.run_pip_audit, sys.argv = (lambda: deps), ["check_cve_whitelist.py", *args]
+    try:
+        with contextlib.redirect_stdout(out):
+            return _cve.main(), out.getvalue()
+    finally:
+        _cve.run_pip_audit, sys.argv = old_run, old_argv
+
+
+_cve_hit = [{"name": "pyjwt", "version": "0", "vulns": [{"id": "TEST-1", "description": "x", "fix_versions": []}]}]
+check("7s no result of pip-audit: exit 0 in the local build, exit 1 with --strict",
+      _cve_main([], None)[0] == 0 and _cve_main(["--full", "--strict"], None)[0] == 1)
+check("7s without a result the text fits the exit code: \"not affected\" only in the local build, \"fails this run\" with --strict",
+      "build is not affected" in _cve_main([], None)[1] and "fails this run" not in _cve_main([], None)[1]
+      and "fails this run" in _cve_main(["--strict"], None)[1] and "not affected" not in _cve_main(["--strict"], None)[1])
+check("7s findings never fail the run, also not with --strict",
+      _cve_main([], _cve_hit)[0] == 0 and _cve_main(["--strict"], _cve_hit)[0] == 0
+      and "1 total findings" in _cve_main(["--strict"], _cve_hit)[1])
+check("7s no dependencies at all (an empty list) is no result: exit 1 with --strict, no \"No known vulnerabilities\"",
+      _cve_main(["--strict"], [])[0] == 1 and "No known vulnerabilities" not in _cve_main([], [])[1])
+
+_wf_dir = _ROOT.parent / ".github" / "workflows"
+if _wf_dir.is_dir():
+    _wf = {p.name: p.read_text(encoding="utf-8") for p in _wf_dir.glob("*.yml")}
+    _wf_code = {n: "\n".join(ln for ln in t.splitlines() if not ln.lstrip().startswith("#")) for n, t in _wf.items()}
+    _wf_bad = sorted(n for n, t in _wf_code.items() if re.search(r"\|\|\s*(true|:)|continue-on-error", t))
+    check(f"7s no workflow swallows a failed step (|| true, continue-on-error; found in {_wf_bad})", _wf and _wf_bad == [])
+    _wf_step = re.search(r"- name: Run CVE relevance report\n(.*?)(?=\n\s*- name:|\Z)", _wf_code.get("cve-check.yml", ""), re.S)
+    _wf_step = _wf_step.group(1) if _wf_step else ""
+    check("7s cve-check.yml runs the report with --strict, and shell: bash (pipefail) keeps its exit code behind the pipe",
+          "check_cve_whitelist.py --full --strict | tee" in _wf_step and re.search(r"^\s*shell: bash$", _wf_step, re.M) is not None)
+else:
+    print("  –  7s workflow checks skipped (no .github folder next to src/)")
+
+
+section("7t. GitHub-Workflows: Actions per Commit-SHA, Schreibrecht nur im Veröffentlichungs-Job")
+if _wf_dir.is_dir():
+    # A tag like @v4 can be moved to other code later, a commit cannot
+    _wf_uses = [(n, u) for n, t in _wf_code.items() for u in re.findall(r"^\s*(?:- )?uses:\s*(.+?)\s*$", t, re.M)]
+    _wf_loose = sorted(f"{n}: {u}" for n, u in _wf_uses
+                       if not re.fullmatch(r"[\w.-]+(?:/[\w.-]+)+@[0-9a-f]{40} # v\d+\.\d+\.\d+", u))
+    check(f"7t every action is pinned to a commit, with its version as a comment (not pinned {_wf_loose})",
+          len(_wf_uses) >= 20 and _wf_loose == [])
+    _wf_pins = {}
+    for _n, _u in _wf_uses:
+        _wf_pins.setdefault("/".join(_u.split("@")[0].split("/")[:2]), set()).add(_u.split("@")[-1])
+    check("7t the same action has the same commit in every workflow", all(len(v) == 1 for v in _wf_pins.values()))
+
+    _wf_rel = _wf_code.get("build-release.yml", "")
+    _wf_head, _, _wf_jobs = _wf_rel.partition("\njobs:\n")
+    _wf_job = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", _wf_jobs, re.M | re.S))
+    _wf_b, _wf_p = _wf_job.get("build", ""), _wf_job.get("publish", "")
+    # an "if: always()" on the job would start it after a failed build too
+    check("7t build-release.yml has the two jobs build and publish, publish runs only after a successful build",
+          sorted(_wf_job) == ["build", "publish"] and re.search(r"^    needs: build$", _wf_p, re.M) is not None
+          and re.search(r"^    if:", _wf_p, re.M) is None)
+    check("7t only the publish job may write: read-only for the workflow, no permissions of its own in build",
+          re.findall(r"^permissions:\n((?:  .*\n?)+)", _wf_head, re.M) == ["  contents: read\n"]
+          and "permissions:" not in _wf_b and re.findall(r"[\w-]+: write|write-all", _wf_rel) == ["contents: write"]
+          and "    permissions:\n      contents: write\n" in _wf_p)
+    check("7t the build gets no token: none in its steps, none left by the checkout",
+          _wf_b != "" and not re.search(r"token|secrets", _wf_b, re.I)
+          and not re.search(r"token|secrets|^env:", _wf_head, re.I | re.M)
+          and _wf_rel.count("actions/checkout@") == _wf_rel.count("persist-credentials: false") == 2)
+    _wf_req = re.search(r"^requests.*$", (_ROOT.parent / "requirements.txt").read_text(encoding="utf-8"), re.M).group(0).strip()
+    check("7t publish installs requests only (range as in requirements.txt), never the project packages, and does not build",
+          re.findall(r"pip install (.*)", _wf_p) == [f'"{_wf_req}"'] and "github.py build" not in _wf_p
+          and "github.py build" in _wf_b and "github.py publish" not in _wf_b)
+    # The files of the build are data: next to the checkout they could replace the script that runs with the write right
+    check("7t publish loads the files into a folder outside the checkout and publishes from there",
+          re.search(r"name: release-files\n\s+path: \$\{\{ runner\.temp \}\}/release-files$", _wf_p, re.M) is not None
+          and 'publish "$env:RUNNER_TEMP/release-files"' in _wf_p)
+    _wf_up = re.search(r"name: release-files\n\s+path: \|\n((?:\s+src/.*\n)+)", _wf_b)
+    from build_venv import names_for as _wf_names  # noqa: E402
+    check("7t build hands over exactly the 8 release files, and none may be missing",
+          _wf_up is not None and "if-no-files-found: error" in _wf_b
+          and sorted(ln.strip() for ln in _wf_up.group(1).splitlines())
+          == sorted("src/" + _wf_names(v)[f"{t}_{k}"] for v in "AB" for t in ("t2", "t3") for k in ("zip", "checksum")))
+else:
+    print("  –  7t workflow checks skipped (no .github folder next to src/)")
+
 # ── Summary ────────────────────────────────────────────────────────────────────
 summary()

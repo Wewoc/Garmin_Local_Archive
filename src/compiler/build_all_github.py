@@ -6,21 +6,29 @@
 build_all_github.py
 CI-only entry point (.github/workflows/build-release.yml, workflow_dispatch).
 
-Runs build_all.main() completely unchanged — the local build pipeline
+Two commands, one per job of the workflow (v1.7.9.9.1), so that the build,
+which runs the code of many packages, never holds the right to publish:
+
+  build_all_github.py build             no token, no GitHub access
+  build_all_github.py publish <folder>  needs GITHUB_TOKEN with write access
+
+build runs build_all.main() completely unchanged — the local build pipeline
 (tests, Target 2, Target 3, post-build validation) does not know or care
-whether it is running locally or in CI — then, only on success, publishes
-a GitHub Release carrying the eight build.py/build_standalone.py output
-files (v1.7.9.8: T2 and T3, variant A and B, each ZIP with its .sha256;
-variant B with "_personal_API" in the name). The variant B venv is made by
-the build itself next to the A venv.
+whether it is running locally or in CI. The variant B venv is made by the
+build itself next to the A venv. The workflow hands the eight output files
+(v1.7.9.8: T2 and T3, variant A and B, each ZIP with its .sha256; variant B
+with "_personal_API" in the name) to the second job.
+
+publish checks the eight files in <folder> again and creates a GitHub
+Release with them. It needs only the requests package.
 
 build_all.main() raises SystemExit(1) on any test/build failure (see its
-own sys.exit(1) calls); since that is never caught here, no Release is
-created unless the entire local pipeline actually succeeded. The release is
+own sys.exit(1) calls); since that is never caught here, the build job fails
+and the publish job never starts. The release is
 created as a draft, the files are uploaded, and only then it is published
 (v1.7.9.8); a failed upload deletes the draft and ends the run with an error.
 
-Sets GLA_BUILD_VENV_DIR before importing build_all, so build_venv.py's
+Sets GLA_BUILD_VENV_DIR when it is loaded, so build_venv.py's
 ensure_build_venv() (compiler/build_venv.py) builds in a CI-owned venv
 instead of build_manifest.BUILD_VENV_DIR (D:\\Garmin\\.venv_gla — the
 local dev machines' hardcoded path, left untouched for local builds).
@@ -33,11 +41,13 @@ API.
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import requests
 
 import build_all
+import build_b
 import build_venv
 
 # Neither of these needs to happen before the imports above — build_all's
@@ -113,9 +123,12 @@ def _published_release_exists(tag: str) -> bool:
 
 
 def _create_draft(tag: str, notes: str, prerelease: bool) -> dict:
-    """A draft is not public and creates no tag; _publish_release() makes it public."""
+    """A draft is not public and creates no tag; _publish_release() makes it public. The tag then points to the
+    commit of this workflow run; without target_commitish GitHub takes the newest commit of the default branch.
+    A tag that already exists keeps its commit. If the workflow files on main differ from that commit, GitHub refuses."""
     payload = {
         "tag_name": tag,
+        "target_commitish": os.environ["GITHUB_SHA"],
         "name": tag,
         "body": notes,
         "draft": True,
@@ -155,18 +168,35 @@ def _upload_asset(upload_url: str, path: Path) -> None:
          headers={"Content-Type": "application/octet-stream"})
 
 
-def main() -> None:
-    build_all.main()
+def _stop_if_missing(folder: Path) -> None:
+    missing = [name for name in _ASSET_FILES if not (folder / name).is_file()]
+    if missing:
+        print(f"  ✗ Expected build output missing: {', '.join(missing)} — no release was created.")
+        sys.exit(1)
 
+
+def build() -> None:
+    build_all.main()
+    _stop_if_missing(_root)
+
+
+def publish(folder: Path) -> None:
     version_str = _read_app_version()
     tag = f"v{version_str}"
     notes = _release_notes()
     prerelease = os.environ.get("GLA_RELEASE_PRERELEASE", "false").strip().lower() == "true"
 
     # before the release exists: a release without all of its files must not be published
-    missing = [name for name in _ASSET_FILES if not (_root / name).is_file()]
-    if missing:
-        print(f"  ✗ Expected build output missing: {', '.join(missing)} — no release was created.")
+    _stop_if_missing(folder)
+    # the files come from another job: sums, names and variant once more (0: their time stamps say nothing here)
+    try:
+        wrong = build_b.check_release_files(folder, 0)
+    except (zipfile.BadZipFile, UnicodeDecodeError) as exc:
+        wrong = [f"a file cannot be read ({type(exc).__name__}: {exc})"]
+    if wrong:
+        for line in wrong:
+            print(f"  ✗ {line}")
+        print("  ✗ The release files are not intact — no release was created.")
         sys.exit(1)
 
     # a draft could be created next to an existing release of the same tag and would fail only when published
@@ -182,7 +212,7 @@ def main() -> None:
     try:
         for name in _ASSET_FILES:
             print(f"  Uploading {name} ...")
-            _upload_asset(release["upload_url"], _root / name)
+            _upload_asset(release["upload_url"], folder / name)
         uploaded = True
         print("  Publishing ...")
         release = _publish_release(release["id"], prerelease)
@@ -200,5 +230,15 @@ def main() -> None:
     print(f"\n✓ Release published: {release['html_url']}")
 
 
+def main(args: list) -> None:
+    if args == ["build"]:
+        build()
+    elif len(args) == 2 and args[0] == "publish":
+        publish(Path(args[1]))
+    else:
+        print("Usage: build_all_github.py build | publish <folder with the 8 release files>")
+        sys.exit(2)
+
+
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

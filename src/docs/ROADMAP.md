@@ -6,7 +6,7 @@
 
 ---
 
-**Currently stable — v1.7.9.9**
+**Currently stable — v1.7.9.9.1**
 
 ---
 
@@ -20,7 +20,7 @@ step is its own release; the order below is the build order.
 Property tests and a Cosmic Ray round over the modules built in v1.7.9.x up to
 this step. What v1.7.9.11 builds brings its own tests and mutation round.
 
-*Pre-condition: v1.7.9.9.*
+*Pre-condition: v1.7.9.9.1.*
 
 ---
 
@@ -91,6 +91,9 @@ steps. No new features.
 - Live fetch: one owner for the stop signal in `garmin_api`, a check whether a
   sync is running before "Update Live" starts, and no live fetch in the standard
   version after a sync that did not start.
+- Security follow-up from the v1.7.9.9 risk assessment: import limits, clearer
+  notes in the app, newer versions of the pinned GitHub Actions. Built as small
+  separate steps.
 
 *Pre-condition: v1.7.9.10.*
 
@@ -105,42 +108,54 @@ Health pipeline is not modified — the FIT pipeline runs as an independent,
 parallel pipeline alongside it.
 
 **Architecture:**
+- `garmin/garmin_fit_entry.py` — start script for the app and the daily
+  update, selects import or sync.
 - `garmin/fit/` — `fit_master.py` (plugin interface, `get_paths()` only),
-  `fit_collector.py` (orchestrator, same shape as `garmin_collector.py`:
-  `main()` for sync, `run_import()` for import), `fit_api.py`,
-  `fit_import.py`, `fit_parser.py` (stable shell, one adapter: the project's own reader),
-  `fit_normalizer.py`, `fit_quality.py`, `fit_writer.py`
-- `garmin_data/fit/` — `source/` (.fit originals, unchanged, plus Garmin's
-  activity metadata as `…connect.json`; GPX/TCX from the export stored
-  unparsed in `source/other/`), `summary/` (one JSON per activity), `log/`.
+  `fit_collector.py` (orchestrator: `run_sync()`, `run_import()`, one shared
+  `process()`), `fit_api.py`, `fit_access_connect.py`,
+  `fit_access_personal.py`, `fit_import.py`, `fit_parser.py` (stable shell,
+  one adapter: the project's own reader), `fit_normalizer.py`,
+  `fit_quality.py`, `fit_writer.py`
+- `garmin_data/fit/` — `source/` (.fit originals, content never changed, plus
+  Garmin's activity metadata, one file per origin: `…meta_bulk.json` and
+  `…meta_api.json`; GPX/TCX from the export stored unparsed in
+  `source/other/`; differing versions of the same activity in
+  `source/other_versions/`), `summary/` (one JSON per activity), `log/`.
   No `raw/`, no `tracks/` — both are generated from `source/` on demand.
-- File name `YYYY-MM-DD_<fit_id>`: UTC start date plus an ID derived from
-  the file itself (`manufacturer-serial-time_created`, fallbacks if the
-  serial is missing) — identical for import and sync. Queries use
-  `local_date` from the summary (activity offset → Garmin's
-  `startTimeLocal` → configured time zone).
+- File name `YYYY-MM-DD_<fit_id>`: UTC date of the file's creation time plus
+  an ID derived from the file itself (`manufacturer-serial-time_created`,
+  fallbacks if the serial is missing) — identical for import and sync.
+  Queries use `local_date` (activity offset → Garmin's `startTimeLocal` →
+  time zone of the PC, marked as a fallback).
 - Paths and ENV constants in `garmin_config.py`; `fit_master.get_paths()`
   passes them through.
 - `fit_map.py` — peer broker alongside `health_map.py` and `context_map.py`,
   `garmin_fit_map.py` beneath it. Two query shapes: activity list and daily
   aggregate. Replaces `None` in `gateway_map._DOMAIN_BROKERS["fit"]`.
-- Two entry points, both through `fit_collector`: Import (folder or GDPR
-  export ZIP; history) and Sync (Garmin Connect API; new activities only,
-  matched against the archive by start time). No background-timer mode.
+- Three ways in, one identical processing behind them: Import (folder or GDPR
+  export ZIP; history) and Sync through garminconnect (variant A) or the
+  Personal API (variant B). Sync loads new activities only, from the last
+  successful sync minus 30 days, matched against the archive by Garmin
+  activity ID, then by start time. No background-timer mode.
+- One shared lock for Health and FIT runs, also across processes: a second
+  run does not start while one is active, and says so.
 - Import keeps only activity files (`file_id.type`); other FIT types in the
   export (monitoring, sleep, HRV) are out of scope here, see v1.7.6.
 
 **Quality model:** matrix per activity — `file_integrity`, `session`, `gps`,
-`fields`, `duplicate`, plus provenance (`origin`, `original`, `id_rule`,
-`tz_source`, `meta_origin`). An existing `source/` file is never
-overwritten. No merge candidates or extreme-event flags in v1.8.0.
+`fields`, `versions`, plus provenance (`origin`, `original`, `id_rule`,
+`tz_source`, `meta_origin`). If the same activity arrives with different
+content, the more complete file is used and the other one is kept in
+`source/other_versions/`. No merge candidates or extreme-event flags in
+v1.8.0.
 
 **Not in v1.8.0:** backup, mirror and silo check for `garmin_data/fit/` —
 see v1.8.5. Activities without an original file (manual entries) are only
 logged.
 
 **Build order:** .0.0 skeleton + offline import spine · .0.1 quality matrix
-+ fixtures · .0.2 sync · .0.3 broker.
++ fixtures · .0.2 sync (both variants; first a check of one activity file
+downloaded through the Personal API) · .0.3 broker.
 
 **Documentation and tests:** `docs/MAINTENANCE_FIT.md`,
 `docs/REFERENCE_FIT.md` and `tests/test_fit.py` created with the first
@@ -154,24 +169,31 @@ dependency; new modules go into
 
 ### v1.8.1 — FIT GUI Integration
 
-Import and Sync control elements for the FIT pipeline added to `panel_outputs.py`.
+Import and Sync control elements for the FIT pipeline, in both variants.
 Steuerungslogik only — no activity view, no dashboards, no map display.
 Those follow once the pipeline is proven.
 
 **What changes:**
-- `app/panel_outputs.py` — FIT Import button (Bulk), FIT Sync button;
-  same subprocess pattern, same log window as Health pipeline
+- `app/panel_outputs.py` — **Sync Activities** button and **Import Activity
+  Files** button (folder from the watch); same subprocess pattern, same log
+  window as Health pipeline
+- Bulk import dialog — third checkbox **Activities (FIT files)**, runs the FIT
+  import after the Health import
+- Daily Sync — checkbox **Include activities** (off by default); activities
+  run after Garmin and before Context
+- Home panel — line with number of activities and date of the last one
+- `scheduler/daily_update.py` — FIT sync step, fully headless; no GUI
+  dependency allowed
 - `REFERENCE_GLOBAL.md` — two new ENV variables:
   `GARMIN_FIT_IMPORT_PATH` (Bulk Import source folder),
   `GARMIN_FIT_SYNC_ENABLED` (FIT Sync on/off, separate from Health Sync)
-  FIT sync runs together with the daily Health sync; the import folder is
-  chosen per run via dialog, like the Health bulk import.
+  The import folder is chosen per run via dialog, like the Health bulk
+  import.
 
 **What does not change:**
-- Health pipeline controls — unchanged
-- `garmin_security.py` — existing token reused, no second auth path
-- `scheduler/daily_update.py` — FIT Sync path must be fully headless;
-  no GUI dependency allowed
+- Existing Health pipeline controls — same behaviour as before
+- Login — the existing token (variant A) or the stored Personal API key
+  (variant B) is reused, no second auth path
 
 *Pre-condition: v1.8.0 FIT Pipeline stable.*
 
@@ -229,7 +251,8 @@ archive at any time. The placeholder `mcp_fit_days` and the `fit` column of
 `mcp_day_status` in `mcp_cache.db` stay unused and are documented as
 superseded. Cross-domain queries use SQLite `ATTACH`.
 `query_fit_activities` gets the list shape; its current field signature
-becomes the daily-aggregate form.
+becomes the daily-aggregate form. The data export gets the FIT domain (daily
+aggregate), read from this cache.
 
 **2. MCP field-resolution hardening for FIT (large, empirical)**
 Health and Context each went through their own multi-session hardening

@@ -161,7 +161,7 @@ The Windows builds can update themselves from GitHub Releases (a variant A build
 
 - The release ZIP is checked against its SHA-256 checksum file, which is an asset of the same release. A release without a checksum file is refused.
 - The previous version is kept in a backup folder. An update started from the app rolls back automatically if the new version does not start; the unattended variant does not.
-- **Limits:** the checksum detects a corrupted or incomplete download. It does not prove who published the release (it comes from the same channel as the ZIP), and the executables are not code-signed. Update security therefore rests on the security of the maintainer's GitHub account and release workflow.
+- **Limits:** the checksum detects a corrupted or incomplete download. It does not prove who published the release (it comes from the same channel as the ZIP), and the executables are not code-signed. Update security therefore rests on the security of the maintainer's GitHub account and release workflow. In that workflow the build itself has read access only; a separate job publishes the finished files.
 
 ---
 

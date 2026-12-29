@@ -670,7 +670,7 @@ try:
         check(f"B: a failure in step {failing + 1} stops the build, nothing comes back, the copy stays", stopped and steps == [])
 
     # ════════════════════════════════════════════════════════
-    section("P7.4 build_all_github: the 8 release files are uploaded, none missing")
+    section("P7.4 build_all_github: build and publish are two commands; the 8 release files are uploaded, none missing")
     with patch.dict(os.environ), patch.object(sys, "stdout", MagicMock()), patch.object(sys, "stderr", MagicMock()):
         import build_all_github as gh
     want = [n for v in ("", "_personal_API") for stem in ("Garmin_Local_Archive", "Garmin_Local_Archive_Standalone")
@@ -683,13 +683,17 @@ try:
     def not_found(status=404):
         return requests.HTTPError("x", response=MagicMock(status_code=status))
 
-    def publish(absent=(), tag_status=404, fail=None, fail_with=OSError, state=True, remove_fails=False, state_fails=False):
+    def publish(absent=(), tag_status=404, fail=None, fail_with=OSError, state=True, remove_fails=False, state_fails=False,
+                damaged=None, cut=False, args=None):
         """gh.main() with a GitHub that records every call. fail: "create", "publish" or the number of the upload that
-        fails; state: what GitHub says about "draft" afterwards."""
-        folder = Path(tempfile.mkdtemp(dir=TMP))
-        for n in want:
-            if n not in absent:
-                (folder / n).write_text("x")
+        fails; state: what GitHub says about "draft" afterwards; damaged: a file whose content no longer fits (cut: half of it);
+        args: the command line, normally "publish" with the folder of the 8 files. For "build" the folder is src/."""
+        folder = eight()
+        for n in absent:
+            (folder / n).unlink()
+        if damaged:
+            data = (folder / damaged).read_bytes()
+            (folder / damaged).write_bytes(data[:len(data) // 2] if cut else data + b"x")
         seen, payloads = [], {}
 
         def api(method, url, **kw):
@@ -714,22 +718,40 @@ try:
 
         raised, stopped = None, False
         out = io.StringIO()
-        with patch.object(gh, "_root", folder), patch.object(gh.build_all, "main", lambda: seen.append("build")), \
+        root = folder if args == ["build"] else Path(tempfile.mkdtemp(dir=TMP))
+        with patch.object(gh, "_root", root), patch.object(gh.build_all, "main", lambda: seen.append("build")), \
                 patch.object(gh, "_read_app_version", return_value="9.9.9"), patch.object(gh, "_release_notes", return_value="n"), \
-                patch.object(gh, "_api", api), patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}), \
+                patch.object(gh, "_api", api), patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": "c0ffee"}), \
                 contextlib.redirect_stdout(out):
             try:
-                stopped = raises_exit(gh.main)
+                stopped = raises_exit(lambda: gh.main(["publish", str(folder)] if args is None else args))
             except BaseException as exc:
                 raised = type(exc)
         return seen, payloads, stopped, raised, out.getvalue()
 
     seen, payloads, stopped, raised, _ = publish()
-    check("all 8 present: build, tag check, draft, 8 uploads, then published, nothing deleted",
-          not stopped and raised is None and seen == ["build", "tag?", "create"] + want + ["publish"])
+    check("publish, all 8 present: tag check, draft, 8 uploads, then published; nothing built, nothing deleted",
+          not stopped and raised is None and seen == ["tag?", "create"] + want + ["publish"])
+    seen, _, stopped, raised, _ = publish(args=["build"])
+    check("build: builds and asks nothing of GitHub", not stopped and raised is None and seen == ["build"])
+    seen, _, stopped, _, text = publish(args=["build"], absent=(want[3],))
+    check("build: a missing file ends the run with an error that names it", stopped and seen == ["build"] and want[3] in text)
+    for wrong_args in ([], ["publish"], ["build", "x"], ["release"], ["publish", "a", "b"]):
+        seen, _, stopped, raised, text = publish(args=wrong_args)
+        check(f"command line {wrong_args}: an error, nothing is built or published",
+              stopped and raised is None and seen == [] and "Usage" in text)
+    for hurt in (want[0], want[-1]):
+        seen, _, stopped, raised, text = publish(damaged=hurt)
+        check(f"publish, {hurt} damaged on the way: stops before anything is asked of GitHub",
+              stopped and raised is None and seen == [] and "does not fit" in text)
+    seen, _, stopped, raised, text = publish(damaged=want[0], cut=True)
+    check("publish, a ZIP cut in half: a message, no traceback, nothing is asked of GitHub",
+          stopped and raised is None and seen == [] and "cannot be read" in text)
     check("the release is created as a draft and published by its id; a normal release becomes latest",
           payloads["create"][1]["draft"] is True and "make_latest" not in payloads["create"][1]
           and payloads["publish"] == ("/7", {"draft": False, "prerelease": False, "make_latest": "true"}))
+    check("the tag of the release is set on the commit that was built, not on whatever main is by then",
+          payloads["create"][1].get("target_commitish") == "c0ffee")
     with patch.dict(os.environ, {"GLA_RELEASE_PRERELEASE": "true"}):
         _, payloads, _, _, _ = publish()
     check("a pre-release stays a pre-release and never becomes latest",
@@ -737,12 +759,12 @@ try:
           and payloads["publish"][1] == {"draft": False, "prerelease": True, "make_latest": "false"})
     for gone in (want[0], want[-1]):
         seen, _, stopped, _, _ = publish(absent=(gone,))
-        check(f"{gone} missing: stops before anything is asked of GitHub", stopped and seen == ["build"])
+        check(f"{gone} missing: stops before anything is asked of GitHub", stopped and seen == [])
     seen, _, stopped, _, _ = publish(tag_status=200)
-    check("a published release with this tag: stops, no draft is made", stopped and seen == ["build", "tag?"])
+    check("a published release with this tag: stops, no draft is made", stopped and seen == ["tag?"])
     seen, _, stopped, raised, _ = publish(tag_status=500)
     check("GitHub cannot answer the tag question: the run fails, no draft is made",
-          raised is requests.HTTPError and seen == ["build", "tag?"])
+          raised is requests.HTTPError and seen == ["tag?"])
     for fail, kind in ((1, OSError), (8, OSError), (5, KeyboardInterrupt), ("publish", OSError)):
         seen, payloads, _, raised, _ = publish(fail=fail, fail_with=kind)
         check(f"failure at {fail} ({kind.__name__}): the draft is deleted and the run fails",

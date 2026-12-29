@@ -1,4 +1,4 @@
-# Garmin Local Archive — Desktop App v1.7.9.9
+# Garmin Local Archive — Desktop App v1.7.9.9.1
 
 Drei Dokumente:
   QUICKSTART.txt   → first-time setup in a few minutes
