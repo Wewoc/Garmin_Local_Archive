@@ -659,7 +659,7 @@ Three build targets, each serving a different audience:
 | Target | Description | Requires |
 |---|---|---|
 | T1 | Dev mode, run from source | Python + dependencies |
-| T2 | Standard EXE | Python 3.10+ on the target machine |
+| T2 | Standard EXE | Python 3.12+ on the target machine |
 | T3 | Standalone EXE | Nothing — fully self-contained |
 
 `build_manifest.py` is the single source of truth for which scripts and
@@ -735,6 +735,11 @@ device list) rather than going through the full broker chain, since these
 are GUI-status reads, not pipeline writes. Each such exception is marked
 `INTENTIONAL DIRECT READ` in the code and listed under Documented
 Exceptions in `REFERENCE_GARMIN.md`.
+
+It also owns how settings reach a run inside the app's own process:
+`apply_env()` writes the environment and reloads `garmin_config`, and undoes
+both when a value cannot be used (v1.7.9.9). Setting `os.environ` without that
+reload has no effect, because the configuration is read only once.
 
 Panels never call pipeline modules directly for anything beyond these
 documented reads — every write-triggering action (sync, repair, device

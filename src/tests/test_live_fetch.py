@@ -266,6 +266,66 @@ check("H2 fetch_live: an endpoint that answers with no data but without an error
       _res == {"ok": True, "failed_endpoints": []}
       and _rec.msgs("info") == [f"  {_OK} Live fetch complete (8/8 endpoints)"] and "sleep" not in _live)
 
+# -- nothing answered: the last live data stays (v1.7.9.9, C4) --------------------------------------------------------
+def _all_fail10(client, method, *args, label=""):
+    return (None, False)
+
+
+_run10()
+_before10 = cfg.LIVE_FILE.read_bytes()
+_res, _prog, _states, _rec, _live = _run10(_all_fail10)
+check("H2 fetch_live: every endpoint fails -> ok False with all names, live.json is the same byte for byte",
+      _res["ok"] is False and len(_res["failed_endpoints"]) == 8 and cfg.LIVE_FILE.read_bytes() == _before10)
+check("H2 fetch_live: every endpoint fails -> said in the log and on the screen, no success line",
+      any("no endpoint answered" in m for m in _rec.msgs("error")) and any("No data received" in m for m in _prog)
+      and not any("complete" in m for m in _prog + _rec.msgs("info")))
+
+# -- the stop signal: api_call is the real one here ------------------------------------------------------------------
+import threading as _thr10
+_api10 = live_fetch.garmin_api
+
+
+def _client429(good=0):
+    """A client whose data calls work `good` times and then answer 429; .calls counts them."""
+    cl = MagicMock()
+    cl.calls = []
+
+    def call(method):
+        def f(*a):
+            cl.calls.append(method)
+            if len(cl.calls) > good:
+                raise RuntimeError("429 Client Error: Too Many Requests")
+            return {"stub": method}
+        return f
+    for m, _k, _g in live_fetch._ENDPOINTS:
+        setattr(cl, m, call(m))
+    return cl
+
+
+def _real10(cl, during=None):
+    with patch.object(live_fetch.capability, "load_config", return_value={"endpoints": {}}), \
+            patch.object(_api10.time, "sleep"), patch.object(live_fetch, "log", _Rec10()):
+        return live_fetch.fetch_live(client=cl, progress=during)
+
+
+_api10.set_stop_event(None)
+_cl = _client429()
+_res = _real10(_cl)
+check("H2 fetch_live: a 429 ends the loop after one endpoint (own stop signal), nothing is written, no signal stays behind",
+      len(_cl.calls) == 1 and _res["ok"] is False and cfg.LIVE_FILE.read_bytes() == _before10 and _api10._stop_event is None)
+_cl = _client429(good=99)
+check("H2 fetch_live: the next fetch works again", _real10(_cl)["ok"] is True and len(_cl.calls) == 8)
+_ev10 = _thr10.Event()
+_api10.set_stop_event(_ev10)
+_cl = _client429()
+_real10(_cl)
+check("H2 fetch_live: a registered signal is used and stays registered", len(_cl.calls) == 1 and _ev10.is_set() and _api10._stop_event is _ev10)
+_api10.set_stop_event(None)
+_ev10b = _thr10.Event()
+_real10(_client429(good=99), during=lambda m: _api10.set_stop_event(_ev10b) if "steps" in m else None)
+check("H2 fetch_live: the signal of a sync that starts meanwhile is not taken away", _api10._stop_event is _ev10b)
+_api10.set_stop_event(None)
+
 # -- the module directory is put in front of sys.path on import (last test: it reloads the module) ------
 _sp_saved = list(_sys10.path)
 try:

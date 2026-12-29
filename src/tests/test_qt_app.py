@@ -1418,6 +1418,23 @@ class TestPanelTimer:
         assert "⏱  Archive complete — background timer stopped." in self._k2_logs(app_mock)
         assert app_mock._timer_active is False
 
+    def test_k2_loop_an_unreadable_log_is_not_a_complete_archive(self, qtbot, app_mock, monkeypatch, tmp_path):
+        """v1.7.9.9 (C5): every runner answers None because the log cannot be read; the timer says that instead."""
+        from app.panel_timer import PanelTimer
+        log_file = tmp_path / "garmin_data" / "log" / "quality_log.json"
+        log_file.parent.mkdir(parents=True)
+        log_file.write_text('{"days": [{"da', encoding="utf-8")
+        app_mock._panel_settings._collect_settings.return_value["base_dir"] = str(tmp_path)
+        panel = PanelTimer(app_mock)
+        qtbot.addWidget(panel)
+        app_mock._timer_active = True
+        calls, _ = self._k2_drive(app_mock, panel, monkeypatch, runs=5,
+                                  candidates={m: False for m in self._K2_CYCLE})
+        logs = self._k2_logs(app_mock)
+        assert calls == [] and app_mock._timer_active is False
+        assert any("quality log cannot be read" in x and "Start a sync" in x for x in logs)
+        assert not any("Archive complete" in x for x in logs)
+
     def test_k2_loop_skipped_mode_goes_to_next_mode_with_candidates(self, qtbot, app_mock, monkeypatch):
         """The mode due has no days: the loop looks through the OTHER modes in the list order
         (repair, quality, fill, ...) and the cycle goes on after the one it found."""
@@ -4054,12 +4071,101 @@ class TestGarminAppBase:
         from garmin_app_base import GarminApp
         fake = MagicMock()
         fake.settings = {}
-        fake._panel_settings._collect_settings.return_value = {}
+        fake._panel_settings._merged_settings.return_value = {}
         fake._panel_timer.get_timer_settings.return_value = {}
         fake._panel_mcp.get_mcp_settings.return_value = {}
         s = GarminApp._collect_settings(fake)
         assert s["daily_update_auto_migrate"] is False
         assert s["daily_update_auto_update"] is False
+
+    # ── v1.7.9.9 (C3): saving keeps every setting, also one without a field ─────
+
+    _KEPT = {"active_theme": 2, "daily_update_auto_update": True, "daily_update_auto_migrate": True, "mcp_llm_backend": "cloud",
+             "export_auto_run": {"enabled": True}, "backup_raw_backfill_asked": True, "context_latitude": "50.1", "a_later_setting": [1, 2]}
+
+    @pytest.fixture
+    def kept_app(self, qtbot, tmp_path):
+        """The real window on a settings file in tmp_path. Yields (app, read) - read() gives the saved file."""
+        import json
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        import garmin_app_settings as st
+        f = tmp_path / "settings.json"
+        f.write_text(json.dumps({"email": "a@b.example", "base_dir": str(tmp_path), "sync_days": "7", **self._KEPT}), encoding="utf-8")
+        with ExitStack() as stack:
+            for p in (patch.object(st, "SETTINGS_FILE", f), patch("garmin_app_settings.load_password", return_value=""),
+                      patch("app.panel_settings.save_password"), patch("garmin_app_base.save_password"),
+                      patch("garmin_app_controller.check_migration_needed", return_value=False)):
+                stack.enter_context(p)
+            from garmin_app_base import GarminApp
+
+            class _TestApp(GarminApp):
+                def _run(self, *a, **kw): pass
+                def _is_running(self): return False
+                def _stop_collector(self): pass
+                def _startup_bg_checks(self): pass
+                def closeEvent(self, event): event.accept()
+
+            app = _TestApp()
+            qtbot.addWidget(app)
+            app._panel_settings._password.setText("secret-marker")
+            yield app, lambda: json.loads(f.read_text(encoding="utf-8"))
+            assert "secret-marker" not in f.read_text(encoding="utf-8")
+
+    def _all_kept(self, saved):
+        return {k: saved.get(k, "missing") for k in self._KEPT} == self._KEPT
+
+    def test_save_settings_keeps_what_has_no_field(self, kept_app):
+        app, read = kept_app
+        app._panel_settings._sync_days.setText("12")
+        app._panel_settings._save()
+        assert self._all_kept(read()) and read()["sync_days"] == "12"
+        assert self._all_kept(app.settings) and app.settings["sync_days"] == "12"
+
+    def test_a_save_without_a_dict_keeps_it_too(self, kept_app):
+        app, read = kept_app
+        app._panel_settings._safe_save()
+        assert self._all_kept(read())
+
+    def test_closing_keeps_it(self, kept_app):
+        from PyQt6.QtGui import QCloseEvent
+        from unittest.mock import patch
+        import garmin_app_base as gb
+        app, read = kept_app
+        app._panel_settings._sync_days.setText("13")
+        with patch.object(gb.threading, "enumerate", return_value=[]), patch.object(gb.process_status, "clear_lock"):
+            gb.GarminApp.closeEvent(app, QCloseEvent())
+        assert self._all_kept(read()) and read()["sync_days"] == "13"
+
+    def test_the_mcp_save_keeps_it(self, kept_app):
+        from unittest.mock import patch
+        app, read = kept_app
+        with patch.object(app._panel_mcp, "_mcp_save_server_config"):
+            app._panel_mcp._mcp_save()
+        kept = {k: v for k, v in self._KEPT.items() if k != "mcp_llm_backend"}      # this one has a field there
+        assert {k: read().get(k, "missing") for k in kept} == kept
+
+    def test_the_mirror_folder_of_the_dialog_survives_the_next_save(self, kept_app, monkeypatch):
+        from unittest.mock import MagicMock
+        from PyQt6.QtWidgets import QDialog, QLineEdit, QPushButton
+        app, read = kept_app
+
+        def fill(dlg):
+            dlg.findChild(QLineEdit).setText("M:/mirror")
+            next(b for b in dlg.findChildren(QPushButton) if b.text() == "Save & Continue").click()
+            return 1
+
+        monkeypatch.setattr(QDialog, "exec", fill)
+        nxt = MagicMock()
+        monkeypatch.setattr(app._panel_home, "_home_mirror_dialog_with_target", nxt)
+        app._panel_home._home_mirror_dialog_no_target()
+        nxt.assert_called_once_with("M:/mirror")
+        assert read()["mirror_dir"] == "M:/mirror" and self._all_kept(read())
+        assert app._panel_settings._collect_settings()["mirror_dir"] == "M:/mirror"
+        app._panel_settings._safe_save(app.settings)               # as a theme change saves
+        assert read()["mirror_dir"] == "M:/mirror"
+        app._panel_settings._save()
+        assert read()["mirror_dir"] == "M:/mirror"
 
     # ── v1.7.2.4 — T3 self-update wiring (Bauauftrag Schritt 9) ─────────────
 
@@ -4958,6 +5064,27 @@ class TestTrackMigrationHooks:
         app._panel_archive._refresh_archive_info.assert_called_once()
 
 
+class TestNoLiveFetchAfterAStop:
+    """v1.7.9.9 (C4): a stopped sync (Stop button, or a 429 in the standalone app) is not followed by a live fetch."""
+
+    @pytest.mark.parametrize("stopped, live_fetch", [(True, False), (False, True)])
+    def test_the_live_fetch_follows_only_a_sync_that_was_not_stopped(self, tmp_path, stopped, live_fetch):
+        from unittest.mock import patch
+        from app.outputs import sync as _sync
+        panel, app = TestTrackMigrationHooks._sync(tmp_path, None)
+        app._sync_stopped = stopped
+        with patch.object(_sync, "run_live_fetch") as live:
+            app._run.call_args.kwargs["on_done"]()
+        assert live.called is live_fetch
+        said = any("the sync was stopped" in str(c.args[0]) for c in app._log.call_args_list if c.args)
+        assert said is stopped
+        app._panel_timer._timer_resume_after_sync.assert_called_once()
+        app._panel_archive._refresh_archive_info.assert_called_once()
+
+    def test_the_mark_starts_unset(self, app_root):
+        assert "self._sync_stopped        = False" in (app_root / "garmin_app_base.py").read_text(encoding="utf-8")
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  BULK-REBUILD v1.7.6.5 — removable
 #  Popup of the rebuild of the daily values (panel_archive) and its trigger in sync.py
@@ -5661,6 +5788,17 @@ class TestDocViewerDialog:
         assert d_guide._view.toPlainText() == guide and d_guide._view.document().blockCount() > 1000
         assert d_readme._view.toHtml().count("<table") >= 6
         assert "pip install garminconnect" in d_readme._view.toPlainText()
+
+    def test_the_install_commands_match_the_requirements(self, app_root):
+        """v1.7.9.9 (C6, C7): the standard version has no requirements.txt in its ZIP, so the command itself has to be complete:
+        the minimum version of requirements.txt and cryptography, without which the token cannot be stored."""
+        import re
+        req = (app_root.parent / "requirements.txt").read_text(encoding="utf-8")
+        minimum = re.search(r"^garminconnect(>=[\d.]+)", req, re.M).group(1)
+        want = f'pip install "garminconnect{minimum}" openpyxl keyring cryptography'
+        readme = (app_root.parent / "README.md").read_text(encoding="utf-8")
+        assert f"`{want}`" in readme and "pip install -r requirements.txt" not in readme
+        assert want in (app_root / "docs" / "README_APP.md").read_text(encoding="utf-8").splitlines()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -8481,6 +8619,59 @@ class TestVariantBEntryPoints:
         sync.run_live_fetch(panel)
         assert thread.call_count == 1
         assert app_mock._log.call_count == 0
+
+    @pytest.fixture
+    def live_run(self, app_mock, monkeypatch, tmp_path):
+        """run_live_fetch() in this thread with the real environment and the real reload; the fetch itself is a stand-in that
+        notes the delays it finds. Gives run(**settings) -> (delays or None, log lines); everything is put back afterwards."""
+        import importlib
+        import os
+        from unittest.mock import MagicMock
+        import garmin_config as cfg
+        import garmin_live_fetch as live
+        from app.outputs import sync
+        self._variant(monkeypatch, "A")
+        before = dict(os.environ)
+
+        class Now:
+            def __init__(self, target=None, daemon=None): self._t = target
+            def start(self): self._t()
+
+        monkeypatch.setattr(sync.threading, "Thread", Now)
+        real_reload = importlib.reload
+        monkeypatch.setattr(importlib, "reload", lambda m: m if m is live else real_reload(m))
+        seen = []
+        monkeypatch.setattr(live, "fetch_live", lambda **k: seen.append((cfg.REQUEST_DELAY_MIN, cfg.REQUEST_DELAY_MAX)) or {"ok": False})
+        panel = MagicMock()
+        panel._app = app_mock
+
+        def run(**settings):
+            seen.clear()
+            app_mock._log_bg.reset_mock()
+            app_mock._panel_settings._collect_settings.return_value = {"base_dir": str(tmp_path), **settings}
+            sync.run_live_fetch(panel)
+            return (seen[0] if seen else None), [c.args[0] for c in app_mock._log_bg.call_args_list]
+
+        yield run
+        os.environ.clear()
+        os.environ.update(before)
+        real_reload(cfg)
+
+    def test_live_fetch_uses_the_delays_and_the_defaults_for_empty_fields(self, live_run):
+        assert live_run(request_delay_min="1.5", request_delay_max="2.5")[0] == (1.5, 2.5)
+        assert live_run(request_delay_min="", request_delay_max="")[0] == (5.0, 20.0)
+
+    def test_live_fetch_with_a_wrong_delay_starts_nothing_and_leaves_nothing_behind(self, live_run):
+        """v1.7.9.9: a wrong delay must not stay in the environment; every later reload would fail, also after the correction."""
+        import importlib
+        import os
+        import garmin_config as cfg
+        live_run(request_delay_min="1.5", request_delay_max="2.5")
+        got, lines = live_run(request_delay_min="1,5", request_delay_max="2.5")
+        assert got is None and len(lines) == 1 and "request delays" in lines[0]
+        assert os.environ["GARMIN_REQUEST_DELAY_MIN"] == "1.5" and cfg.REQUEST_DELAY_MIN == 1.5
+        importlib.reload(cfg)                                    # what the connection test and others do next
+        assert live_run(request_delay_min="3", request_delay_max="4")[0] == (3.0, 4.0)
 
     # -- 3 connection test ---------------------------------------------------
 

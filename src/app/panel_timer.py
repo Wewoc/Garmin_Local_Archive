@@ -318,8 +318,11 @@ class PanelTimer(QWidget):
 
                 if days is None:
                     if not _stale():
+                        # None from every mode can also mean that the log could not be read
                         self._app._dispatch(self._app._log,
-                            "⏱  Archive complete — background timer stopped.")
+                            "⏱  Archive complete — background timer stopped."
+                            if _controller.quality_log_readable(s) else
+                            "✗ Background timer stopped — the quality log cannot be read. Start a sync to repair it.")
                         self._app._timer_active = False
                         self._app._dispatch(self._timer_update_btn)
                     return

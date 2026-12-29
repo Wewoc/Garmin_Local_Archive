@@ -1,5 +1,7 @@
-# garminconnect stays unpinned on purpose (always the latest, to follow
-# Garmin API changes). The other direct dependencies are range-pinned to the
+# garminconnect has a minimum version and no upper bound on purpose (the latest,
+# to follow Garmin API changes). The minimum makes pip stop on a Python that is
+# too old (garminconnect needs 3.12+ since 0.3.3) instead of silently installing
+# an old version. The other direct dependencies are range-pinned to the
 # major version in use (installed 2026-10-03) — a major jump needs a review.
 # garminconnect is not installed in variant B (Personal API with the user's own key).
 openpyxl>=3.1,<4
@@ -22,8 +24,8 @@ openai>=3.14,<4
 # MCP server (v1.7) — pinned exact versions, not >=/no-pin like the rest
 # of this file. Reason: mcp_server.py's FastMCP/tool-decorator usage was
 # built and tested against exactly these versions (verified via pip freeze,
-# 2026-08-23). Unlike garminconnect (deliberately unpinned — API changes
-# tracked by always installing latest), this SDK chain includes packages
+# 2026-08-23). Unlike garminconnect (deliberately without an upper bound — API
+# changes tracked by installing the latest), this SDK chain includes packages
 # that recently crossed major version boundaries after years on ZeroVer
 # (e.g. starlette 1.0.0, released 2026) — an unpinned install here risks
 # pulling an incompatible future release. mcp itself keeps its existing

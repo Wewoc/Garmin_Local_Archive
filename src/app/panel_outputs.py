@@ -13,8 +13,8 @@ task scheduler XML), and all related callbacks.
 Rules:
   - __init__(self, app) — app is the GarminApp(QMainWindow) instance
   - Panel-private helpers use _outputs_* prefix (E-7)
-  - Owned state: _ctx_running, _context_stop_event, _stopped_by_user,
-                 _last_html (all on self._app, D-4)
+  - Owned state: _ctx_running, _context_stop_event, _last_html
+                 (all on self._app, D-4)
   - Workers never touch widgets — use self._app._dispatch()
 """
 

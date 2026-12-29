@@ -692,9 +692,7 @@ class PanelHome(QWidget):
             if not folder:
                 QMessageBox.warning(dlg, "Mirror", "Please enter a folder path.")
                 return
-            s = self._app._panel_settings._collect_settings()
-            s["mirror_dir"] = folder
-            self._app._panel_settings._safe_save(s)
+            self._app._panel_settings.set_mirror_dir(folder)
             self._app._log(f"✓ Mirror target saved: {folder}")
             dlg.accept()
             self._home_mirror_dialog_with_target(folder)

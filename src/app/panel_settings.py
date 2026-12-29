@@ -14,6 +14,7 @@ Rules:
   - All widget references stored as self._xyz
   - Panel-private helpers use _settings_* prefix (E-7)
   - _collect_settings() is the central settings reader — called by all panels
+  - Everything that saves starts from _merged_settings(), so a setting without a field here is kept
 """
 
 import re
@@ -403,8 +404,9 @@ class PanelSettings(QWidget):
             # v1.7.4 Baustein 22: export_auto_run has no own widget (set via
             # the Export Data popup's "Save & Add to Daily Sync" button), so
             # it needs the same passthrough as context_latitude/longitude and
-            # backup_raw_backfill_asked above — without it, _collect_settings()
-            # silently dropped it, making run_export_auto() always see an
+            # backup_raw_backfill_asked above — readers of _collect_settings()
+            # would miss it otherwise (saving keeps it through _merged_settings()
+            # since v1.7.9.9), making run_export_auto() always see an
             # empty {} (cfg.get("enabled") == False) and the GUI "Daily Sync"
             # chain skip Export Data with no log output at all.
             "export_auto_run": self._app.settings.get("export_auto_run"),
@@ -435,14 +437,26 @@ class PanelSettings(QWidget):
         else:
             self._log_level_hint.hide()
 
+    def _merged_settings(self) -> dict:
+        """All current settings with the fields of this panel on top. Everything that saves starts from here, so a setting
+        that has no field in this panel is kept, also one that is added later."""
+        return {**self._app.settings, **self._collect_settings()}
+
+    def set_mirror_dir(self, folder: str):
+        """Take over and save a mirror folder chosen elsewhere (dialog of the Home tab). The field has to show it too:
+        the next save reads the field and would bring the old value back."""
+        self._mirror_dir.setText(folder)
+        self._app.settings = self._merged_settings()
+        self._safe_save(self._app.settings)
+
     def _safe_save(self, s: dict = None):
         try:
-            _settings.save_settings(s if s is not None else self._collect_settings())
+            _settings.save_settings(s if s is not None else self._merged_settings())
         except OSError as exc:
             QMessageBox.critical(self, "Settings", f"Could not save settings:\n{exc}")
 
     def _save(self):
-        self._app.settings = self._collect_settings()
+        self._app.settings = self._merged_settings()
         save_password(self._app.settings.get("password", ""))
         self._safe_save(self._app.settings)
         self._app._log("✓ Settings saved.")

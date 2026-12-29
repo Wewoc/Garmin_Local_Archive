@@ -873,10 +873,92 @@ check("D10 an entry that returns an incomplete dict is a failure (KeyError)", _o
 _seen_cfg.clear()
 _ok, _rec = _call_personal(_entry_ok({"had_errors": False, "had_incomplete": False}), {**_ctx_env, "GARMIN_DAYS_BACK": "not-a-number"})
 check("D10 a reload that fails: False, the fixed line with the type, the entry point is not called",
-      _ok is False and _rec.m["error"] == ["  ✗ The configuration could not be reloaded (ValueError). Nothing was started."]
+      _ok is False and _rec.m["error"] == ["  ✗ The configuration could not be reloaded (ValueError). Nothing was started. "
+                                              "Please check the days and the request delays in the settings of the app."]
       and _seen_cfg.get("called", 0) == 0)
 check("D10 garmin_config is back at its values after a failed reload too",
       _cfgd.SESSION_LOG_PREFIX == "garmin" and isinstance(_cfgd.SYNC_DAYS, int))
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+section("D11. The settings reach the sync of variant A (v1.7.9.9, C1): tested inside the run, not at the hand-over")
+# garmin_config is already loaded in this process, as it is in the real run after step 3b; without a reload the collector
+# would work with the values from that moment. The stand-in collector notes what it finds in garmin_config.
+
+_seen_a = {}
+
+
+def _collector_main(*a, **k):
+    _seen_a.update(called=_seen_a.get("called", 0) + 1, mode=_cfgd.SYNC_MODE, days=_cfgd.SYNC_DAYS,
+                   delays=(_cfgd.REQUEST_DELAY_MIN, _cfgd.REQUEST_DELAY_MAX), email=_cfgd.GARMIN_EMAIL,
+                   password=_cfgd.GARMIN_PASSWORD, prefix=_cfgd.SESSION_LOG_PREFIX)
+
+
+def _run_a(arch, extra=None, gap=(None, None, 0), personal=False):
+    """The real main() with the real _build_env() and _run_garmin_sync(); the steps around them are stood in for."""
+    _seen_a.clear()
+    rec = _Rec()
+    snap = {k: getattr(_cfgd, k) for k in dir(_cfgd) if k.isupper()}
+    fakes = {n: type(_sysd)(n) for n in ("garmin_collector", "garmin_personal_entry")}
+    fakes["garmin_collector"].main = _collector_main
+    fakes["garmin_personal_entry"].main = lambda *a, **k: (_collector_main(), {"had_errors": False, "had_incomplete": False})[1]
+    s = {"email": "a@b.example", "base_dir": str(arch), **(extra or {})}
+    quiet = {n: patch.object(_du, n) for n in ("_setup_paths", "_start_daily_log", "_close_daily_log", "_attach_redact_filter", "_run_export")}
+    zero = {n: patch.object(_du, n, return_value=0) for n in ("_check_resting_hr_repair", "_check_track_migration", "_check_device_repair",
+            "_check_prediction_repair", "_check_body_battery_repair", "_check_prediction_catchup")}
+    with ExitStack() as st:
+        for p in (*quiet.values(), *zero.values(), patch.dict(os.environ, {}, clear=False), patch.dict(_sysd.modules, fakes),
+                  patch.object(_bv_v, "BUILD_VARIANT", "B" if personal else "A"), patch.object(_du, "log", rec),
+                  patch.object(_du, "_is_personal", return_value=personal), patch.object(_du, "_settings_saved", return_value=True),
+                  patch.object(_du, "_load_settings", return_value=s), patch.object(_du, "_load_password", return_value="pw-marker"),
+                  patch.object(_du, "_check_folder_migration", return_value=False), patch.object(_du, "_check_schema_migration", return_value=False),
+                  patch.object(_du.process_status, "is_running", return_value=False), patch.object(_du, "_check_version", return_value=(None, None)),
+                  patch.object(_du, "_detect_gap", return_value=gap), patch.object(_du, "_run_context_sync", return_value=True),
+                  patch.object(_du, "_run_dashboards", return_value=True)):
+            st.enter_context(p)
+        try:
+            code = _du.main()
+        finally:
+            for k, v in snap.items():
+                setattr(_cfgd, k, v)
+    return code, dict(_seen_a), rec
+
+
+def _gap_of(n):
+    return (_date.today() - _td11(days=n), _date.today() - _td11(days=1), n)
+
+
+from datetime import timedelta as _td11  # noqa: E402
+
+with _isolated_log_env("du_c1") as _b:
+    _set = {"sync_days": "4", "request_delay_min": "1.5", "request_delay_max": "2.5"}
+    _code, _s11, _rec = _run_a(_b / "archive", _set)
+    check("D11 days, delays and account of the settings are what the collector works with",
+          _code == 0 and _s11.get("called") == 1 and _s11["days"] == 4 and _s11["delays"] == (1.5, 2.5)
+          and _s11["email"] == "a@b.example" and _s11["password"] == "pw-marker")
+    check("D11 the mode stays \"recent\" on purpose, also when the app is set to auto",
+          _run_a(_b / "archive", {**_set, "sync_mode": "auto"})[1].get("mode") == "recent")
+    check("D11 the session log of variant A starts with garmin_ (the collector prunes garmin_*.log only), variant B keeps daily",
+          _s11["prefix"] == "garmin_daily" and _run_a(_b / "archive", _set, personal=True)[1].get("prefix") == "daily")
+    _code, _s11, _rec = _run_a(_b / "archive", {"sync_days": "", "request_delay_min": "", "request_delay_max": ""})
+    check("D11 empty fields get the defaults of the app (90 days, 5 to 20 s), the run is not stopped",
+          _code == 0 and _s11.get("days") == 90 and _s11.get("delays") == (5.0, 20.0))
+    _code, _s11, _rec = _run_a(_b / "archive", {**_set, "sync_days": "abc"})
+    check("D11 days that are not a number: the collector is not called, one line says where to look, exit code 3",
+          _code == 3 and "called" not in _s11 and any("Nothing was started" in m and "days" in m for m in _rec.m["error"]))
+
+    check("D11 a gap longer than the setting is fetched completely (4 days set, 6 missing)",
+          _run_a(_b / "archive", _set, gap=_gap_of(6))[1].get("days") == 6)
+    check("D11 a gap shorter than the setting does not shorten the range (4 days set, 2 missing)",
+          _run_a(_b / "archive", _set, gap=_gap_of(2))[1].get("days") == 4)
+    check("D11 days that are not a number stop the run with a gap too", "called" not in _run_a(
+          _b / "archive", {**_set, "sync_days": "abc"}, gap=_gap_of(3))[1])
+
+import garmin_sync as _sync11  # noqa: E402
+_n11 = int(_du._days_back({"sync_days": "4"}, _gap_of(6)[0]))
+with patch.object(_sync11.cfg, "SYNC_MODE", "recent"), patch.object(_sync11.cfg, "SYNC_DAYS", _n11):
+    check("D11 the range of the collector starts exactly at the first missing day",
+          _sync11.resolve_date_range(None) == (_gap_of(6)[0], _date.today() - _td11(days=1)))
 
 
 # ══════════════════════════════════════════════════════════════════════════════

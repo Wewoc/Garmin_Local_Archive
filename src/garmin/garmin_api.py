@@ -239,7 +239,7 @@ def login(on_key_required=None, on_token_expired=None, on_mfa_required=None,
     try:
         from garminconnect import Garmin
     except ImportError:
-        log.error("garminconnect not installed: pip install garminconnect")
+        log.error("garminconnect not installed: pip install \"garminconnect>=0.3.23\" (needs Python 3.12 or newer)")
         raise GarminLoginError("garminconnect not installed")
 
     import garmin_security

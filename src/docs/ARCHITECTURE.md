@@ -25,7 +25,7 @@ Live sync flows through the validation and quality pipeline before anything land
 
 ### System Architecture
 
-The diagram below shows how all components relate to each other as of v1.7.x — from API ingestion and context collection through the broker layer to dashboard export. The broker layer also includes `gateway_map`, a cross-domain routing layer used by the local MCP server among other consumers — existing dashboards are unaffected and continue to query `health_map`/`context_map` directly.
+The diagram below shows how all components relate to each other as of v1.7.x — from API ingestion and context collection through the broker layer to dashboard export. The broker layer also includes `gateway_map`, a cross-domain routing layer used by the local MCP server among other consumers — existing dashboards are unaffected and continue to query `health_map`/`context_map` directly. The groups "Personal API (Variant B)" and "App (Variant B)" show the second access path through Garmin's official Personal API: it keeps its own store (`personal/`) and hands its days to the shared `summary/` files and the quality log.
 
 ![System Architecture v1.7.x](../screenshots/data_flow.png)
 

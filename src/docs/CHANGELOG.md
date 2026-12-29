@@ -1,5 +1,24 @@
 # Garmin Local Archive — Changelog
 
+## v1.7.9.9 — The settings reach every run, no lost settings on saving, programs built with Python 3.14
+
+A round of corrections around the settings, the live data and the background timer, and a newer Python for the release build. The security risk assessment of this step is an internal document.
+
+**What changed:**
+- **Settings reach the run**: the scheduled daily sync (variant A) and the standalone app loaded `garmin_config` once and kept its first values, so the first sync after a start used the defaults (90 days, pauses of 5 to 20 seconds) and the background timer of the standalone app did not get the days it had chosen. `garmin_app_controller.apply_env()` now writes the environment, reloads the configuration and puts everything back if a value cannot be used; the daily run does the same with `_reload_config()`.
+- **Daily sync**: fetches the days of the settings and at least the whole gap (up to 7 days, as before). Its session logs in variant A are named `garmin_daily_*.log` and fall under the 30-file limit.
+- **A setting that cannot be used** (letters in the days field, a comma in a pause) starts nothing and says so; the daily run ends with exit code 3. An empty field means the default.
+- **Saving keeps all settings**: "Save Settings" and closing the app no longer reset the design, "Auto-apply updates in Daily Sync" and "Migrate data in Daily Sync"; a mirror folder chosen in the dialog of the Home tab survives the next save.
+- **Live data**: no live fetch follows a sync that was stopped; a rate limit (429) ends the live fetch; when no endpoint answers, the last live data stays and the app says that it was not updated. In the standalone app a stopped sync no longer blocks the next "Update Live".
+- **Background timer**: a quality log that cannot be read is reported instead of "Archive complete".
+- **Python**: the release build and the GitHub workflows run on Python 3.14 (before 3.11, which silently brought an old `garminconnect` into the programs). `garminconnect` has a minimum version (0.3.23), so an installation with a Python that is too old stops instead of taking an old library.
+- **Docs**: the standard version needs Python 3.12 or newer (tested with 3.13 and 3.14); the install command names all packages. The data flow diagram shows the Personal API path of variant B.
+
+**Known limits:** checked with a real account in the standalone program of variant A only (login, two complete days, stop, live fetch, saving); not run for real: `daily_update.exe`, a background timer run, the standard version and variant B by hand, Python 3.12, and the workflows on GitHub before the first push. If a single live endpoint answers with nothing while all others fail, the last live data is still replaced. In the standard version a live fetch still follows a sync that did not start because of a wrong setting.
+
+**Changed modules:** `scheduler/daily_update.py`, `garmin_app_standalone.py`, `garmin_app.py`, `garmin_app_base.py`, `app/garmin_app_controller.py`, `app/panel_settings.py`, `app/panel_home.py`, `app/panel_timer.py`, `app/outputs/sync.py`, `garmin/garmin_live_fetch.py`, `garmin/garmin_api.py` (install hint), `version.py`; comments only: `garmin/garmin_config.py`, `garmin/garmin_personal_entry.py`, `garmin/garmin_import.py`, `app/panel_outputs.py`, `app/archive_env.py`; `requirements.txt`, `requirements-personal.txt`, six workflows; tests `test_daily_update.py`, `test_app_logic.py`, `test_live_fetch.py`, `test_qt_app.py`, `test_static.py`, `test_variant.py`, `test_api.py`
+**Test result:** 14,644 checks in 89 suites, 0 failed (Python 3.13.9); the whole suite also ran on Python 3.14.11 after the last change of behaviour. Test build of both variants on Python 3.14.11.
+
 ## v1.7.9.8 — Build B as a download: one build run makes both variants, each updates only to itself
 
 `build_all.py` now builds variant A and variant B in one run and leaves eight release files: T2 and T3 of both variants, each ZIP with its `.sha256`. Variant B files carry `_personal_API` in the name. The GitHub release workflow publishes all eight. Variant A is unchanged in names and content.

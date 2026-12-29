@@ -91,7 +91,8 @@ class GarminApp(QMainWindow):
       _timer_active        → PanelTimer (write) / others read
       _timer_stop          → PanelTimer (write) / cross-thread .set()
       _timer_generation    → PanelTimer (write) / others read
-      _stopped_by_user     → PanelOutputs (write) / others read
+      _stopped_by_user     → garmin_app.py: _run/_stop_collector (write)
+      _sync_stopped        → App subclass: _run/_stop_collector (write) / others read
       _last_html           → PanelOutputs (write) / others read
     """
 
@@ -131,6 +132,7 @@ class GarminApp(QMainWindow):
         # ── Shared State (D-4) ─────────────────────────────────────────────────
         self._last_html           = None
         self._stopped_by_user     = False
+        self._sync_stopped        = False   # the last run with a Stop button was stopped or could not start; timer runs never touch it
         self._connection_verified = False
         self._timer_conn_verified = False
         self._timer_active        = False
@@ -497,19 +499,21 @@ class GarminApp(QMainWindow):
     # ── Settings passthrough ───────────────────────────────────────────────────
 
     def _collect_settings(self) -> dict:
-        """Central settings reader — delegates to PanelSettings.
+        """Central settings reader — starts from the current settings with the
+        fields of PanelSettings on top (_merged_settings), so nothing without
+        a field is lost on a save.
         Timer fields are merged from PanelTimer, MCP fields from PanelMcp.
         active_theme is not bound to any Settings-panel widget, so it is
         carried over from self.settings directly (set by PanelOutputs'
         Design section on Apply — see _on_theme_apply()).
         Called by Controller and panels."""
-        s = self._panel_settings._collect_settings()
+        s = self._panel_settings._merged_settings()
         s.update(self._panel_timer.get_timer_settings())
         s.update(self._panel_mcp.get_mcp_settings())
         s["active_theme"] = self.settings.get("active_theme", 1)
         # v1.7.2.4 — same reasoning as active_theme above: not bound to any
-        # Settings-panel widget, carried over directly so closeEvent()'s
-        # _collect_settings() call doesn't silently drop it on every save.
+        # Settings-panel widget. Since v1.7.9.9 _merged_settings() above keeps it
+        # already; the line stays for the default when the key is missing.
         s["daily_update_auto_update"] = self.settings.get(
             "daily_update_auto_update", False)
         # v1.7.6.4 — same reasoning: opt-in for the schema migration in the

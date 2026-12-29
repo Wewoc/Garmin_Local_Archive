@@ -10,7 +10,7 @@ For complete function reference see `REFERENCE_GARMIN.md`.
 
 ```
 garmin_app.py (GUI)
-  └── _build_env() / _apply_env()
+  └── build_env_dict() / apply_env()
         └── garmin_collector.main()
               ├── garmin_quality._load_quality_log()
               ├── garmin_quality._backfill_quality_log()   (first run only)
@@ -302,9 +302,9 @@ Desktop GUI built with PyQt6. Target 2 is distributed as a PyInstaller `.exe` �
 
 ### Key design decisions
 
-**Script execution** — scripts run as subprocesses via locally installed `python.exe`. `_find_python()` searches PATH and common Windows install locations. `_build_env()` sets all `GARMIN_*` ENV variables before launch.
+**Script execution** — scripts run as subprocesses via locally installed `python.exe`. `_find_python()` searches PATH and common Windows install locations. `build_env_dict()` sets all `GARMIN_*` ENV variables before launch.
 
-**Configuration** — all config passed via `os.environ`. `_build_env()` builds the full env dict from UI settings. No source patching, no temp files.
+**Configuration** — all config passed via `os.environ`. `build_env_dict()` builds the full env dict from UI settings. No source patching, no temp files.
 
 **Password security** — stored in Windows Credential Manager via `keyring`. Never written to disk. Passed to subprocesses via `GARMIN_PASSWORD` env var only.
 
@@ -315,7 +315,7 @@ Desktop GUI built with PyQt6. Target 2 is distributed as a PyInstaller `.exe` �
 - **Do not log or store a token value.** Log lines and events carry fixed texts, the exception type and text, and at most 100 characters of detail; `tests/test_api.py` section 4m and `tests/test_security.py` section 7d check that no token text appears.
 - **Pass the token to the library as a JSON string, not as a path.** With a folder path the library keeps `_tokenstore_path` and writes the plaintext back after a renewal (this was the second bug of issue #25). Path 3 (SSO) still logs in with the folder, so there a renewal re-creates `garmin_tokens.json` until the next `login()` removes the folder — a known limit.
 - **A new call site that uses the client directly** (outside `api_call()`) does not check the pair; a renewal there is saved at the next `api_call()` or `login()`. If such a call can run long on its own, call `persist_token_if_changed(client)` after it.
-- **`garminconnect` is not pinned** (`requirements.txt`) and `client.client.dumps()` is a library detail. `tests/test_api.py` section 4m has a canary that runs against the installed library (no network): it checks that `Garmin.login` still takes the `tokenstore` argument, that the inner client has `dumps()` and `loads()`, that `dumps()` returns the pair `loads()` was given, and that a client loaded from a JSON string has no token store path — and fails (not skips) when one of these no longer holds. A red canary after a library update means: read what changed in `garminconnect/api/base.py` and `client/tokens.py` before changing anything here.
+- **`garminconnect` has a minimum version but no upper bound** (`requirements.txt`), so a new release can still change it, and `client.client.dumps()` is a library detail. The minimum (checked by `tests/test_variant.py`) makes pip stop on a Python that is too old: `garminconnect` needs Python 3.12+ since 0.3.3, and without the minimum pip silently installs an old version. `tests/test_api.py` section 4m has a canary that runs against the installed library (no network): it checks that `Garmin.login` still takes the `tokenstore` argument, that the inner client has `dumps()` and `loads()`, that `dumps()` returns the pair `loads()` was given, and that a client loaded from a JSON string has no token store path — and fails (not skips) when one of these no longer holds. A red canary after a library update means: read what changed in `garminconnect/api/base.py` and `client/tokens.py` before changing anything here.
 - **Reading the result of a real run:** `refreshed` / `token_refresh_saved` entries in `garmin_token_log.json`, `valid` / `token_reused` on the next day without an `invalidated` in between. A `refreshed` entry with `token_refresh_save_failed` means the pair was lost for the next run (the next login needs SSO and MFA).
 - **The watch line (v1.7.8.4).** After a successful login `garmin_api._log_token_watch()` writes one INFO line, `Token watch active — pair unchanged since login` or `... pair renewed and saved at login`, so the fix shows in the first run. It only reads the state of the client (`start`, `saved`, `pending`, `given_up`, `error_logged`) and must stay silent whenever a warning already says that the pair is not saved or could not be checked — "unchanged" would be untrue there. It runs inside the `try` block of `login()`, where an exception would count as a rejected token and invalidate the saved token, so it must not raise (it reads with `.get()`). The event log is not extended on purpose.
 
@@ -331,7 +331,7 @@ Desktop GUI built with PyQt6. Target 2 is distributed as a PyInstaller `.exe` �
 
 ## garmin_app_standalone.py (Target 3)
 
-No subprocesses — runs collector in a thread via `_run_module()`. Uses `importlib` to load modules dynamically from `sys._MEIPASS/scripts/`. Stop handled via `module.main(stop_event=ev)` — the collector registers the event with itself and `garmin_api` via `set_stop_event()`. No `module.__dict__` injection (v1.5.6.3).
+No subprocesses — runs collector in a thread via `_run()`. The settings go through `garmin_app_controller.apply_env()`, which also reloads `garmin_config`; without the reload the first sync ran with the default values (fixed in v1.7.9.9). A value that cannot be used starts nothing. After the run the environment, the configuration and the stop signal in `garmin_api` are put back. Uses `importlib` to load modules dynamically from `sys._MEIPASS/scripts/`. Stop handled via `module.main(stop_event=ev)` — the collector registers the event with itself and `garmin_api` via `set_stop_event()`. No `module.__dict__` injection (v1.5.6.3).
 
 ---
 
@@ -407,7 +407,9 @@ path (one endpoint fails, rest still written, no crash), three login paths (erro
 cancelled, own-login reusing an existing client), `progress` callback (messages
 received per attempted endpoint + completion, scoped to baseline-only entries
 in the test scenario where the capability config is absent; default no-op
-backward compatible), `_write_live()` directory creation. 31 checks total.
+backward compatible), `_write_live()` directory creation. Since v1.7.9.9 also: no endpoint answers
+(nothing written, `ok False`), a 429 ends the fetch, the own stop signal is
+removed and a foreign one is left alone. Count: `METRICS.md`.
 
 I. `garmin_silo_repair` (v1.6.5.7, extended v1.6.5.8) — return structure
 (`ok`/`failed`/`items`), empty-`fresh`-dict no-op, category #5 (orphan
@@ -1173,7 +1175,7 @@ Why: after v1.7.9.0 the daily run gave up days Garmin answers with "nothing", bu
 
 - **One window, two readers:** `garmin_config.INTRADAY_RETRY_WINDOW_DAYS` (130) and the controller's copy read the same environment variable with the same default. The plan check found that a copy that ignored the variable would make a value set in the environment change the collector only, silently; the equality test therefore also runs with the variable set. The display takes the window from `get_source_stats()`, the panel has no literal.
 - **Bulk first, outside the cycle:** `_timer_loop` leaves `_timer_next_mode` unchanged after a Bulk Recheck run (decision of the maintainer). Bulk Recheck therefore has strict priority as long as `timer_run_bulk_recheck` returns days. A bulk day for which an endpoint fails every time never counts for the give-up counter and can block the rest of the cycle; accepted, and no log line says so (the same day is chosen again).
-- **A filter only where the counter applies:** Repair, Quality and Bulk Recheck skip a given-up day. The source backfill has no filter (its candidate leaves the list after the fetch); steps and bulk-field backfill have their own `field_backfill_attempts`. `_gave_up()` never raises, because the timers swallow every exception and `None` stops the timer as "Archive complete"; a table test compares it with `should_catch_up()` for the limits 1, 3 and 5.
+- **A filter only where the counter applies:** Repair, Quality and Bulk Recheck skip a given-up day. The source backfill has no filter (its candidate leaves the list after the fetch); steps and bulk-field backfill have their own `field_backfill_attempts`. `_gave_up()` never raises, because the timers swallow every exception and `None` stops the timer as "Archive complete" (since v1.7.9.9 only if `quality_log_readable()` says the log can be read, otherwise with a message of its own); a table test compares it with `should_catch_up()` for the limits 1, 3 and 5.
 - **`given_up` of the display** counts a counter at the limit with a quality that is not `high` (a day filled in later keeps its counter and must not be shown), over all days and not only the window, straight from `quality_log.json` so that it also works without `source/`.
 - **Stale flags are read away, not removed:** a migration with dry run and backup was the alternative; the maintainer chose the readers (2026-12-03). Measured on a fixture before the change: the statistics counted every flag, and the daily run fetched a stale bulk day once more (with `GARMIN_REFRESH_FAILED` also a stale API `standard` day). `recheck_is_open()` is pure and leaves the file as it is.
 - **The edge day differs on purpose:** `_upsert_quality()` keeps `day_age < window`, the timers, the bulk block and `recheck_is_open()` use `date >= today - window`. Aligning them would change what `_upsert_quality()` writes; the tests pin both (age 129, 130, 150).
@@ -1325,6 +1327,7 @@ A response for an older day can contain daily aggregates only — valid JSON, fa
 
 - Manual syncs: `log/recent/garmin_YYYY-MM-DD_HHMMSS.log`
 - Background timer: `log/recent/garmin_background_YYYY-MM-DD_HHMMSS.log`
+- Daily run, variant A: `log/recent/garmin_daily_YYYY-MM-DD_HHMMSS.log` (since v1.7.9.9; before, these files were named like manual syncs)
 - Error sessions additionally copied to `log/fail/`
 - `log/recent/` capped at 30 files — oldest deleted automatically
 - `log/fail/` has no automatic limit

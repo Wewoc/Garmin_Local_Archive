@@ -1,4 +1,4 @@
-# Garmin Local Archive — Desktop App v1.7.9.8
+# Garmin Local Archive — Desktop App v1.7.9.9
 
 Drei Dokumente:
   QUICKSTART.txt   → first-time setup in a few minutes
@@ -54,13 +54,15 @@ info/                        ← documentation (optional)
 
 **Step 2 — Install Python and dependencies**
 
-1. Download Python 3.10 or newer from https://www.python.org/downloads/
+1. Download Python 3.12 or newer from https://www.python.org/downloads/ (3.14 is recommended; tested with 3.13 and 3.14)
 2. Run the installer — tick **"Add Python to PATH"**
 3. Open a terminal and run:
 
 ```bash
-pip install garminconnect openpyxl keyring
+pip install "garminconnect>=0.3.23" openpyxl keyring cryptography
 ```
+
+Keep the quotes and the version number: on a Python older than 3.12 this command stops with an error, while a plain `pip install garminconnect` would silently install an outdated version.
 
 Variant B (`Garmin_Local_Archive_personal_API.zip`, see "Variant B: the Personal API") needs these instead:
 
@@ -138,11 +140,11 @@ to try the MCP Server tab without a real Garmin account.
 - **Age / Sex** — used by the Health Analysis dashboard for reference ranges
 - **Mirror folder** — optional second location for your archive (NAS, USB, external drive). Leave empty to disable. Set once, then use the **Mirror** button to sync.
 - **Theme** *(v1.7.1.8)* — colour scheme for the app window and HTML dashboards, chosen from the Settings → Design dropdown. Six built-in themes (Monochrome + Rust Accent — default, Violet/Legacy, Amber & Copper, Olive & Sand, Toxic, Ice Blue). Choosing a theme opens a restart-to-apply dialog — themes are not applied live to an already-open window.
-- **Delay min / max (s)** — randomized pause between individual Garmin API requests (default: 5 / 20). Garmin Connect has no official public API — this tool uses the same endpoints the mobile app itself calls. A randomized delay within this range keeps request timing within normal usage patterns and helps avoid rate limiting (HTTP 429). Lower values increase the risk of a temporary IP ban — 5/20 is the recommended minimum.
+- **Delay min / max (s)** — randomized pause between individual Garmin API requests (default: 5 / 20). Garmin Connect has no official public API — this tool uses the same endpoints the mobile app itself calls. A randomized delay within this range keeps request timing within normal usage patterns and helps avoid rate limiting (HTTP 429). Lower values increase the risk of a temporary IP ban — 5/20 is the recommended minimum. Use a dot, not a comma (`1.5`); an empty field means the default.
 - **Auto-apply updates in Daily Sync** *(v1.7.2.4)* — checkbox in its own "Daily Sync" section. Saves immediately, no separate Save step needed. See "Updating the app" below for what it does.
 - **Migrate data in Daily Sync** *(v1.7.6.4)* — checkbox in the same section, below the one above. Saves immediately. After an update that makes the app rewrite its summary files once, the scheduled daily sync makes a checked safety copy of your archive and does the rewrite itself, instead of stopping and asking you to open the app. Without a checked copy it changes nothing. Off by default. Details in the User Guide, Section 7.
 
-Click **Save Settings** — settings are remembered between sessions.
+Click **Save Settings** — settings are remembered between sessions. They apply to the sync button and to the scheduled daily sync, in every version. If the days or a pause cannot be read as a number, the sync does not start and the log says so *(v1.7.9.9)*.
 
 ---
 

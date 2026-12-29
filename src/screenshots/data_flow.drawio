@@ -17,7 +17,7 @@
           <mxGeometry height="230" width="217" x="450" y="299.15" as="geometry" />
         </mxCell>
         <mxCell id="R0hBJxIENf9GrV4WnLih-2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8cecc;fontSize=10;fontStyle=1;verticalAlign=top;opacity=40;strokeColor=#b85450;gradientColor=#ea6b66;" value="Data Source" vertex="1">
-          <mxGeometry height="113" width="2528.75" x="1211.25" y="2390" as="geometry" />
+          <mxGeometry height="113" width="1628.25" x="1211.25" y="2390" as="geometry" />
         </mxCell>
         <mxCell id="R0hBJxIENf9GrV4WnLih-3" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eeeeee;strokeColor=#36393d;fontSize=9;fontStyle=1;verticalAlign=top;opacity=40;" value="Export Layer" vertex="1">
           <mxGeometry height="525.7" width="1050" x="690" y="289.15" as="geometry" />
@@ -761,7 +761,7 @@
           <mxGeometry height="32" width="120" x="2222" y="973" as="geometry" />
         </mxCell>
         <mxCell id="diaryflow-optin" parent="1" style="text;html=1;align=center;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=7;fontColor=#888888;fontStyle=2;" value="MCP + export only with opt-in" vertex="1">
-          <mxGeometry height="14" width="120" x="3082.75" y="1004.34" as="geometry" />
+          <mxGeometry height="14" width="120" x="2346" y="982" as="geometry" />
         </mxCell>
         <mxCell id="diaryflow-group" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#B5399E;fontSize=10;fontStyle=1;verticalAlign=top;dashed=1;fontColor=#B5399E;arcSize=16;" value="Diary" vertex="1">
           <mxGeometry height="288.3" width="340" x="2187" y="1246.6699999999998" as="geometry" />
@@ -808,43 +808,10 @@
         <mxCell id="diaryflow-e5" edge="1" parent="1" source="diaryflow-archive" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="diaryflow-backup">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-8" edge="1" parent="1" source="bYO57Sa5suR9UlLm7L-P-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;" target="bYO57Sa5suR9UlLm7L-P-2">
-          <mxGeometry relative="1" as="geometry" />
+        <mxCell id="bYO57Sa5suR9UlLm7L-P-1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=10;fontStyle=1;arcSize=24;" value="Garmin-Server&lt;div&gt;Personal API&lt;/div&gt;" vertex="1">
+          <mxGeometry height="66" width="190.5" x="1764.75" y="2413.5" as="geometry" />
         </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=10;fontStyle=1;arcSize=24;" value="Garmin-Server&lt;div&gt;Personap API&lt;/div&gt;" vertex="1">
-          <mxGeometry height="66" width="190.5" x="1840" y="2413.5" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-11" edge="1" parent="1" source="bYO57Sa5suR9UlLm7L-P-2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;" target="bYO57Sa5suR9UlLm7L-P-9">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#1D9E75;fontSize=10;fontStyle=1;verticalAlign=top;dashed=1;fontColor=#1D9E75;arcSize=16;" value="API Layer" vertex="1">
-          <mxGeometry height="200" width="320" x="1775.25" y="2096" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-3" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#1D9E75;fontSize=10;fontStyle=1;verticalAlign=top;dashed=1;fontColor=#1D9E75;arcSize=16;fontSize=9;" value="API Config" vertex="1">
-          <mxGeometry height="162.55" width="130" x="1799.25" y="2110.45" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-4" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=10;fontStyle=1;arcSize=30;" value="garmin_api" vertex="1">
-          <mxGeometry height="36" width="120" x="1959.25" y="2186" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-5" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="API config" vertex="1">
-          <mxGeometry height="34" width="100" x="1814.25" y="2179" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-6" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="API scanner" vertex="1">
-          <mxGeometry height="34" width="100" x="1814.25" y="2227" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-7" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="&lt;span style=&quot;font-size: 10px;&quot;&gt;garmin_security&lt;/span&gt;" vertex="1">
-          <mxGeometry height="34" width="100" x="1814.25" y="2136" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-12" edge="1" parent="1" source="bYO57Sa5suR9UlLm7L-P-9" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;labelPadding=0 4;" target="bYO57Sa5suR9UlLm7L-P-10">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-9" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=10;fontStyle=1;arcSize=30;" value="garmin_validator" vertex="1">
-          <mxGeometry height="36" width="120" x="1875.25" y="1998.65" as="geometry" />
-        </mxCell>
-        <mxCell id="bYO57Sa5suR9UlLm7L-P-10" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=10;fontStyle=1;arcSize=30;" value="garmin_normalizer" vertex="1">
-          <mxGeometry height="36" width="120" x="1875.25" y="1928.65" as="geometry" />
-        </mxCell>
-        <mxCell id="pers-frame" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#1D9E75;fontSize=10;fontStyle=1;verticalAlign=top;dashed=1;fontColor=#1D9E75;arcSize=6;" value="Personal API (Variant B)" vertex="1">
+        <mxCell id="pers-frame" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#1D9E75;fontSize=10;fontStyle=1;verticalAlign=top;align=left;spacingLeft=14;dashed=1;fontColor=#1D9E75;arcSize=6;" value="Personal API (Variant B)" vertex="1">
           <mxGeometry height="700" width="335" x="1775" y="1215" as="geometry" />
         </mxCell>
         <mxCell id="pers-api" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_api" vertex="1">
@@ -853,7 +820,7 @@
         <mxCell id="pers-adapter" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_adapter" vertex="1">
           <mxGeometry height="34" width="130" x="1795" y="1760" as="geometry" />
         </mxCell>
-        <mxCell id="pers-day" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_day" vertex="1">
+        <mxCell id="pers-day" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_day&lt;br&gt;&lt;font style=&quot;font-size: 7px;&quot;&gt;uses normalizer, quality&lt;/font&gt;" vertex="1">
           <mxGeometry height="34" width="130" x="1795" y="1690" as="geometry" />
         </mxCell>
         <mxCell id="pers-orch" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_&lt;br&gt;orchestrator" vertex="1">
@@ -862,10 +829,10 @@
         <mxCell id="pers-writer" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_writer" vertex="1">
           <mxGeometry height="34" width="130" x="1795" y="1550" as="geometry" />
         </mxCell>
-        <mxCell id="pers-finish" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_finish" vertex="1">
-          <mxGeometry height="34" width="130" x="1795" y="1480" as="geometry" />
+        <mxCell id="pers-finish" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_finish&lt;br&gt;&lt;font style=&quot;font-size: 7px;&quot;&gt;uses garmin_writer, quality&lt;/font&gt;" vertex="1">
+          <mxGeometry height="34" width="130" x="1795" y="1300" as="geometry" />
         </mxCell>
-        <mxCell id="pers-archive" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="Personal Archiv&lt;br&gt;personal/ · summary/&lt;br&gt;quality_log" vertex="1">
+        <mxCell id="pers-archive" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="Personal Archiv&lt;br&gt;&lt;font style=&quot;font-size: 8px;&quot;&gt;/personal/raw&amp;nbsp;&amp;nbsp;/personal/source&lt;/font&gt;" vertex="1">
           <mxGeometry height="60" width="300" x="1795" y="1385" as="geometry" />
         </mxCell>
         <mxCell id="pers-key" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_key" vertex="1">
@@ -883,8 +850,8 @@
         <mxCell id="pers-lock" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_lock" vertex="1">
           <mxGeometry height="30" width="140" x="1960" y="1550" as="geometry" />
         </mxCell>
-        <mxCell id="pers-note" parent="1" style="text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;strokeColor=none;fillColor=none;fontSize=8;fontColor=#888888;fontStyle=2;" value="Variant B only. Entry: app Sync and daily_update. The lock keeps two runs apart. Arrows show data flow." vertex="1">
-          <mxGeometry height="52" width="140" x="1960" y="1480" as="geometry" />
+        <mxCell id="pers-note" parent="1" style="text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;strokeColor=none;fillColor=none;fontSize=8;fontColor=#888888;fontStyle=2;" value="Variant B only. Entry: app Sync and daily_update. The lock keeps two runs apart." vertex="1">
+          <mxGeometry height="46" width="140" x="1960" y="1866" as="geometry" />
         </mxCell>
         <mxCell id="pers-e-api-adapter" edge="1" parent="1" source="pers-api" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="pers-adapter">
           <mxGeometry relative="1" as="geometry" />
@@ -898,10 +865,10 @@
         <mxCell id="pers-e-orch-writer" edge="1" parent="1" source="pers-orch" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="pers-writer">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="pers-e-writer-finish" edge="1" parent="1" source="pers-writer" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="pers-finish">
+        <mxCell id="pers-e-writer-archive" edge="1" parent="1" source="pers-writer" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.2167;entryY=1;entryDx=0;entryDy=0;" target="pers-archive">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="pers-e-finish-archive" edge="1" parent="1" source="pers-finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="pers-archive">
+        <mxCell id="pers-e-archive-finish" edge="1" parent="1" source="pers-archive" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.2167;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="pers-finish">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="pers-e-key-api" edge="1" parent="1" source="pers-key" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="pers-api">
@@ -914,19 +881,39 @@
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="pers-e-entry-orch" edge="1" parent="1" source="pers-entry" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.75;entryDx=0;entryDy=0;" target="pers-orch">
-          <mxGeometry relative="1" as="geometry" />
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1942" y="1705" />
+              <mxPoint x="1942" y="1645.5" />
+            </Array>
+          </mxGeometry>
         </mxCell>
         <mxCell id="pers-e-entry-session" edge="1" parent="1" source="pers-entry" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="pers-session">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="pers-force" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_personal_force" vertex="1">
-          <mxGeometry height="34" width="130" x="1795" y="1300" as="geometry" />
+          <mxGeometry height="34" width="140" x="1960" y="1480" as="geometry" />
         </mxCell>
         <mxCell id="pers-backup" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5f5e3;strokeColor=#1D9E75;fontColor=#0F6E56;fontSize=9;fontStyle=1;arcSize=30;" value="garmin_backup_personal" vertex="1">
           <mxGeometry height="30" width="140" x="1960" y="1300" as="geometry" />
         </mxCell>
-        <mxCell id="pers-e-force-archive" edge="1" parent="1" source="pers-force" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.217;entryY=0;entryDx=0;entryDy=0;" target="pers-archive">
+        <mxCell id="pers-e-force-archive" edge="1" parent="1" source="pers-force" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.7833;entryY=1;entryDx=0;entryDy=0;" target="pers-archive">
           <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pers-e-finish-shared" edge="1" parent="1" source="pers-finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.604;entryDx=0;entryDy=0;" target="R0hBJxIENf9GrV4WnLih-127">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1757" y="1317" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="pers-e-archive-broker" edge="1" parent="1" source="pers-archive" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.49;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="R0hBJxIENf9GrV4WnLih-24">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1942" y="1140" />
+              <mxPoint x="1278.5" y="1140" />
+            </Array>
+          </mxGeometry>
         </mxCell>
         <mxCell id="pers-e-archive-backup" edge="1" parent="1" source="pers-archive" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.78;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="pers-backup">
           <mxGeometry relative="1" as="geometry" />
@@ -973,13 +960,8 @@
         <mxCell id="app-e-wiring-mask" edge="1" parent="1" source="app-wiring" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="app-mask">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="pers-e-server-api" edge="1" parent="1" source="bYO57Sa5suR9UlLm7L-P-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="pers-api">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="1766" y="2447" />
-              <mxPoint x="1766" y="1847" />
-            </Array>
-          </mxGeometry>
+        <mxCell id="pers-e-server-api" edge="1" parent="1" source="bYO57Sa5suR9UlLm7L-P-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="pers-api">
+          <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="app-e-wiring-key" edge="1" parent="1" source="app-frame" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="pers-key">
           <mxGeometry relative="1" x="0.3289" as="geometry" />

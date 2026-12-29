@@ -381,7 +381,7 @@ def _entry_time(entry):
     """
     "timestamp" of an entry as datetime, or None (missing, not a string, not readable).
     Only "YYYY-MM-DD" + "T" or " " + "HH:MM:SS" is read: fractions of a second and a zone suffix
-    are ignored (datetime.fromisoformat reads ".0" only from Python 3.11, the README says 3.10+).
+    are ignored (datetime.fromisoformat read ".0" only from Python 3.11 on; written when 3.10 was still supported).
     """
     ts = entry.get("timestamp")
     if not isinstance(ts, str):

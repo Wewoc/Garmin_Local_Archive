@@ -18,7 +18,8 @@ apply_base_dir(base_dir) -> module
     default folder.
 
 The pre-step "set GARMIN_OUTPUT_DIR, reload garmin_config" is copied in 13 places of app/ (the list is pinned by
-guard 7i in tests/test_static.py); new code calls this helper instead of making a 14th copy. The old places still
+guard 7i in tests/test_static.py; one of them, the live fetch, goes through garmin_app_controller.apply_env() since
+v1.7.9.9, the helper for a whole set of variables); new code calls this helper instead of making a 14th copy. The old places still
 work as they are; replacing them is a separate, later step (one file at a time, with tests of the old behaviour first).
 Callers that rely on the old fall-back (s.get("base_dir", "") gives "" and garmin_config then uses ~/local_archive)
 would see a ValueError here; that decision belongs to the step that replaces the place.

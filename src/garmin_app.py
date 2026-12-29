@@ -116,6 +116,8 @@ class GarminApp(_GarminAppBase):
         self._log(f"\n▶  Running {script_name} ...")
         self._log(f"   Python:  {python_exe}")
         self._log(f"   Data:    {s['base_dir']}")
+        if enable_stop:
+            self._sync_stopped = False
 
         def worker():
             proc = None
@@ -204,6 +206,7 @@ class GarminApp(_GarminAppBase):
         proc = self._active_proc
         if proc and proc.poll() is None:
             self._stopped_by_user = True
+            self._sync_stopped = True
             self._log("⏹  Stopping sync ...")
             proc.terminate()
             try:

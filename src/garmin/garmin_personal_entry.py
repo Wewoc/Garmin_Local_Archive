@@ -30,7 +30,7 @@ Steps
     nothing else (no text, no count: nothing that could carry a value). A run with exit code 0 can still have had errors or
     incomplete days; its session log then sits in log/fail, and this return is the only way for a caller in the same process
     (daily_update, P6e-3b) to see it. The callers that do not need it ignore the return value (the app's script call, the
-    standalone _run_module). It is not returned on an exit code other than 0 (SystemExit) or on an exception.
+    standalone _run). It is not returned on an exit code other than 0 (SystemExit) or on an exception.
 
 No variant check here: the callers decide whether the Personal run is the right run (P6e-2, P6e-3). Started by hand in Build A it
 ends without a key (exit 2, reason "key") and writes nothing but the Personal store.

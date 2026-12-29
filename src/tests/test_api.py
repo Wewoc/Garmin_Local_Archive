@@ -1055,7 +1055,7 @@ with patch.object(_api7, "log", _r):
 check("_log_token_watch: a MagicMock client -> no line", _watch_lines(_r) == [])
 
 # -- canary: the installed garminconnect still offers what this handling relies on ----------------------------------------------
-# The library is not pinned (requirements.txt), so a new release can change it silently; this check runs against the REAL
+# The library has a minimum version and no upper bound (requirements.txt), so a new release can change it silently; this check runs against the REAL
 # package and fails — it never skips — when the package is missing or has changed.
 import inspect as _inspect7
 try:

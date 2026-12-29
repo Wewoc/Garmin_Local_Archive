@@ -2,6 +2,12 @@
 
 Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v1.7.9.9 — Settings and live data corrected
+
+- The scheduled daily sync and the standalone app now use the days and pauses you set, and saving no longer resets the design and the Daily Sync options (v1.7.9.9).
+- After a stopped sync or a failed fetch the last live data stays as it is (v1.7.9.9).
+- The standard version now needs Python 3.12 or newer (v1.7.9.9).
+
 ## v1.7.9.2 – v1.7.9.8 — Personal API (build B)
 
 - The official Garmin Connect Personal API is prepared as a second source next to the library the app uses today: your key is stored encrypted, and the answers are kept in a store of their own and are never mixed into the existing raw files (v1.7.9.2, v1.7.9.3).

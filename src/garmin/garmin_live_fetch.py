@@ -9,7 +9,7 @@ Worker — sole write authority over garmin_data/live/live.json.
 
 Fetches sleep + HRV + all intraday endpoints for the current calendar day
 ("heute Nacht bis jetzt") and writes a single-file snapshot. No history —
-every call overwrites the previous snapshot.
+every fetch that got an answer overwrites the previous snapshot.
 
 Responsibilities:
   - Fetch sleep + HRV + intraday data for today via garmin_api (reused, no
@@ -20,8 +20,10 @@ Explicitly out of scope (Headless Invariant / Silo separation):
   - No archive write access (raw/, summary/, source/)
   - No quality_log.json contact
   - No garmin_validator / garmin_normalizer — data is written as-is
-  - No own stop-event handling — garmin_api.api_call() already checks the
-    stop event registered via garmin_api.set_stop_event()
+  - No own stop-event checks — garmin_api.api_call() checks the stop event
+    registered via garmin_api.set_stop_event() and sets it on a 429. If
+    none is registered, fetch_live() registers one for its own calls, so
+    that a 429 ends the fetch instead of being followed by more requests
 
 Called from: "Update Live" button (own login) or appended after a
 Daily Sync run (existing client passed in — no second login).
@@ -31,6 +33,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -104,7 +107,8 @@ def _write_live(live_data: dict) -> None:
 def fetch_live(client=None, progress=None, state_cb=None) -> dict:
     """
     Fetches sleep + HRV + all intraday endpoints for the current calendar day
-    and writes the result to cfg.LIVE_FILE.
+    and writes the result to cfg.LIVE_FILE. If not one endpoint answered,
+    nothing is written: the last live data is kept.
 
     Args:
         client:   Already-authenticated Garmin client (e.g. reused right
@@ -133,9 +137,10 @@ def fetch_live(client=None, progress=None, state_cb=None) -> dict:
 
     Returns:
         {"ok": bool, "failed_endpoints": list[str]}
-        "ok" is False only if login itself failed or was unavailable —
-        individual endpoint failures are reported via "failed_endpoints",
-        never abort the fetch.
+        "ok" is False if login failed or was unavailable, or if every
+        endpoint failed (live.json is then left as it is) — individual
+        endpoint failures are reported via "failed_endpoints", never abort
+        the fetch.
     """
     if progress is None:
         progress = lambda msg: None  # noqa: E731
@@ -194,19 +199,33 @@ def fetch_live(client=None, progress=None, state_cb=None) -> dict:
     # v1.7.1.14.
     _cap_config = capability.load_config()
 
-    for method, key, capability_gate in _ENDPOINTS:
-        if capability_gate is not None:
-            _gate_entry = _cap_config.get("endpoints", {}).get(capability_gate, {})
-            if not _gate_entry.get("enabled_by_user"):
-                continue
-        attempted_count += 1
-        progress(f"Fetching {key} ...")
-        data, success = garmin_api.api_call(client, method, today, label=key)
-        if data is not None:
-            live_data[key] = data
-        elif not success:
-            failed_endpoints.append(key)
-            progress(f"\u2717 {key} failed")
+    own_stop = None
+    if garmin_api._stop_event is None:
+        own_stop = threading.Event()
+        garmin_api.set_stop_event(own_stop)
+    try:
+        for method, key, capability_gate in _ENDPOINTS:
+            if capability_gate is not None:
+                _gate_entry = _cap_config.get("endpoints", {}).get(capability_gate, {})
+                if not _gate_entry.get("enabled_by_user"):
+                    continue
+            attempted_count += 1
+            progress(f"Fetching {key} ...")
+            data, success = garmin_api.api_call(client, method, today, label=key)
+            if data is not None:
+                live_data[key] = data
+            elif not success:
+                failed_endpoints.append(key)
+                progress(f"\u2717 {key} failed")
+    finally:
+        # only the own one: a sync started meanwhile has registered its event in its place
+        if own_stop is not None and garmin_api._stop_event is own_stop:
+            garmin_api.set_stop_event(None)
+
+    if attempted_count and len(failed_endpoints) == attempted_count:
+        log.error("  Live fetch: no endpoint answered — live.json is left as it is")
+        progress("\u2717 No data received — the last live data is kept")
+        return {"ok": False, "failed_endpoints": failed_endpoints}
 
     progress("Writing live.json ...")
     _write_live(live_data)

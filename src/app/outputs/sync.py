@@ -33,6 +33,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import QMessageBox
 
 import frozen_paths
+import garmin_app_controller as _controller
 
 from .. import a_only_guard, archive_env
 
@@ -161,7 +162,9 @@ def run_collector(panel, *, on_done=None):
         app._panel_timer._timer_resume_after_sync(timer_was_active)
         app._panel_archive._refresh_archive_info()
         # a preview run ends before the login (TRACK-MIGRATION v1.7.6.3, BULK-REBUILD v1.7.6.5): no live fetch after it
-        if track_mode != "preview" and rebuild_mode != "preview":
+        if app._sync_stopped is True:       # set by _run/_stop_collector of the app class; always a bool there
+            app._log("ℹ  Live Tracking: not updated — the sync was stopped or did not start.")
+        elif track_mode != "preview" and rebuild_mode != "preview":
             run_live_fetch(panel)
         if on_done:
             on_done()
@@ -241,17 +244,17 @@ def run_live_fetch(panel):
     def worker():
         try:
             s = app._panel_settings._collect_settings()
-            os.environ["GARMIN_OUTPUT_DIR"] = s.get("base_dir", "")
-            os.environ["GARMIN_REQUEST_DELAY_MIN"] = str(s.get("request_delay_min", "5.0"))
-            os.environ["GARMIN_REQUEST_DELAY_MAX"] = str(s.get("request_delay_max", "20.0"))
-
             root = frozen_paths.scripts_root()
             frozen_paths.add_to_path(
                 root, "garmin", "dashboards", "layouts", "maps")
 
+            _controller.apply_env({
+                "GARMIN_OUTPUT_DIR":        s.get("base_dir", ""),
+                "GARMIN_REQUEST_DELAY_MIN": str(s.get("request_delay_min") or "5.0"),
+                "GARMIN_REQUEST_DELAY_MAX": str(s.get("request_delay_max") or "20.0"),
+            })
+
             import importlib
-            import garmin_config as _cfg
-            importlib.reload(_cfg)
             import garmin_live_fetch
             importlib.reload(garmin_live_fetch)
 
@@ -265,7 +268,7 @@ def run_live_fetch(panel):
 
             if not result.get("ok"):
                 app._log_bg(
-                    "ℹ  Live Tracking: fetch skipped (login unavailable)")
+                    "ℹ  Live Tracking: not updated (login or fetch failed)")
                 return
 
             import importlib.util as _ilu
@@ -300,6 +303,8 @@ def run_live_fetch(panel):
             else:
                 err = results[0].get("error", "unknown") if results else "no result"
                 app._log_bg(f"ℹ  Live Tracking render skipped: {err}")
+        except _controller.ConfigValueError as exc:
+            app._log_bg(f"✗ Live Tracking: not updated, a setting cannot be used ({exc}) — please check the request delays in the settings.")
         except Exception as exc:
             app._log_bg(f"ℹ  Live Tracking update skipped: {exc}")
 

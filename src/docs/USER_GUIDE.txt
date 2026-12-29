@@ -507,8 +507,9 @@ Available dashboards (selection):
 
 Live Tracking (v1.6.5): today's Body Battery, Heart Rate, Steps and Stress
 plus last night's sleep summary — always current. Not part of the dashboard
-list above; it refreshes automatically after every Daily Sync, or on demand
-via the "Update Live" button (next to Daily Sync).
+list above; it refreshes automatically after every Daily Sync (not after one
+you stopped), or on demand via the "Update Live" button (next to Daily Sync).
+If Garmin does not answer, the last live data stays and the log says so.
 Takes about 30-60 seconds; progress shown in the log.
 In variant B there is no Update Live and no live snapshot: the page
 shows dashes for today (see PERSONAL_API.md in the repository under src/docs).
@@ -704,7 +705,8 @@ What the timer does while running, in short:
   - Runs in the background without blocking the rest of the app
 
 When all queues are empty the timer stops automatically and logs
-"Archive complete".
+"Archive complete". If it logs "the quality log cannot be read" instead,
+start a normal sync: it repairs the log from its backup.
 
 Settings (shown next to the button):
 
@@ -794,7 +796,8 @@ handle the rest automatically via Windows Task Scheduler.
 
 What it does on each run:
   1. Checks the archive for gaps — heals gaps up to 7 days automatically
-  2. Syncs Garmin data for the missing period
+  2. Syncs Garmin data with the days and pauses from your settings, and
+     always at least the whole gap
   3. Syncs context data (weather, pollen, air quality)
   4. Rebuilds all dashboards
   5. Closes the console window if everything completed cleanly
@@ -835,6 +838,7 @@ Console behaviour:
   Error                          Stays open — red notice, check garmin_data/log/daily/
   Migration required             Stays open — open the app first (not if "Migrate data in Daily Sync" is on, see below)
   Settings missing               Stays open — open the app and save settings first
+  Setting not usable             Stays open — nothing is fetched; check days and pauses in the app
 
 Automatic updates (v1.7.2.4, both versions): tick "Auto-apply
 updates in Daily Sync" in Settings -> its own "Daily Sync" section. When
@@ -1005,7 +1009,8 @@ Every sync (and every Garmin export import) automatically writes a detailed log 
 
 Manual sync sessions are named `garmin_YYYY-MM-DD_HHMMSS.log`.
 Background timer sessions are named
-`garmin_background_YYYY-MM-DD_HHMMSS.log`. These are plain text files
+`garmin_background_YYYY-MM-DD_HHMMSS.log`, the scheduled daily sync
+`garmin_daily_YYYY-MM-DD_HHMMSS.log`. These are plain text files
 — open them in any text editor if you need to diagnose a problem.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1303,8 +1308,9 @@ Sync Data / Stop
   bottom for progress. First run may take a while depending on how
   far back you go.
   Standard: click Stop to cancel a running sync immediately.
-  Standalone: click Stop to cancel — the current day finishes saving
-  before stopping.
+  Standalone: click Stop to cancel — the current request finishes
+  first; a day that is not complete is fetched again later.
+  After a stop no live data is fetched; use "Update Live" for that.
 
 Sync Context / CSV
   Downloads weather and pollen data for your full archive date range
@@ -1335,8 +1341,8 @@ Update Live button
   Fetches today's intraday data (Body Battery, Heart Rate, Steps,
   Stress) and last night's sleep summary, then refreshes the Live
   Tracking dashboard — without running a full Daily Sync. Takes about
-  30–60 seconds. Also runs automatically after every Daily Sync — use
-  this button to check in between.
+  30–60 seconds. Also runs automatically after every Daily Sync that
+  was not stopped — use this button to check in between.
   In variant B this button does not start; it writes one line to the
   log and the Live Tracking page keeps its dashes.
 

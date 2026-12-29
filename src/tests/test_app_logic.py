@@ -1616,6 +1616,173 @@ for _how13 in ("ok", "error", "exit"):
     check(f"13 [{_how13}] the environment is put back before the app counts as free again",
           _me13.at_end[0] == {"GARMIN_CAPABILITY_SCAN": None, "GARMIN_BODY_BATTERY_REPAIR": None, "GARMIN_SYNC_DATES": "before"})
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  29. standalone _run: the settings arrive in garmin_config, the stop signal ends with its run (v1.7.9.9, C2 and C4)
+# ══════════════════════════════════════════════════════════════════════════════
+section("29. standalone _run — what the script finds in garmin_config, a wrong value, the stop signal")
+
+import garmin_api as _api29
+import garmin_config as _cfg29
+
+_env29 = dict(_os13.environ)
+_seen29 = []
+_script29 = _TMPDIR / "fake_run_29.py"
+_script29.write_text(
+    "import garmin_api, garmin_config as cfg\n"
+    "def main(stop_event=None):\n"
+    "    garmin_api.set_stop_event(stop_event)\n"
+    "    HOOK(cfg, stop_event)\n", encoding="utf-8")
+
+
+class _Self29(_Self13):
+    def __init__(self, **settings):
+        super().__init__()
+        self.settings29 = {"base_dir": str(_TMPDIR), "email": "a@b.example", "password": "pw", "sync_mode": "recent", "sync_days": "90",
+                           "request_delay_min": "5.0", "request_delay_max": "20.0", **settings}
+        self._sync_stopped = False
+
+    def _collect_settings(self):
+        return dict(self.settings29)
+
+    def _build_env_dict(self, s, refresh_failed=False):
+        return controller_mod.build_env_dict(s, refresh_failed)
+
+    def lines(self):
+        got = []
+        while not self._log_queue.empty():
+            got.append(self._log_queue.get_nowait())
+        return got
+
+
+def _go29(me, hook=None, **kw):
+    """One run through the real _run(); the hook runs inside the script. Returns the lines of the log queue."""
+    import builtins
+    builtins.HOOK = hook or (lambda cfg, ev: _seen29.append(
+        (cfg.SYNC_MODE, cfg.SYNC_DAYS, cfg.REQUEST_DELAY_MIN, sorted(d.isoformat() for d in cfg.SYNC_DATES or ()), cfg.REFRESH_FAILED)))
+    _seen29.clear()
+    try:
+        with _patch13.object(standalone, "script_path", return_value=_script29), \
+                _patch13.object(standalone.threading, "Thread", _Now13):
+            standalone.GarminApp._run(me, "fake_run_29.py", **kw)
+    finally:
+        del builtins.HOOK
+    return me.lines()
+
+
+try:
+    _me29 = _Self29(sync_mode="range", sync_days="2", request_delay_min="1.5", sync_from="2025-01-01", sync_to="2025-01-02")
+    _go29(_me29)
+    check("29 mode, days and delay of the settings are what the script works with, in the first run already",
+          _seen29 == [("range", 2, 1.5, [], False)])
+    _timer29 = {"GARMIN_SYNC_DATES": "2025-03-01,2025-03-02", "GARMIN_REFRESH_FAILED": "1"}
+    _go29(_me29, env_overrides=dict(_timer29))
+    check("29 a timer run works on the days the timer picked, with refresh", _seen29 == [("range", 2, 1.5, ["2025-03-01", "2025-03-02"], True)])
+    check("29 after the timer run nothing of it is left in the loaded configuration",
+          not _cfg29.SYNC_DATES and _cfg29.REFRESH_FAILED is False)
+    _go29(_me29)
+    check("29 the next run is a normal one again", _seen29 == [("range", 2, 1.5, [], False)])
+
+    _me29.settings29.update(sync_days="abc", sync_mode="auto")        # the mode is read before the days fail
+    _q29 = _go29(_me29)
+    check("29 days that are not a number: nothing is started, the log says so, the app is free again",
+          _seen29 == [] and any("Nothing was started" in str(x) for x in _q29) and _me29._running is False)
+    check("29 a sync that did not start counts as stopped (no live fetch after it), a timer run does not touch the mark",
+          _me29._sync_stopped is False and (_go29(_me29, enable_stop=True), _me29._sync_stopped)[1] is True)
+    check("29 no traceback for a wrong setting", not any("Traceback" in str(x) for x in _q29))
+    check("29 the wrong value stays neither in the environment nor in the configuration",
+          _os13.environ.get("GARMIN_DAYS_BACK") == "2" and _cfg29.SYNC_DAYS == 2 and _cfg29.SYNC_MODE == "range")
+    _me29.settings29.update(sync_days="3", sync_mode="range")
+    _go29(_me29)
+    check("29 the corrected value works at once, without a restart", len(_seen29) == 1 and _seen29[0][1] == 3)
+    _me29.settings29.update(sync_days="", request_delay_min="", request_delay_max="")
+    _go29(_me29)
+    check("29 empty fields get the defaults", len(_seen29) == 1 and _seen29[0][1:3] == (90, 5.0))
+
+    # -- the stop signal
+    _me29 = _Self29()
+    _go29(_me29, enable_stop=True)
+    check("29 a run to the end: not marked as stopped, no signal left in garmin_api", _me29._sync_stopped is False and _api29._stop_event is None)
+    _go29(_me29, hook=lambda cfg, ev: ev.set(), enable_stop=True)
+    check("29 a stopped run (user or 429) is marked, and its signal does not stay registered",
+          _me29._sync_stopped is True and _api29._stop_event is None)
+    _go29(_me29)
+    check("29 a run without a Stop button (timer) leaves the mark alone", _me29._sync_stopped is True)
+    _go29(_me29, enable_stop=True)
+    check("29 the next sync clears the mark", _me29._sync_stopped is False)
+
+    def _boom29(cfg, ev):
+        ev.set()
+        raise RuntimeError("boom")
+    _go29(_me29, hook=_boom29, enable_stop=True)
+    check("29 the signal goes after an error too", _api29._stop_event is None and _me29._sync_stopped is True)
+    _other29 = _threading13.Event()
+    _go29(_me29, hook=lambda cfg, ev: _api29.set_stop_event(_other29), enable_stop=True)
+    check("29 a signal that belongs to someone else is left alone", _api29._stop_event is _other29)
+finally:
+    _api29.set_stop_event(None)
+    _os13.environ.clear()
+    _os13.environ.update(_env29)
+    importlib.reload(_cfg29)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  30. T1/T2: the mark of a stopped sync belongs to the Stop button (v1.7.9.9, C4)
+# ══════════════════════════════════════════════════════════════════════════════
+section("30. garmin_app — only the Stop button marks a sync as stopped, a timer run beside it does not")
+
+
+class _Proc30:
+    returncode = 0
+
+    def __init__(self, lines=()):
+        self.stdout = iter(lines)
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        return 0
+
+    def terminate(self):
+        pass
+
+
+_me30 = MagicMock()
+_me30._collect_settings.return_value = {"base_dir": str(_TMPDIR)}
+_me30._build_env_dict.return_value = {}
+_me30._sync_stopped = "untouched"
+_ev30 = _threading13.Event()
+_ev30.set()
+with patch.object(app, "script_path", return_value=_script29), patch.object(app, "_find_python", return_value="python"), \
+        patch.object(app.threading, "Thread", _Now13), \
+        patch.object(app.subprocess, "Popen", side_effect=lambda *a, **k: _Proc30(["one line"])):
+    app.GarminApp._run(_me30, "x.py", stop_event=_ev30)
+    check("30 a timer run that is told to stop does not touch the mark", _me30._sync_stopped == "untouched" and _me30._stopped_by_user is True)
+    app.GarminApp._run(_me30, "x.py", enable_stop=True)
+    check("30 a sync starts unmarked", _me30._sync_stopped is False)
+_me30._active_proc = _Proc30()
+app.GarminApp._stop_collector(_me30)
+check("30 the Stop button marks it", _me30._sync_stopped is True)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  31. quality_log_readable (v1.7.9.9, C5)
+# ══════════════════════════════════════════════════════════════════════════════
+section("31. quality_log_readable — an unreadable log is not an empty one")
+
+_arch31 = _TMPDIR / "arch31"
+_log31 = _arch31 / "garmin_data" / "log" / "quality_log.json"
+_s31 = {"base_dir": str(_arch31)}
+check("31 no log yet: readable (a new archive)", controller_mod.quality_log_readable(_s31) is True)
+_log31.parent.mkdir(parents=True)
+for _what31, _text31, _want31 in (("a normal log", '{"days": [{"date": "2025-01-01"}]}', True), ("no days yet", '{"days": []}', True),
+                                  ("an empty file", "", False), ("a cut-off file", '{"days": [{"date": "2025-', False),
+                                  ("no list of days", '{"first_day": "2025-01-01"}', False), ("days is no list", '{"days": {}}', False),
+                                  ("an entry that is no object", '{"days": ["2025-01-01"]}', False), ("a list", "[]", False)):
+    _log31.write_text(_text31, encoding="utf-8")
+    check(f"31 {_what31}: {_want31}", controller_mod.quality_log_readable(_s31) is _want31)
+    check(f"31 {_what31}: the file is not changed", _log31.read_text(encoding="utf-8") == _text31)
+
 # ── Cleanup ────────────────────────────────────────────────────────────────────
 shutil.rmtree(_TMPDIR, ignore_errors=True)
 

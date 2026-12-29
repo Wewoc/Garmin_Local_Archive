@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-27 10:43 UTC · Version: 1.7.9.8
+Generated: 2026-12-29 09:01 UTC · Version: 1.7.9.9
 
 ## Test Counts
 
@@ -28,7 +28,7 @@ Generated: 2026-12-27 10:43 UTC · Version: 1.7.9.8
 | test_session_log.py | 54 | 54 | 0 |
 | test_personal_entry.py | 83 | 83 | 0 |
 | test_personal_force_run.py | 163 | 163 | 0 |
-| test_variant.py | 137 | 137 | 0 |
+| test_variant.py | 139 | 139 | 0 |
 | test_key_status.py | 155 | 155 | 0 |
 | test_archive_env.py | 40 | 40 | 0 |
 | test_api_capability.py | 57 | 57 | 0 |
@@ -58,7 +58,7 @@ Generated: 2026-12-27 10:43 UTC · Version: 1.7.9.8
 | test_prop_backup.py | 7 | 7 | 0 |
 | test_fuzz_parsers.py | 17 | 17 | 0 |
 | test_api.py | 140 | 140 | 0 |
-| test_live_fetch.py | 44 | 44 | 0 |
+| test_live_fetch.py | 50 | 50 | 0 |
 | test_silo_check.py | 117 | 117 | 0 |
 | test_silo_repair.py | 137 | 137 | 0 |
 | test_repair_resting_hr.py | 60 | 60 | 0 |
@@ -71,7 +71,7 @@ Generated: 2026-12-27 10:43 UTC · Version: 1.7.9.8
 | test_export_scan_day.py | 55 | 55 | 0 |
 | test_track_migration.py | 135 | 135 | 0 |
 | test_migration_snapshot.py | 115 | 115 | 0 |
-| test_daily_update.py | 140 | 140 | 0 |
+| test_daily_update.py | 149 | 149 | 0 |
 | test_force_refetch.py | 157 | 157 | 0 |
 | test_diary.py | 713 | 713 | 0 |
 | test_diary_map.py | 81 | 81 | 0 |
@@ -82,9 +82,9 @@ Generated: 2026-12-27 10:43 UTC · Version: 1.7.9.8
 | test_broker.py | 342 | 342 | 0 |
 | test_mcp.py | 467 | 467 | 0 |
 | test_export.py | 45 | 45 | 0 |
-| test_app_logic.py | 261 | 261 | 0 |
+| test_app_logic.py | 297 | 297 | 0 |
 | test_updater.py | 97 | 97 | 0 |
-| test_qt_app.py | 594 | 594 | 0 |
+| test_qt_app.py | 606 | 606 | 0 |
 | test_home_isolated.py | 6 | 6 | 0 |
 | test_key_mask.py | 92 | 92 | 0 |
 | test_key_mask_wiring.py | 28 | 28 | 0 |
@@ -97,8 +97,8 @@ Generated: 2026-12-27 10:43 UTC · Version: 1.7.9.8
 | test_chat_session_store.py | 40 | 40 | 0 |
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
-| test_static.py | 272 | 272 | 0 |
-| **Total** | **14577** | **14577** | **0** |
+| test_static.py | 274 | 274 | 0 |
+| **Total** | **14644** | **14644** | **0** |
 
 ## Modules
 
@@ -106,5 +106,5 @@ Total: 221 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 
 ## Dead Code (Vulture)
 
-Scanned: 2026-12-27 09:46 UTC · Findings: 0 · Whitelisted: 94
+Scanned: 2026-12-29 08:36 UTC · Findings: 0 · Whitelisted: 94
 

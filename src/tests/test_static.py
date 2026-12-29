@@ -1967,10 +1967,14 @@ _du_ps_src = ast.get_source_segment(_du_src, _du_ps)
 _du_ps_bad = [_w for _w in ("keyring", "garmin_personal_key", "_load_password", "KEYRING", "GARMIN_EMAIL", "GARMIN_PASSWORD", "key_info",
                             "store_key", "garmin_api", "garmin_collector") if _w in _du_ps_src]
 check("7o _run_personal_sync nennt weder Schlüsselbund noch Schlüsselmodul noch Konto noch Build A: " + ", ".join(_du_ps_bad), _du_ps_bad == [])
-_du_reload = [_n for _n in ast.walk(_du_ps) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr == "reload"]
+_du_reload = [_n for _n in ast.walk(_du_tree) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Attribute) and _n.func.attr == "reload"]
+_du_rl_calls = {_f: [_n.lineno for _n in ast.walk(_du_funcs[_f]) if isinstance(_n, ast.Call) and isinstance(_n.func, ast.Name)
+                     and _n.func.id == "_reload_config"] for _f in ("_run_personal_sync", "_run_garmin_sync")}
 _du_entry_imp = [_n for _n in ast.walk(_du_ps) if isinstance(_n, ast.Import) and any(_a.name == "garmin_personal_entry" for _a in _n.names)]
-check("7o der Personal-Lauf lädt garmin_config genau einmal neu und importiert den Einstieg genau einmal (vor dem Aufruf von main)",
-      len(_du_reload) == 1 and len(_du_entry_imp) == 1 and _du_reload[0].lineno < _du_entry_imp[0].lineno)
+check("7o daily_update lädt garmin_config an genau einer Stelle neu (_reload_config), der Personal-Lauf ruft sie einmal vor dem Import des Einstiegs",
+      len(_du_reload) == 1 and any(_n is _du_reload[0] for _n in ast.walk(_du_funcs["_reload_config"]))
+      and len(_du_rl_calls["_run_personal_sync"]) == 1 and len(_du_entry_imp) == 1
+      and _du_rl_calls["_run_personal_sync"][0] < _du_entry_imp[0].lineno)
 _du_fv = [_n for _n in ast.walk(_du_ps) if isinstance(_n, ast.FormattedValue)]
 check("7o im Personal-Lauf steht in jedem f-String nur ein Typname (type(e).__name__) oder der Code von SystemExit (e.code), nie e selbst",
       bool(_du_fv) and all(isinstance(_v.value, ast.Attribute) and _v.value.attr in ("__name__", "code") for _v in _du_fv))
@@ -1981,6 +1985,9 @@ _du_rg_coll = [_n for _n in ast.walk(_du_rg) if isinstance(_n, ast.Import) and a
 check("7o _run_garmin_sync fragt die Variante, ruft den Personal-Lauf und erst danach den Collector (der Collector wird in B nicht einmal geladen)",
       len(_du_rg_calls) == 1 and len(_du_rg_isp) == 1 and len(_du_rg_coll) == 1
       and _du_rg_isp[0].lineno < _du_rg_calls[0].lineno < _du_rg_coll[0].lineno)
+check("7o der Lauf der Variante A lädt garmin_config einmal neu, nach der Variantenfrage und vor dem Import des Collectors",
+      len(_du_rl_calls["_run_garmin_sync"]) == 1
+      and _du_rg_calls[0].lineno < _du_rl_calls["_run_garmin_sync"][0] < _du_rg_coll[0].lineno)
 _du_entry_all = [_n for _n in ast.walk(_du_tree) if isinstance(_n, ast.Import) and any(_a.name == "garmin_personal_entry" for _a in _n.names)]
 check("7o daily_update importiert den Einstieg an genau einer Stelle (in _run_personal_sync), nicht auf Modulebene", len(_du_entry_all) == 1
       and not [_n for _n in _du_tree.body if isinstance(_n, (ast.Import, ast.ImportFrom))
@@ -2271,7 +2278,8 @@ _ENV_WRITERS_EXPECTED = {
 
 
 def _env_writes(source):
-    """Anzahl der Stellen, die GARMIN_OUTPUT_DIR in der Prozess-Umgebung (os.environ) setzen: Zuweisung, setdefault, putenv."""
+    """Anzahl der Stellen, die GARMIN_OUTPUT_DIR in der Prozess-Umgebung (os.environ) setzen: Zuweisung, setdefault, putenv,
+    Wörterbuch direkt an apply_env (garmin_app_controller) oder os.environ.update."""
     n = 0
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Assign):
@@ -2284,6 +2292,12 @@ def _env_writes(source):
                 and ((node.func.attr == "setdefault" and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "environ")
                      or node.func.attr == "putenv"):
             n += 1
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Dict) \
+                and any(isinstance(k, ast.Constant) and k.value == "GARMIN_OUTPUT_DIR" for k in node.args[0].keys):
+            fn = node.func
+            name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+            if name == "apply_env" or (name == "update" and isinstance(fn.value, ast.Attribute) and fn.value.attr == "environ"):
+                n += 1
     return n
 
 
@@ -2294,6 +2308,12 @@ check("7i der Finder zählt Zuweisung, setdefault und putenv und lässt Lesen, K
       and _env_writes('env = {}\nenv["GARMIN_OUTPUT_DIR"] = x\n') == 0
       and _env_writes('import os\ny = os.environ["GARMIN_OUTPUT_DIR"]\nz = os.environ.get("GARMIN_OUTPUT_DIR")\n') == 0
       and _env_writes('import os\nos.environ["GARMIN_EMAIL"] = x\n') == 0)
+check("7i der Finder zählt auch ein Wörterbuch, das direkt an apply_env oder os.environ.update geht",
+      _env_writes('_controller.apply_env({"GARMIN_OUTPUT_DIR": x})\n') == 1
+      and _env_writes('apply_env({"GARMIN_OUTPUT_DIR": x})\n') == 1
+      and _env_writes('import os\nos.environ.update({"GARMIN_OUTPUT_DIR": x})\n') == 1
+      and _env_writes('env.update({"GARMIN_OUTPUT_DIR": x})\n') == 0
+      and _env_writes('_controller.apply_env({"GARMIN_EMAIL": x})\n') == 0)
 _env_found, _env_scanned = {}, 0
 for _p in sorted(_ROOT.rglob("*.py")):
     _rp = _p.relative_to(_ROOT).parts

@@ -13,7 +13,7 @@ Block P6a provides the constant, the script and the profile; block P6b-1 moves t
 that folder), adds the one check a_only_notice() and puts it in garmin_api.login() and the daily sync (their own tests: test_api,
 test_daily_update). This file holds: the constant has a known
 default and fails loudly for any other value, the script rewrites exactly one line and refuses everything else, and
-requirements-personal.txt is requirements.txt with the one line "garminconnect" replaced by a comment — so the two
+requirements-personal.txt is requirements.txt with the one garminconnect line replaced by a comment — so the two
 files cannot drift apart unnoticed. The script is tried on temporary copies; the real src/garmin/build_variant.py is only
 read (its bytes are compared before and after the whole run).
 """
@@ -179,17 +179,25 @@ try:
     check("B holds every other requirement of A, in the same order",
           req_names(REQ_B) == [n for n in req_names(REQ_A) if n != "garminconnect"])
     note = b"# garminconnect is not installed in variant B (Personal API with the user's own key)."
-    check("garminconnect appears once as a bare line in A, so the replacement below is unambiguous",
-          REQ_A.count(b"\r\ngarminconnect\r\n") == 1)
-    derived = REQ_A.replace(b"\r\ngarminconnect\r\n", b"\r\n" + note + b"\r\n")
+    gc_lines = [ln for ln in REQ_A.split(b"\r\n") if ln.lower().startswith(b"garminconnect")]
+    check("garminconnect has exactly one line in A, so the replacement below is unambiguous", len(gc_lines) == 1)
+    gc_line = gc_lines[0] if gc_lines else b"garminconnect"
+    derived = REQ_A.replace(b"\r\n" + gc_line + b"\r\n", b"\r\n" + note + b"\r\n")
     check("requirements-personal.txt is requirements.txt with that one line replaced by the comment, byte for byte "
           "(if this fails after a change of requirements.txt: make the same change in requirements-personal.txt)",
           REQ_B == derived)
     check("the two files differ in exactly one line, and the line count is equal",
           REQ_A.split(b"\r\n") != REQ_B.split(b"\r\n") and len(REQ_A.split(b"\r\n")) == len(REQ_B.split(b"\r\n")) and
           sum(1 for x, y in zip(REQ_A.split(b"\r\n"), REQ_B.split(b"\r\n")) if x != y) == 1)
-    check("the requirements.txt of variant A is not touched by P6a: garminconnect stays unpinned on its own line",
-          b"\r\ngarminconnect\r\nopenpyxl" in REQ_A)
+    # Without a minimum, pip on Python 3.11 silently took garminconnect 0.3.2 into the release (0.3.3 and later need 3.12).
+    # Compared as numbers: as text, 0.3.3 would be greater than 0.3.23.
+    gc_min = re.fullmatch(rb"garminconnect>=(\d+)\.(\d+)\.(\d+)", gc_line)
+    check("garminconnect has a minimum version and nothing else (no upper bound): garminconnect>=X.Y.Z", gc_min is not None)
+    check("the minimum version of garminconnect is at least 0.3.23",
+          gc_min is not None and tuple(int(x) for x in gc_min.groups()) >= (0, 3, 23))
+    check("the hint of garmin_api.login() for a missing library names the same minimum version (a plain name would bring the "
+          "old library back on an old Python)",
+          b'pip install \\"' + gc_line + b'\\"' in (SRC / "garmin/garmin_api.py").read_bytes())
 
     # ════════════════════════════════════════════════════════
     section("P6a.3 select_variant: one line changes, everything else is refused")

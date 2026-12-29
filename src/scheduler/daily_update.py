@@ -14,7 +14,9 @@ Workflow:
   1. Preconditions  — settings present, no migration required
   2. Version check  — GitHub API, non-blocking
   3. Gap detection  — quality_log.json → last known date → date range
-  4. Garmin sync    — garmin_collector.main()
+  4. Garmin sync    — garmin_collector.main(), with the days, pauses and account of the
+                      settings (garmin_config is reloaded first); at least the whole gap
+                      is fetched, an empty field means the default
   5. Context sync   — context_collector.run()
   6. Dashboards     — dash_runner.build() for all specialists (if no API errors);
                       range from settings date_from/date_to, empty = last 30 days
@@ -30,7 +32,8 @@ Exit codes (Task Scheduler):
       updater_helper.ps1 after this process exits, not by this code)
   1 = migration required (folder structure or schema) — open the app
   2 = settings missing — open the app
-  3 = API error (Garmin and/or Context) — check log/daily/
+  3 = API error (Garmin and/or Context), or a setting that cannot be used (days, pauses:
+      nothing is fetched) — check log/daily/
       (variant B, v1.7.9.7: also a failed Personal run, and a build_variant.py that is missing, damaged or holds an unknown variant)
   4 = dashboard error — check log/daily/
   5 = update available — open GitHub (T1, or T2/T3 with the
@@ -46,7 +49,7 @@ variant A has. No e-mail and no password (step 1 asks instead whether the app ev
 no gap detection and no hard stop (the Personal run chooses its days itself), no schema migration (a schema that is
 outdated stops the run with exit code 1 and one more line). Version check and auto-update run in both variants since
 v1.7.9.8; each variant takes only its own release files (build_variant.asset_suffix()).
-Step 8 reloads garmin_config, so that the values of step 7 reach the run, and calls
+Step 8 reloads garmin_config like variant A does, so that the values of step 7 reach the run, and calls
 garmin_personal_entry.main() in this process; its two flags decide: had_errors is a failed step (exit code 3), had_incomplete
 one warning line. A build_variant.py that cannot be read or holds an unknown variant stops the run before anything else (exit code 3).
 
@@ -597,8 +600,25 @@ def _detect_gap(base_dir: Path) -> tuple[date | None, date | None, int]:
 #  ENV builder
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _build_env(s: dict, password: str, date_from: date | None, date_to: date | None) -> dict:
-    """Build GARMIN_* environment variables as a dict."""
+def _days_back(s: dict, date_from: date | None) -> str:
+    """GARMIN_DAYS_BACK: the days of the settings (empty = 90, as in the app), but at least the whole gap that _detect_gap()
+    found. Otherwise a gap longer than the setting would lose its oldest days: the next run starts from the newest day written.
+    A value that is not a number goes on as it is; the reload of garmin_config refuses it (_reload_config)."""
+    days = str(s.get("sync_days") or "90")
+    if date_from is None:
+        return days
+    needed = (date.today() - date_from).days
+    try:
+        return str(max(int(days), needed))
+    except ValueError:
+        return days
+
+
+def _build_env(s: dict, password: str, date_from: date | None, date_to: date | None, log_prefix: str = "garmin_daily") -> dict:
+    """Build GARMIN_* environment variables as a dict.
+
+    log_prefix: the session log in log/recent/. The collector prunes garmin_*.log only, so its prefix has to start with
+    "garmin_"; the Personal run prunes the files of its own prefix ("daily")."""
     base = Path(s["base_dir"])
 
     env = {}
@@ -611,24 +631,24 @@ def _build_env(s: dict, password: str, date_from: date | None, date_to: date | N
     env["GARMIN_DASHBOARD_FILE"]    = str(base / "garmin_dashboard.html")
     env["GARMIN_ANALYSIS_HTML"]     = str(base / "garmin_analysis.html")
     env["GARMIN_ANALYSIS_JSON"]     = str(base / "garmin_analysis.json")
-    env["GARMIN_REQUEST_DELAY_MIN"] = str(s.get("request_delay_min", "5.0"))
-    env["GARMIN_REQUEST_DELAY_MAX"] = str(s.get("request_delay_max", "20.0"))
+    env["GARMIN_REQUEST_DELAY_MIN"] = str(s.get("request_delay_min") or "5.0")
+    env["GARMIN_REQUEST_DELAY_MAX"] = str(s.get("request_delay_max") or "20.0")
     env["GARMIN_REFRESH_FAILED"]    = "0"
     env["GARMIN_PROFILE_AGE"]       = str(s.get("age", "35"))
     env["GARMIN_PROFILE_SEX"]       = str(s.get("sex", "male"))
     env["GARMIN_LOG_LEVEL"]         = "DEBUG"
-    env["GARMIN_SESSION_LOG_PREFIX"] = "daily"
+    env["GARMIN_SESSION_LOG_PREFIX"] = log_prefix
     env["GARMIN_SYNC_DATES"]        = ""
     env["GARMIN_CONTEXT_LAT"]       = str(s.get("context_latitude",  "0.0"))
     env["GARMIN_CONTEXT_LON"]       = str(s.get("context_longitude", "0.0"))
 
     # daily_update setzt immer recent — nie range oder auto.
-    # Gap-Detection liefert date_from/date_to nur zur Information (Log).
-    # Der Collector bestimmt den Fetch-Bereich über GARMIN_DAYS_BACK selbst.
+    # Der Collector bestimmt den Fetch-Bereich über GARMIN_DAYS_BACK selbst;
+    # _days_back() sorgt dafür, dass eine erkannte Lücke ganz darin liegt.
     # GARMIN_SYNC_START / GARMIN_SYNC_END werden bewusst nicht gesetzt.
     env["GARMIN_SYNC_MODE"] = "recent"
 
-    env["GARMIN_DAYS_BACK"]  = str(s.get("sync_days", "90"))
+    env["GARMIN_DAYS_BACK"]  = _days_back(s, date_from)
     env["GARMIN_SYNC_FALLBACK"] = str(s.get("sync_auto_fallback", ""))
 
     return env
@@ -637,6 +657,21 @@ def _build_env(s: dict, password: str, date_from: date | None, date_to: date | N
 # ══════════════════════════════════════════════════════════════════════════════
 #  Sync steps
 # ══════════════════════════════════════════════════════════════════════════════
+
+def _reload_config() -> bool:
+    """Reload garmin_config, so that the values of step 7 (days, delays, account, log prefix, log level) reach the run: the
+    module reads the environment only when it is loaded, and it was loaded at step 3b (through garmin_redact) with only
+    GARMIN_OUTPUT_DIR set. Returns False, with one fixed line, when that fails: the caller then starts nothing."""
+    try:
+        import importlib
+        import garmin_config
+        importlib.reload(garmin_config)
+        return True
+    except Exception as e:
+        log.error(f"  ✗ The configuration could not be reloaded ({type(e).__name__}). Nothing was started. "
+                  "Please check the days and the request delays in the settings of the app.")
+        return False
+
 
 def _run_garmin_sync() -> bool:
     """Run garmin_collector.main() (variant A) or the Personal run (variant B, _run_personal_sync). Returns True on success."""
@@ -651,6 +686,8 @@ def _run_garmin_sync() -> bool:
         import build_variant
         if build_variant.is_personal_variant():
             return _run_personal_sync()
+        if not _reload_config():
+            return False
         import garmin_collector as collector
         collector.main()
         log.info("  ✓ Garmin sync complete")
@@ -668,18 +705,12 @@ def _run_garmin_sync() -> bool:
 def _run_personal_sync() -> bool:
     """Variant B: the Personal run in this process (garmin_personal_entry.main()). Returns True on success.
 
-    garmin_config is reloaded first: it was imported at step 3b (through garmin_redact) with only GARMIN_OUTPUT_DIR set, so the
-    values of step 7 (days, mode, the prefix "daily", the log level) would not reach the run. A reload that fails stops the
-    step with its own line, before anything is started. The entry point ends the run with SystemExit for an exit code other
+    garmin_config is reloaded first (_reload_config). A reload that fails stops the step with its own line, before anything is
+    started. The entry point ends the run with SystemExit for an exit code other
     than 0 (a failed step) and hands back its two flags otherwise: had_errors is a failed step, had_incomplete one warning
     line (the exit code of the daily run stays 0). Only fixed texts and the type of an exception are logged, never the text
     of an exception. No key and no password is read here: the entry point does that."""
-    try:
-        import importlib
-        import garmin_config
-        importlib.reload(garmin_config)
-    except Exception as e:
-        log.error(f"  ✗ The configuration could not be reloaded ({type(e).__name__}). Nothing was started.")
+    if not _reload_config():
         return False
     try:
         import garmin_personal_entry as entry
@@ -1029,7 +1060,8 @@ def main() -> int:
             log.info("  Archive empty or up to date — running yesterday sync.")
 
     # ── 7. Full ENV setup ─────────────────────────────────────────────────────
-    env = _build_env({**s, "email": ""} if personal else s, password, date_from, date_to)   # B: no account
+    env = _build_env({**s, "email": ""} if personal else s, password, date_from, date_to,   # B: no account
+                     log_prefix="daily" if personal else "garmin_daily")
     for k, v in env.items():
         os.environ[k] = v
 

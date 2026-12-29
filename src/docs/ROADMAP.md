@@ -6,7 +6,7 @@
 
 ---
 
-**Currently stable — v1.7.9.8**
+**Currently stable — v1.7.9.9**
 
 ---
 
@@ -14,18 +14,6 @@
 
 An optional second access path through Garmin's official Personal API. Every
 step is its own release; the order below is the build order.
-
-### v1.7.9.9 — Risk assessment (analysis only)
-
-Repeat of the security risk assessment (STRIDE per trust boundary, mapped to
-the topics of the EU Cyber Resilience Act, Annex I) against the current code,
-including the Personal API path: key storage, token handling, the connection
-to Garmin's official API and the container import. The result is a document;
-measures derived from it are separate steps.
-
-*Pre-condition: v1.7.9.8.*
-
----
 
 ### v1.7.9.10 — Tests and mutation round for the new modules
 
@@ -100,6 +88,9 @@ steps. No new features.
 - Close gaps in the existing test suites that have grown since v1.3.
 - The resting-heart-rate and race-prediction repairs mark each day as soon as
   it is written, like the Body Battery repair.
+- Live fetch: one owner for the stop signal in `garmin_api`, a check whether a
+  sync is running before "Update Live" starts, and no live fetch in the standard
+  version after a sync that did not start.
 
 *Pre-condition: v1.7.9.10.*
 
@@ -539,7 +530,7 @@ v1.6.5.6 added a static, fixed-text note to the header of every dashboard showin
 Several modules stamp "when this record was written" two different ways — some as `datetime.now(timezone.utc)` with a `Z` suffix (`context_writer`, `garmin_security`, `garmin_silo_check`, `garmin_source_writer`, `garmin_live_fetch`), others as naive `datetime.now()` with neither timezone nor suffix (`garmin/quality/_maint.py`, `garmin_collector.py`). Found during v1.6.5.6, unrelated to it — cosmetic, not a correctness issue.
 
 **`garmin_utils.py` deprecation**
-`parse_device_date()` uses `datetime.utcfromtimestamp()`, deprecated since Python 3.12. Currently harmless (project targets 3.10+), but worth a one-line swap to `datetime.fromtimestamp(ts, tz=timezone.utc)` before the deprecation becomes a removal.
+`parse_device_date()` uses `datetime.utcfromtimestamp()`, deprecated since Python 3.12. Currently harmless (project targets 3.12+), but worth a one-line swap to `datetime.fromtimestamp(ts, tz=timezone.utc)` before the deprecation becomes a removal.
 
 The same function treats the text `"0"` and the number `0` differently:
 `parse_device_date("0")` returns `1970-01-01`, `parse_device_date(0)` returns

@@ -7,9 +7,9 @@ garmin_app_controller.py
 Garmin Local Archive — Application Controller
 
 Layer 3 — no tkinter, no Qt, no GUI imports of any kind.
-Owns application logic: ENV construction, migration checks,
-archive stats, connection testing, timer calculations,
-startup checks.
+Owns application logic: ENV construction and applying it to this
+process (apply_env / restore_env), migration checks, archive stats,
+connection testing, timer calculations, startup checks.
 
 Callback contract (v1.5.3-ready):
     All communication with the View happens via callbacks passed
@@ -85,8 +85,8 @@ def build_env_dict(s: dict, refresh_failed: bool = False) -> dict:
     env["GARMIN_SYNC_START"]        = s.get("sync_from", "")
     env["GARMIN_SYNC_END"]          = s.get("sync_to", "")
     env["GARMIN_SYNC_FALLBACK"]     = s.get("sync_auto_fallback", "")
-    env["GARMIN_REQUEST_DELAY_MIN"] = s["request_delay_min"]
-    env["GARMIN_REQUEST_DELAY_MAX"] = s["request_delay_max"]
+    env["GARMIN_REQUEST_DELAY_MIN"] = s["request_delay_min"] or "5.0"
+    env["GARMIN_REQUEST_DELAY_MAX"] = s["request_delay_max"] or "20.0"
     env["GARMIN_REFRESH_FAILED"]    = "1" if refresh_failed else "0"
 
     _today  = date.today()
@@ -112,6 +112,38 @@ def build_env_dict(s: dict, refresh_failed: bool = False) -> dict:
     env["GARMIN_SESSION_LOG_PREFIX"]  = "garmin"
     env["GARMIN_SYNC_DATES"]          = ""
     return env
+
+
+# ── ENV of this process ────────────────────────────────────────────────────────
+
+class ConfigValueError(Exception):
+    """A value of the settings cannot be used; nothing was changed."""
+
+
+def restore_env(before: dict) -> None:
+    """Put environment variables back to an earlier state (None = the variable was not there)."""
+    for k, v in before.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
+def apply_env(env: dict) -> None:
+    """Write env to the environment of this process and load garmin_config from it. The module reads the environment only when
+    it is loaded, and in a running app that was long ago; a subprocess (T1/T2 sync) does not need this. A value that
+    garmin_config cannot use raises ConfigValueError; the environment and garmin_config are then as before. Without that the
+    wrong value would stay, and every later reload in the app would fail, also after the user has corrected it."""
+    import importlib
+    import garmin_config
+    before = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        importlib.reload(garmin_config)
+    except Exception as e:
+        restore_env(before)
+        importlib.reload(garmin_config)
+        raise ConfigValueError(str(e)) from e
 
 
 # ── ENV snapshot (positive list) ───────────────────────────────────────────────
@@ -508,6 +540,20 @@ def check_connection(s: dict, callbacks: dict) -> None:
 # dict (steps_backfill today; intended for the planned bulk structural
 # backfill mode too) — not steps-specific.
 FIELD_BACKFILL_ATTEMPT_LIMIT = 2
+
+
+def quality_log_readable(s: dict) -> bool:
+    """False if quality_log.json exists but cannot be read as a log. The timer_run_* functions answer None then, which looks
+    like "nothing to do"; the timer asks here before it says that the archive is complete. Read-only, like they are:
+    see REFERENCE_GARMIN.md § Documented Exceptions."""
+    log_file = Path(s["base_dir"]) / "garmin_data" / "log" / "quality_log.json"
+    if not log_file.exists():
+        return True
+    try:
+        days = json.loads(log_file.read_text(encoding="utf-8"))["days"]
+    except Exception:
+        return False
+    return isinstance(days, list) and all(isinstance(e, dict) for e in days)
 
 
 def timer_run_repair(s: dict) -> list | None:

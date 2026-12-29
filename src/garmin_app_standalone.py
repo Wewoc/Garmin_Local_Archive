@@ -89,6 +89,7 @@ _register_embedded_packages()
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore    import QTimer
 
+import garmin_app_controller as _controller
 from garmin_app_base import GarminApp as _GarminAppBase
 
 
@@ -294,6 +295,8 @@ class GarminApp(_GarminAppBase):
         Original streams are restored after the module finishes, and so is every
         variable of env_overrides: it holds for this run only (T1/T2 give it to a
         subprocess), so a yes, a scan or an import is not repeated by the next run.
+        garmin_config is loaded from the environment of the run (_controller.apply_env) and
+        again after the overrides are gone.
         """
         path = script_path(script_name)
         if not path.exists():
@@ -307,6 +310,8 @@ class GarminApp(_GarminAppBase):
         s = self._collect_settings()
         self._log(f"\n▶  Running {script_name} ...")
         self._log(f"   Data: {s['base_dir']}")
+        if enable_stop:
+            self._sync_stopped = False
 
         def worker():
             self._running = True
@@ -346,14 +351,14 @@ class GarminApp(_GarminAppBase):
                         logging.INFO))
 
             success = False
+            effective_stop = None
             previous = {k: os.environ.get(k) for k in (env_overrides or {})}
             try:
                 env_dict = self._build_env_dict(s, refresh_failed=refresh_failed)
                 env_dict["GARMIN_SESSION_LOG_PREFIX"] = log_prefix
                 if env_overrides:
                     env_dict.update(env_overrides)
-                for k, v in env_dict.items():
-                    os.environ[k] = v
+                _controller.apply_env(env_dict)
 
                 spec   = importlib.util.spec_from_file_location(
                     script_name.replace(".py", ""), path
@@ -375,6 +380,11 @@ class GarminApp(_GarminAppBase):
                 if not success and not (
                         stop_event is not None and stop_event.is_set()):
                     q.put(f"✗ Script exited with code {e.code}")
+            except _controller.ConfigValueError as e:
+                if enable_stop:
+                    self._sync_stopped = True       # nothing ran, so nothing follows it either
+                q.put(f"✗ A setting cannot be used: {e}")
+                q.put("✗ Nothing was started — please check the days and the request delays in the settings.")
             except Exception as e:
                 q.put(f"✗ Error in {script_name}: {e}")
                 q.put(traceback.format_exc())
@@ -384,11 +394,20 @@ class GarminApp(_GarminAppBase):
                 sys.stderr           = old_stderr
                 root_logger.handlers = old_handlers
                 root_logger.setLevel(old_level)
-                for k, v in previous.items():       # before _running: the next run must not lose its own
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
+                _controller.restore_env(previous)   # before _running: the next run must not lose its own
+                if previous:
+                    try:
+                        import garmin_config        # the overrides leave the loaded configuration too
+                        importlib.reload(garmin_config)
+                    except Exception as e:          # must not keep the app busy: _running is set back below
+                        q.put(f"✗ The configuration could not be reloaded after the run ({type(e).__name__}).")
+
+                # The stop signal belongs to this run: left registered in garmin_api it would end every later call at once
+                api = sys.modules.get("garmin_api")
+                if api is not None and effective_stop is not None and api._stop_event is effective_stop:
+                    api.set_stop_event(None)
+                if enable_stop and self._stop_event.is_set():       # by the user or by garmin_api after a 429
+                    self._sync_stopped = True
 
                 self._running = False
                 if enable_stop:

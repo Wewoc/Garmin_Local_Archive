@@ -18,10 +18,12 @@ above refers to this file's own code, not to whether it has any imports.
 All other modules import this module for their own config needs — no
 module besides this one reads os.environ directly.
 
-Standalone note: _apply_env() in garmin_app_standalone.py sets os.environ
-before _run_module() loads garmin_collector.py. garmin_collector.py imports
-garmin_config at module level — so _apply_env() always runs first.
-No special load-order handling needed.
+Reload note: the values are read from os.environ once, when this module is
+loaded. In a process that has loaded it before (the app, daily_update), a new
+environment reaches it only through importlib.reload(garmin_config). The app
+does that in garmin_app_controller.apply_env() (standalone runs, live fetch) and
+archive_env.apply_base_dir(), the daily run in daily_update._reload_config().
+A script started as a subprocess (T1, T2) loads the module fresh.
 """
 
 import json
@@ -133,8 +135,8 @@ PERSONAL_RAW_BACKUP_DIR    = PERSONAL_BACKUP_DIR / "raw"
 PERSONAL_SOURCE_BACKUP_DIR = PERSONAL_BACKUP_DIR / "source"
 
 # Live snapshot (sole owner: garmin_live_fetch.py, planned v1.6.5)
-# Single-file snapshot of the current day — no per-day history, overwritten
-# on every fetch. Not part of the raw/summary archive.
+# Single-file snapshot of the current day — no per-day history, replaced by every
+# fetch that got an answer. Not part of the raw/summary archive.
 LIVE_DIR  = GARMIN_DIR / "live"
 LIVE_FILE = LIVE_DIR / "live.json"
 

@@ -27,12 +27,12 @@ Garmin Local Archive is a free, open-source Windows app (full Python source incl
 | Version | Description | Requires |
 |---|---|---|
 | [Garmin_Local_Archive_Standalone.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | **Recommended — no setup needed** | Nothing |
-| [Garmin_Local_Archive.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Standard version | Python 3.10+ |
+| [Garmin_Local_Archive.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Standard version | Python 3.12+ |
 | [Garmin_Local_Archive_Standalone_personal_API.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Variant B (official Personal API, your own key) | Nothing |
-| [Garmin_Local_Archive_personal_API.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Variant B, standard version | Python 3.10+ |
+| [Garmin_Local_Archive_personal_API.zip](https://github.com/Wewoc/Garmin_Local_Archive/releases/latest) | Variant B, standard version | Python 3.12+ |
 
 No install, no terminal. Download, unzip, run.
-Standard version: install dependencies first — `pip install -r requirements.txt` (variant B: `pip install requests openpyxl keyring cryptography`). Variant B is described in [PERSONAL_API.md](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/PERSONAL_API.md).
+Standard version: install dependencies first — `pip install "garminconnect>=0.3.23" openpyxl keyring cryptography` (variant B: `pip install requests openpyxl keyring cryptography`). `requirements.txt` belongs to the source code and is not in the ZIP. Variant B is described in [PERSONAL_API.md](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/PERSONAL_API.md).
 
 The app checks GitHub for a new version on startup. Updates can be
 downloaded and applied automatically; on the Standalone version this
