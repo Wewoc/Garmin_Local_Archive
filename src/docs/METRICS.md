@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-29 12:52 UTC · Version: 1.7.9.9.1
+Generated: 2026-12-30 18:07 UTC · Version: 1.7.9.10
 
 ## Test Counts
 
@@ -57,6 +57,8 @@ Generated: 2026-12-29 12:52 UTC · Version: 1.7.9.9.1
 | test_prop_rules.py | 50 | 50 | 0 |
 | test_prop_backup.py | 7 | 7 | 0 |
 | test_fuzz_parsers.py | 17 | 17 | 0 |
+| test_prop_personal_rules.py | 18 | 18 | 0 |
+| test_prop_personal_store.py | 13 | 13 | 0 |
 | test_api.py | 140 | 140 | 0 |
 | test_live_fetch.py | 50 | 50 | 0 |
 | test_silo_check.py | 117 | 117 | 0 |
@@ -90,6 +92,9 @@ Generated: 2026-12-29 12:52 UTC · Version: 1.7.9.9.1
 | test_key_mask_wiring.py | 28 | 28 | 0 |
 | test_personal_sync.py | 40 | 40 | 0 |
 | test_force_refetch_personal.py | 37 | 37 | 0 |
+| test_gaps_archive.py | 32 | 32 | 0 |
+| test_gaps_access.py | 24 | 24 | 0 |
+| test_gaps_build.py | 12 | 12 | 0 |
 | test_diary_panel.py | 481 | 481 | 0 |
 | test_cloud_llm.py | 53 | 53 | 0 |
 | test_mcp_tool_chat.py | 12 | 12 | 0 |
@@ -98,7 +103,7 @@ Generated: 2026-12-29 12:52 UTC · Version: 1.7.9.9.1
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
 | test_static.py | 291 | 291 | 0 |
-| **Total** | **14672** | **14672** | **0** |
+| **Total** | **14771** | **14771** | **0** |
 
 ## Modules
 
@@ -107,4 +112,6 @@ Total: 221 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 ## Dead Code (Vulture)
 
 Scanned: 2026-12-29 12:43 UTC · Findings: 0 · Whitelisted: 94
+
+⚠ vulture.json target_version (1.7.9.9.1) does not match the current APP_VERSION (1.7.9.10) — scope may have changed since the scan. Re-run tests/check_vulture.py.
 

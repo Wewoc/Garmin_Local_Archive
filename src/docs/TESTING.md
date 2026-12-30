@@ -21,6 +21,7 @@ python tests/test_daily_update.py             # Daily update (schema check, unat
 pytest tests/test_qt_app.py                   # PyQt6 App layer
 python tests/test_static.py                   # ruff + bandit + regression guards
 python tests/test_build_output.py             # Build output validation (run after build)
+pytest tests/test_gaps_*.py                   # Rules found unchecked by the mutation round (archive data, access, release files)
 pytest tests/test_cloud_llm.py                # Chat tab — Cloud LLM connector
 pytest tests/test_mcp_tool_chat.py            # Chat tab — Ollama + MCP tool-calling
 pytest tests/test_cloud_tool_chat.py          # Chat tab — Cloud + MCP tool-calling, streaming

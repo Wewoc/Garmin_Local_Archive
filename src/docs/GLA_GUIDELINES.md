@@ -769,6 +769,7 @@ network or GUI required except where noted:
 | `test_<module>.py` | Garmin pipeline, one file per module of `garmin/` (`test_normalizer`, `test_validator`, `test_writer`, `test_quality`, `test_backup`, `test_container_mirror`, `test_collector`, `test_api`, ...); shared setup in `tests/gla_testenv.py` |
 | `test_personal_*.py`, `test_density.py`, `test_backup_personal.py` | The Personal API (v1.7.9.2 to v1.7.9.6): key store, access, adapter, day, run, finish, orchestrator, writer, the density rule, the backup and the Force-Refetch (`test_personal_force.py`) — a fake session and an in-memory `keyring`, no network, no real Credential Manager |
 | `test_prop_*.py`, `test_fuzz_parsers.py` | Property tests and parser fuzzing with generated inputs (`hypothesis`, derived examples, v1.7.6.11) |
+| `test_gaps_*.py` | pytest tests for rules a mutation round found unchecked (v1.7.9.10) |
 | `test_local_context.py` | Context pipeline (external APIs mocked) |
 | `test_dashboard.py` | Dashboard pipeline (maps, specialists, plotters) |
 | `test_broker.py` | Broker layer (`health_map`/`gateway_map` routing, `metadata_map`) |

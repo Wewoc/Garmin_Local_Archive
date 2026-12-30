@@ -93,6 +93,8 @@ collect_ignore = [
     "test_prop_bulk_normalizer.py", # v1.7.6.11
     "test_prop_rules.py",           # v1.7.6.11
     "test_prop_backup.py",          # v1.7.6.11
+    "test_prop_personal_rules.py",  # v1.7.9.10
+    "test_prop_personal_store.py",  # v1.7.9.10
     "test_fuzz_parsers.py",         # v1.7.6.11
     "test_api.py",
     "test_live_fetch.py",

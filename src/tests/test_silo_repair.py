@@ -309,8 +309,9 @@ check("silo_repair: #7 schlechtfall → Dateiname kommt aus dem Finding, nicht a
       (cfg.SUMMARY_DIR / f"garmin_{_i2_7b_date}.json").exists())
 
 _i2_7b_summary = json.loads((cfg.SUMMARY_DIR / f"garmin_{_i2_7b_date}.json").read_text())
-check("silo_repair: #7 schlechtfall → summary['date'] ist null",
-      _i2_7b_summary.get("date") is None)
+# Ist-Stand: a raw day without "date" gives a summary whose "date" is null, although the file name holds the day.
+check("Ist-Stand silo_repair: #7 schlechtfall → summary['date'] ist null",
+      "date" in _i2_7b_summary and _i2_7b_summary["date"] is None)
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  I3. garmin_silo_repair — counters, loops that go on after a bad item, the

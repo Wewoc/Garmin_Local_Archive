@@ -258,6 +258,29 @@ The gaps: in `timer_run_repair` the condition `quality == "failed"` read as `<=`
 
 The equivalent changes: see EQ-79 to EQ-86 below. The three on `panel_timer` and the two on `panel_archive` were judged without a second run: no input can make them differ (reason in the table).
 
+### v1.7.9.10
+
+Cosmic Ray over the modules of v1.7.9.x (new modules completely, changed modules on their changed lines), run
+2026-12-29 and 2026-12-30 with Python 3.14, together with two new property test files
+(`test_prop_personal_rules.py`, `test_prop_personal_store.py`). `garmin_live_fetch` and the stop-signal places
+were left out. Stage 2 ran each survivor against the test files that name its module, not against the whole suite.
+
+| | Mutants |
+|---|---:|
+| Run in stage 1 | 6,948 |
+| Caught by the module's own test file | 5,756 |
+| Could not run | 3 |
+| Survived stage 1 | 1,189 |
+| - caught by another test file | 77 |
+| - a changed type annotation (not evaluated by Python 3.14, EQ-87) | 319 |
+| - open after stage 2 | 793 |
+
+The 793 open mutants were read line by line. 106 touched archive data, the key and access, deletion or publishing
+and were given to new tests (`test_gaps_archive.py`, `test_gaps_access.py`, `test_gaps_build.py`): 83 are caught,
+23 turned out to be equivalent (EQ-88 to EQ-96). The rest stays open and is **not** listed as equivalent: 409 judged
+as not worth a test (log text, counters, display) and 278 judged from the code to have no effect, without a test run
+that proves it.
+
 ## Equivalent mutants
 
 An entry is only made when a protocol names it. Where an older protocol only says "one
@@ -352,6 +375,16 @@ must not be assumed.
 | EQ-84 | v1.7.9.1 | `app/panel_timer.py` (`_timer_loop`) | `(idx + 1) % len(_mode_cycle)` → `(idx + 1) - len(_mode_cycle)` | For `idx + 1` from 1 to `len` the subtraction gives a negative index that Python reads from the end: the same element as the modulo gives (`-len + k` and `k` name the same position, and `idx + 1 == len` gives 0 and the first element). |
 | EQ-85 | v1.7.9.1 | `app/panel_archive.py` (`_source_status_text`) | `src_stats.get("given_up", 0)` → default `-1` | The default is read only when the key is missing, and `-1 > 0` is False like `0 > 0`: the text is the same. |
 | EQ-86 | v1.7.9.1 | `app/panel_archive.py` (`_source_status_text`) | `given_up > 0` → `!= 0` | `given_up` is a count of days and never negative, so `!= 0` and `> 0` agree. |
+| EQ-87 | v1.7.9.10 | all modules | any change inside a parameter or return annotation (for example `dict \| None`) | Python 3.14 does not evaluate annotations (PEP 649), so the changed expression never runs. |
+| EQ-88 | v1.7.9.10 | `garmin_force_refetch.py` (`restore_personal`) | `kind == "raw"` → `<=` / `>=` / `is`; `words.get("source") == "failed"` → `<=` / `is` | The source file is handled before the raw file, and every word the source can carry orders the same way against "failed". |
+| EQ-89 | v1.7.9.10 | `garmin_repair_predictions.py` (`find_candidates`) | the stop condition of the planning loop (`not plan["set"] and not plan["remove"]`); `for d in plan["remove"]` → `for d in []` | Another pass over a stable plan changes nothing, and a conflict is never resolved by a removal alone. Argued from the code, not proven. |
+| EQ-90 | v1.7.9.10 | `garmin_container.py` (`_classify_file`) | `len(parts) > 2` → `>= 2` / `> 1` | With two parts none of the inner tests matches, so the answer is None either way. |
+| EQ-91 | v1.7.9.10 | `garmin_import_mirror.py` (`_import_personal_from_bytes`) | `which == "raw"` → `<=` / `is` | The only kinds are "raw" and "source". |
+| EQ-92 | v1.7.9.10 | `app/outputs/force_refetch_personal.py` (`run_personal_force_refetch`) | `dlg.exec() != Accepted` → `<` | `exec()` returns only 0 or 1. |
+| EQ-93 | v1.7.9.10 | `compiler/exe_modules.py` (`top_names`) | `entry[-1] == "z"` → `>=` / `is` | No type code of the archive sorts after "z". |
+| EQ-94 | v1.7.9.10 | `garmin_writer.py` (`_merge_personal`) | `key == "date" or key in _WHOLE_KEY_ONLY` → `and` / `is` | "date" is not in `_WHOLE_KEY_ONLY`, so with `and` / `is` nothing is skipped any more. The date is no dict, so the field merge below does nothing with it, and the keys of `_WHOLE_KEY_ONLY` are also in `_FIRST_WINS` and therefore never among the winners of the loop. It stops being equivalent if such a key is taken out of `_FIRST_WINS`. |
+| EQ-95 | v1.7.9.10 | `garmin_personal_force.py` (`_restore`) | `restored is True` → `==` / `>=` | `restored` is always a bool. |
+| EQ-96 | v1.7.9.10 | `garmin_personal_finish.py` (`apply_personal`) | `day not in entry_dates and day not in raw_days` → `or` | The additional day is skipped again inside the loop. |
 
 EQ-40, EQ-60 and EQ-61 name the functions `_cleanup`, `_replace`, `_write_atomic` and the constant `REPLACE_ATTEMPTS` of the bulk writer, the diary writer and the diary backup, which moved into `atomic_io.py` in v1.7.8.2: those mutants no longer exist in these modules, the cases that carried over are EQ-67 to EQ-70.
 

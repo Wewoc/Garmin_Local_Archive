@@ -1,5 +1,29 @@
 # Garmin Local Archive — Changelog
 
+## v1.7.9.10 — Tests and mutation round for the v1.7.9.x modules
+
+Tests only, no change in what the program does: no code outside `tests/` changed apart from the version number.
+
+**What changed:**
+- **Property tests** (`hypothesis`) for the Personal API modules: the adapter, the density rule, the choice of days, the log
+  masking, the Personal store with the mirror import, and the closing step of a run.
+- **Mutation round** (Cosmic Ray) over the modules built in v1.7.9.x, new ones completely and changed ones on their changed
+  lines: 6,948 mutants, 5,756 caught by the module's own test file, 1,189 survived. Of those, other test files catch 77 and
+  319 only change a type annotation; 793 were open.
+- **Gap tests** for the open mutants that touch archive data, the key and access, deletion or publishing: 83 of 106 are
+  caught, 23 turned out to be equivalent. The rest of the 793 stays open and is not claimed to be equivalent
+  (`MAINTENANCE_MUTATION.md`, EQ-87 to EQ-96).
+- One existing check of the silo repair is stricter about what it pins.
+
+**Known limits:** `garmin_live_fetch` and the handling of a stop request were left out of the round. 23 survivors are
+declared equivalent, five of them (race-prediction repair) argued from the code, not proven. The whole suite ran on Python
+3.13.9 only.
+
+**New files:** `tests/test_prop_personal_rules.py`, `tests/test_prop_personal_store.py`, `tests/test_gaps_archive.py`,
+`tests/test_gaps_access.py`, `tests/test_gaps_build.py`
+**Changed modules:** `tests/test_silo_repair.py`, `tests/conftest.py`, `run_tests.ps1`, `version.py`; documentation
+**Test result:** 14,771 checks in 94 suites, 0 failed (Python 3.13.9)
+
 ## v1.7.9.9.1 — Newer libraries without known vulnerabilities, a release build that cannot publish by itself
 
 A maintenance step after the security review of v1.7.9.9: libraries, checks and the release workflow. The app itself has no changed code.

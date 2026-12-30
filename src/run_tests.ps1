@@ -149,6 +149,8 @@ Run-And-Tee "python" @("tests/test_prop_bulk_normalizer.py")  "test_prop_bulk_no
 Run-And-Tee "python" @("tests/test_prop_rules.py")            "test_prop_rules.py"            # v1.7.6.11
 Run-And-Tee "python" @("tests/test_prop_backup.py")           "test_prop_backup.py"           # v1.7.6.11
 Run-And-Tee "python" @("tests/test_fuzz_parsers.py")          "test_fuzz_parsers.py"          # v1.7.6.11 — FIT reader, export scanner
+Run-And-Tee "python" @("tests/test_prop_personal_rules.py")   "test_prop_personal_rules.py"   # v1.7.9.10 — adapter, density, day selection, masking
+Run-And-Tee "python" @("tests/test_prop_personal_store.py")   "test_prop_personal_store.py"   # v1.7.9.10 — Personal store, import, finish
 Run-And-Tee "python" @("tests/test_api.py")          "test_api.py"
 Run-And-Tee "python" @("tests/test_live_fetch.py")          "test_live_fetch.py"
 Run-And-Tee "python" @("tests/test_silo_check.py")          "test_silo_check.py"
@@ -182,6 +184,9 @@ Run-And-Tee "pytest"  @("tests/test_key_mask.py", "-v")   "test_key_mask.py"
 Run-And-Tee "pytest"  @("tests/test_key_mask_wiring.py", "-v")   "test_key_mask_wiring.py"
 Run-And-Tee "pytest"  @("tests/test_personal_sync.py", "-v")   "test_personal_sync.py"
 Run-And-Tee "pytest"  @("tests/test_force_refetch_personal.py", "-v")   "test_force_refetch_personal.py"
+Run-And-Tee "pytest"  @("tests/test_gaps_archive.py", "-v")   "test_gaps_archive.py"   # v1.7.9.10 — gaps of the mutation round: archive data
+Run-And-Tee "pytest"  @("tests/test_gaps_access.py", "-v")    "test_gaps_access.py"    # v1.7.9.10 — access, key, variant guard
+Run-And-Tee "pytest"  @("tests/test_gaps_build.py", "-v")     "test_gaps_build.py"     # v1.7.9.10 — release files, content of the EXE
 Run-And-Tee "pytest"  @("tests/test_diary_panel.py", "-v") "test_diary_panel.py"   # DIARY v1.7.8 — removable
 Run-And-Tee "pytest"  @("tests/test_cloud_llm.py", "-v")            "test_cloud_llm.py"
 Run-And-Tee "pytest"  @("tests/test_mcp_tool_chat.py", "-v")        "test_mcp_tool_chat.py"

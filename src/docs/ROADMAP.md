@@ -6,7 +6,7 @@
 
 ---
 
-**Currently stable — v1.7.9.9.1**
+**Currently stable — v1.7.9.10**
 
 ---
 
@@ -14,15 +14,6 @@
 
 An optional second access path through Garmin's official Personal API. Every
 step is its own release; the order below is the build order.
-
-### v1.7.9.10 — Tests and mutation round for the new modules
-
-Property tests and a Cosmic Ray round over the modules built in v1.7.9.x up to
-this step. What v1.7.9.11 builds brings its own tests and mutation round.
-
-*Pre-condition: v1.7.9.9.1.*
-
----
 
 ### v1.7.9.11 — Variant B finishing touches: live data (investigation first) and dashboards without empty tabs
 
@@ -68,6 +59,41 @@ the give-up limit instead of the controller's equal copies.
 
 ---
 
+### v1.7.13 — Health Summary PDF
+
+A second, independent PDF report aimed at handing health data to a third party. Separate from the v1.8.4 PDF Report: own button in the Outputs section, own dialog, own output folder. Health data only, fully deterministic — **no LLM step, no MCP dependency**.
+
+**Report levels (one A4 page per level):**
+
+| Level | Window |
+|---|---|
+| Entire archive | Summary over full history |
+| Last year | Summary |
+| Last X quarters | Quarterly values |
+| Last X months | Monthly values |
+| Last X weeks | Weekly values |
+| Day | Daily values |
+| Custom | Free date range (e.g. since onset of symptoms) |
+
+- User selects which levels to include; suggested default: year, quarters, months, weeks. Entire archive and day are opt-in.
+- X per level configurable.
+- Sections (HRV, Sleep, ...) selected once, apply to all levels; fixed page template, blocks follow the selection.
+- Per metric: mean, min/max, trend, deviation from personal baseline. Tables and key figures instead of prose; must remain readable in black-and-white print.
+- Data quality line per page: days with data vs. days in window (e.g. "52 of 56 days").
+- Data-source note: values originate from a consumer wearable, not clinically validated (esp. HRV, SpO2).
+- Optional: diary entries, off by default, selectable in the dialog.
+- Optional: empty notes area for handwritten remarks / medication.
+
+**Output folder:** `/dashboards/doctor-report/yyyy-mm-dd/` → `report_yyyy-mm-dd.pdf`
+
+**Page layout:** Cover page with mandatory disclaimer (no medical product, no diagnosis, no therapy recommendation), followed by one A4 page per selected level.
+
+**Shared with v1.8.4:** PDF render layer only (generation, disclaimer page, folder convention). No shared workflow.
+
+*Open: aggregation cost for the entire-archive level on large archives (cache / precomputed aggregates).*
+
+---
+
 ## Planned — v1.7.10
 
 ### v1.7.10 — Hardening and clean-up before FIT
@@ -94,6 +120,13 @@ steps. No new features.
 - Security follow-up from the v1.7.9.9 risk assessment: import limits, clearer
   notes in the app, newer versions of the pinned GitHub Actions. Built as small
   separate steps.
+- `maps/garmin_health_map.py`: one unreadable day file must cost only its own
+  day. Today the per-day readers catch `JSONDecodeError` and `OSError` only, so
+  a file that is not UTF-8, or valid JSON that is not an object, empties the
+  field for the whole requested period in every dashboard that shows it. The
+  readers of `summary/` and `raw/` treat such a file like broken JSON (warning
+  in the log, no value for that day), with a test for each case; the same check
+  for the export (bulk) readers and `maps/_context_io.py`.
 
 *Pre-condition: v1.7.9.10.*
 
