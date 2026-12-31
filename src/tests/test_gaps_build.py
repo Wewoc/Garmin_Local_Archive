@@ -88,6 +88,24 @@ def test_only_404_means_there_is_no_published_release(monkeypatch, status):
     assert build_all_github._published_release_exists("v0") is False
 
 
+def test_only_the_upload_of_a_file_gets_the_long_time_limit(monkeypatch, tmp_path):
+    limits = []
+
+    def _request(method, url, **kw):
+        limits.append((method, kw["timeout"]))
+        return types.SimpleNamespace(raise_for_status=lambda: None)
+
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setattr(build_all_github.requests, "request", _request)
+    asset = tmp_path / "release.zip"
+    asset.write_bytes(b"x")
+    build_all_github._api("GET", "u")
+    build_all_github._upload_asset("u{?name,label}", asset)
+    assert limits[0] == ("GET", 60)
+    # a few hundred MB on a slow line need minutes
+    assert limits[1][0] == "POST" and limits[1][1] >= 600
+
+
 # ── What is inside a built EXE ────────────────────────────────────────────────
 
 def _fake_exe(monkeypatch, outer, inner):

@@ -966,6 +966,36 @@
         <mxCell id="app-e-wiring-key" edge="1" parent="1" source="app-frame" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="pers-key">
           <mxGeometry relative="1" x="0.3289" as="geometry" />
         </mxCell>
+        <mxCell id="hsflow-group" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#2E75B6;fontColor=#2E75B6;fontSize=9;fontStyle=1;verticalAlign=top;dashed=1;arcSize=16;" value="Health Summary PDF" vertex="1">
+          <mxGeometry height="138" width="312" x="700" y="510" as="geometry" />
+        </mxCell>
+        <mxCell id="hsflow-popup" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d6eaf8;strokeColor=#1a6fbf;fontColor=#185FA5;fontSize=10;fontStyle=1;arcSize=30;" value="health_summary&lt;br&gt;&lt;font style=&quot;font-size: 8px&quot;&gt;popup: selection, notes&lt;/font&gt;" vertex="1">
+          <mxGeometry height="40" width="120" x="880" y="593" as="geometry" />
+        </mxCell>
+        <mxCell id="hsflow-report" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d6eaf8;strokeColor=#1a6fbf;fontColor=#185FA5;fontSize=10;fontStyle=1;arcSize=30;" value="health_summary_report" vertex="1">
+          <mxGeometry height="36" width="135" x="712" y="595" as="geometry" />
+        </mxCell>
+        <mxCell id="hsflow-pdf" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d6eaf8;strokeColor=#1a6fbf;fontColor=#185FA5;fontSize=10;fontStyle=1;arcSize=30;" value="report_pdf" vertex="1">
+          <mxGeometry height="36" width="135" x="712" y="530" as="geometry" />
+        </mxCell>
+        <mxCell id="hsflow-out" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontSize=10;fontStyle=1;arcSize=30;" value="dashboards/&lt;br&gt;doctor-report" vertex="1">
+          <mxGeometry height="36" width="120" x="493" y="486" as="geometry" />
+        </mxCell>
+        <mxCell id="hsflow-stdio" parent="1" style="text;html=1;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=8;fontStyle=2;fontColor=#888888;" value="HTTP, or started by the client (--stdio)" vertex="1">
+          <mxGeometry height="28" width="180" x="2296" y="602" as="geometry" />
+        </mxCell>
+        <mxCell id="hsflow-e1" edge="1" parent="1" source="R0hBJxIENf9GrV4WnLih-101" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.13;entryY=1;entryDx=0;entryDy=0;" target="hsflow-report">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="hsflow-e2" edge="1" parent="1" source="hsflow-popup" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" target="hsflow-report">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="hsflow-e3" edge="1" parent="1" source="hsflow-report" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="hsflow-pdf">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="hsflow-e4" edge="1" parent="1" source="hsflow-pdf" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="hsflow-out">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
       </root>
     </mxGraphModel>
   </diagram>

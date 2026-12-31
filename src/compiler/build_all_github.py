@@ -102,7 +102,7 @@ def _api(method: str, url: str, **kwargs):
         "X-GitHub-Api-Version": "2022-11-28",
         **kwargs.pop("headers", {}),
     }
-    resp = requests.request(method, url, headers=headers, timeout=60, **kwargs)
+    resp = requests.request(method, url, headers=headers, timeout=kwargs.pop("timeout", 60), **kwargs)
     resp.raise_for_status()
     return resp
 
@@ -161,11 +161,15 @@ def _remove_draft(release_id: int):
     return None
 
 
+_UPLOAD_TIMEOUT_S = 900
+
+
 def _upload_asset(upload_url: str, path: Path) -> None:
     base_url = upload_url.split("{", 1)[0]   # strip the templated {?name,label} part
+    # the limit covers sending the whole file (several hundred MB); 60 s broke a release run (v1.7.9.11)
     _api("POST", base_url, params={"name": path.name},
          data=path.read_bytes(),
-         headers={"Content-Type": "application/octet-stream"})
+         headers={"Content-Type": "application/octet-stream"}, timeout=_UPLOAD_TIMEOUT_S)
 
 
 def _stop_if_missing(folder: Path) -> None:
