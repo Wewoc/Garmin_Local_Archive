@@ -147,7 +147,7 @@ def test_b_starts_the_entry_and_nothing_else(monkeypatch):
     assert app._run.call_count == 1
     args, kwargs = app._run.call_args
     assert args == ("garmin_personal_entry.py",)
-    assert sorted(kwargs) == ["enable_stop", "env_overrides", "on_done"]
+    assert sorted(kwargs) == ["enable_stop", "env_overrides", "on_done", "on_success"]
     assert kwargs["enable_stop"] is True
     assert kwargs["env_overrides"] == {"GARMIN_EMAIL": "", "GARMIN_PASSWORD": ""}
     assert callable(kwargs["on_done"]) and kwargs["on_done"] is not done
@@ -195,6 +195,28 @@ def test_b_done_refreshes_the_archive_info_then_calls_on_done_and_no_live_fetch(
     assert seen == ["refresh", "on_done"]
     assert not st.live.called
     assert app._panel_timer.method_calls == []
+
+
+@pytest.mark.parametrize("success, stopped, fetches", [
+    (True, False, 1),      # exit code 0: the live fetch follows
+    (True, True, 0),       # stopped by the user
+    (False, False, 0),     # failed run (429, key, locked store): no further request
+])
+def test_b_live_fetch_follows_only_a_successful_run(monkeypatch, success, stopped, fetches):
+    from app.outputs import sync
+    _variant(monkeypatch, "B")
+    app = _app()
+    app._sync_stopped = stopped
+    st = Stands(monkeypatch, app)
+    seen = []
+    st.live.side_effect = lambda panel: seen.append("live")
+    sync.run_collector(_panel(app), on_done=lambda: seen.append("on_done"))
+    kwargs = app._run.call_args.kwargs
+    if success:
+        kwargs["on_success"]()
+    kwargs["on_done"]()
+    assert st.live.call_count == fetches
+    assert seen == ["live"] * fetches + ["on_done"]
 
 
 def test_b_done_without_on_done_does_not_fail(monkeypatch):
@@ -487,14 +509,101 @@ def test_daily_unknown_variant_starts_nothing_and_never_locks_the_button(monkeyp
     assert home._detect_gap.call_count == 0
 
 
-def test_update_live_in_b_is_one_line(monkeypatch):
+def test_update_live_in_b_hands_over_without_a_line(monkeypatch):
     from app.panel_home import PanelHome
     _variant(monkeypatch, "B")
     app = _app()
     home = _home(app)
     PanelHome._on_update_live(home)
-    assert len(app.logged) == 1 and app.logged[0].startswith("\u2717 Update Live")
+    assert app.logged == []                                      # run_live_fetch says it after its checks
+    assert app._panel_outputs._run_live_fetch.call_count == 1
+
+
+def test_update_live_with_an_unknown_variant_starts_nothing(monkeypatch):
+    from app.panel_home import PanelHome
+    _variant(monkeypatch, "X")
+    app = _app()
+    home = _home(app)
+    PanelHome._on_update_live(home)
+    assert app.logged == [UNKNOWN_LINE]
     assert app._panel_outputs._run_live_fetch.call_count == 0
+
+
+def _live_world(monkeypatch, app, apply_error=None):
+    from app import archive_env
+    from app.outputs import sync
+    order = []
+
+    def apply(text):
+        order.append(("apply", text))
+        if apply_error is not None:
+            raise apply_error
+
+    class _Thread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            order.append(("thread",))
+
+    monkeypatch.setattr(archive_env, "apply_base_dir", apply)
+    monkeypatch.setattr(sync.threading, "Thread", _Thread)
+    sync.run_live_fetch(_panel(app))
+    return order
+
+
+def test_b_live_fetch_applies_the_folder_then_starts_the_thread(monkeypatch):
+    _variant(monkeypatch, "B")
+    app = _app()
+    assert _live_world(monkeypatch, app) == [("apply", FOLDER), ("thread",)]
+    assert len(app.logged) == 1 and "Updating Live Tracking" in app.logged[0]
+
+
+def test_b_live_thread_calls_the_fetch_and_neither_sets_env_nor_reads_widgets(monkeypatch):
+    """The worker is run here: in B it must reach fetch_live, without apply_env and without reading the settings again."""
+    import importlib
+    import garmin_live_fetch
+    from app import archive_env
+    from app.outputs import sync
+    _variant(monkeypatch, "B")
+    app = _app()
+
+    class _Now:
+        def __init__(self, target=None, **kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    fetch = MagicMock(return_value={"ok": False, "failed_endpoints": []})
+    env = MagicMock()
+    monkeypatch.setattr(archive_env, "apply_base_dir", lambda text: None)
+    monkeypatch.setattr(sync.threading, "Thread", _Now)
+    monkeypatch.setattr(sync._controller, "apply_env", env)
+    monkeypatch.setattr(importlib, "reload", lambda module: module)
+    monkeypatch.setattr(garmin_live_fetch, "fetch_live", fetch)
+    sync.run_live_fetch(_panel(app))
+    assert fetch.call_count == 1
+    assert not env.called
+    assert app._panel_settings._collect_settings.call_count == 1
+
+
+@pytest.mark.parametrize("busy", ["running", "context"])
+def test_b_live_fetch_under_a_run_touches_nothing(monkeypatch, busy):
+    _variant(monkeypatch, "B")
+    app = _app()
+    app._is_running.return_value = busy == "running"
+    app._ctx_running = busy == "context"
+    assert _live_world(monkeypatch, app) == []
+    assert len(app.logged) == 1 and app.logged[0].startswith("\u2717 Update Live: another operation")
+
+
+@pytest.mark.parametrize("error, words", [(ValueError(), "set the data folder"), (OSError("x"), "(OSError)")])
+def test_b_live_fetch_without_a_usable_folder_starts_nothing(monkeypatch, error, words):
+    _variant(monkeypatch, "B")
+    app = _app()
+    assert _live_world(monkeypatch, app, apply_error=error) == [("apply", FOLDER)]
+    assert len(app.logged) == 1 and words in app.logged[0]
 
 
 def test_update_live_in_a_says_so_then_fetches(monkeypatch):
@@ -505,6 +614,39 @@ def test_update_live_in_a_says_so_then_fetches(monkeypatch):
     PanelHome._on_update_live(home)
     assert app.logged == ["\U0001F504  Updating Live Tracking ..."]
     assert app._panel_outputs._run_live_fetch.call_count == 1
+
+
+def test_a_live_fetch_takes_its_own_way_with_the_saved_delays(monkeypatch):
+    """Variant A: no personal-API steps (no folder call, no busy check, no log line); the delays reach the environment."""
+    import importlib
+    import garmin_live_fetch
+    from app import archive_env
+    from app.outputs import sync
+    _variant(monkeypatch, "A")
+    app = _app()
+    app._is_running.return_value = True                        # only variant B refuses under a run
+    app._panel_settings._collect_settings.return_value = {
+        "base_dir": FOLDER, "request_delay_min": "7.5", "request_delay_max": "9.5"}
+
+    class _Now:
+        def __init__(self, target=None, **kwargs):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    fetch = MagicMock(return_value={"ok": False, "failed_endpoints": []})
+    env, folder = MagicMock(), MagicMock()
+    monkeypatch.setattr(archive_env, "apply_base_dir", folder)
+    monkeypatch.setattr(sync.threading, "Thread", _Now)
+    monkeypatch.setattr(sync._controller, "apply_env", env)
+    monkeypatch.setattr(importlib, "reload", lambda module: module)
+    monkeypatch.setattr(garmin_live_fetch, "fetch_live", fetch)
+    sync.run_live_fetch(_panel(app))
+    assert fetch.call_count == 1 and not folder.called
+    assert not any("Update Live" in line or "Updating Live Tracking" in line for line in app.logged)
+    env.assert_called_once_with({"GARMIN_OUTPUT_DIR": FOLDER, "GARMIN_REQUEST_DELAY_MIN": "7.5",
+                                 "GARMIN_REQUEST_DELAY_MAX": "9.5"})
 
 
 # ── the delegate and the contract with the process start ──────────────────

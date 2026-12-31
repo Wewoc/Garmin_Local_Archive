@@ -8595,18 +8595,20 @@ class TestVariantBEntryPoints:
 
     # -- 2 Update Live -------------------------------------------------------
 
-    def test_live_fetch_in_b_starts_no_thread(self, app_mock, monkeypatch):
+    def test_live_fetch_in_b_starts_no_thread_under_a_run(self, app_mock, monkeypatch):
         from unittest.mock import MagicMock
         from app.outputs import sync
         self._variant(monkeypatch, "B")
+        app_mock._is_running.return_value = True
         thread = MagicMock()
         monkeypatch.setattr(sync.threading, "Thread", thread)
         panel = MagicMock()
         panel._app = app_mock
         assert sync.run_live_fetch(panel) is None
         assert not thread.called
-        assert self._calls(app_mock) == ["_log"]
-        assert self._logged(app_mock) == ["\u2717 Update Live" + _A_ONLY_TAIL]
+        assert self._calls(app_mock) == ["_is_running", "_log"]
+        assert self._logged(app_mock) == [
+            "\u2717 Update Live: another operation is still running -- please wait. Nothing was started."]
 
     def test_live_fetch_in_a_starts_its_thread(self, app_mock, monkeypatch):
         from unittest.mock import MagicMock
@@ -8840,7 +8842,6 @@ class TestVariantBEntryPoints:
     # -- the guard is the first thing each entry does ---------------------------
 
     @pytest.mark.parametrize("rel, func, what, later", [
-        ("app/outputs/sync.py", "run_live_fetch", "Update Live", ["_collect_settings", "Thread("]),
         ("app/panel_connection.py", "_run_connection_test", "The connection test",
          ["_collect_settings", "check_connection", "_set_indicator"]),
         ("app/panel_timer.py", "_toggle_timer", "The background timer",

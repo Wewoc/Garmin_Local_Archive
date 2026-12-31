@@ -296,11 +296,13 @@ the range: it comes from the Settings, "Export Dashboard Range", 30 days when em
 The page shows: a **presence strip** above the chart (one row per field with an entry in the range, plus the row
 "Note"; follows the zoom and the range slider of the chart through `plotly_relayout`), the main chart (unchanged),
 and below it the **day view** (`layouts/render/intraday_block.py`, prefix `explorer`): a dropdown of the days that
-have intraday data or a diary entry, the four intraday curves and the diary of the day. A click on a day of the chart
-or of the strip selects the day (`plotly_click`). Without intraday and without a diary the page is the one of
-before. A day with a diary entry and no intraday data shows a note instead of the chart.
+have intraday data or a diary entry, the intraday curves that have a value and the diary of the day. A click on a day of the chart
+or of the strip selects the day (`plotly_click`). Without intraday and without a diary only the heading and the note line of
+the day view remain (v1.7.9.12). A day with a diary entry and no intraday data shows a note instead of the chart.
 
 ### `heatmap_garmin_html_dash` — Activity & Physiology Heatmaps
+
+*(v1.7.9.12)* A metric without any value in the period gets no tab; the page names it (see "Empty data" below).
 
 Six intraday metrics pivoted to an hour-of-day × date matrix: Heart Rate,
 Steps, Stress, Body Battery, SpO2, Respiration. Hour is read directly from
@@ -387,7 +389,7 @@ selection (selection happens client-side), so bounds cannot be scoped to
 "selected fields" at build time — this matches the existing precedent for
 multi-source specialists, which also don't scope bounds per-selection.
 
-*(v1.7.9.7)* In variant B `garmin_data/live/live.json` is never written: its only writer, `garmin_live_fetch.py`, runs only through the `garminconnect` access of variant A, and "Update Live" is blocked in variant B (`app/a_only_guard.py`). The page is built from the archive; the values for today stay empty (dashes) and the sleep block shows the line "No live snapshot for last night yet — showing archived data." (`layouts/render/live.py`).
+*(v1.7.9.12)* In variant B "Update Live" (and a successful "Sync Garmin") writes `live.json` through the Personal API: last night's sleep, HRV, the heart-rate curve and the daily summary (`garmin_live_fetch.py`, see `REFERENCE_GARMIN.md`). A tile without a curve (Body Battery, Steps, Stress) then takes the day value through `health_get(..., resolution="live")` (`body_battery_end`, `steps_total`, `stress_avg`) and carries a `note` ("latest value", "total today", "average today") that the renderer shows in place of the curve. A tile with a curve never takes the day value. Without a live file the values for today stay empty and the sleep block says so (`layouts/render/live.py`). The page does not check the date of the live file.
 
 ### `health_summary_report` + `report_pdf` — Health Summary PDF (v1.7.9.11)
 
@@ -503,6 +505,24 @@ password itself is never persisted, only the on/off preference.
 
 ---
 
+## Empty data (v1.7.9.12)
+
+A tab, sheet, column, curve or list entry appears only if the selected period holds at least one value; 0 is a value,
+`None` and `""` are none. What is left out is named in a line "No data in this period: …" (Excel: a sheet "No data").
+The one rule is `dash_layout.any_value()` / `has_value()`; the plotters and renderers apply it, the specialists and the
+return dicts are unchanged, and the JSON export is not affected.
+
+| Output | What is left out |
+|---|---|
+| `dash_plotter_html`, `_mobile`, `_excel` | tab or sheet of a field; overview columns; all fields empty gives a page (or sheet) with the line only. `ValueError` only when no field is passed (mobile also: only timeseries with values beside empty daily fields) |
+| Heatmap | tab of a metric |
+| Sleep table (HTML and Excel) | column (`SLEEP_COLUMNS`), the date stays |
+| Day view (Sleep, Explorer) | curve with its legend entry (`empty_day_curves()`); without any day: heading and line only |
+| Recovery Context | curve and its axis title; "Day Detail" only if a day has a value; one panel without sleep phases; the left axis stays (empty) while other axes of its panel need it |
+| Explorer | list entry of a field; with fewer fields than lists the other lists select nothing |
+
+The Quality and Feedback columns of the Explorer's Sleep Quality Log are not covered.
+
 ## Variant B (Personal API): what stays empty
 
 *(v1.7.9.7)* The dashboards read the same fields in both variants. In variant B the Personal API does not deliver some series (full table with origin: README.md, section "Personal API (variant B, source code only)"); the specialists below show no value or no line for them. How each dashboard looks with a Personal-only archive has not been checked with real data yet.
@@ -511,7 +531,7 @@ password itself is never persisted, only the on/off preference.
 |---|---|
 | `timeseries_garmin_html-xls_dash` | `stress_series`, `respiration_series`, `body_battery_series`; `heart_rate_series`, `spo2_series` only for days up to 123 days old |
 | `heatmap_garmin_html_dash` | `steps_series`, `stress_series`, `respiration_series`, `body_battery_series`; the other two series as above |
-| `live_tracking_html_dash` | `steps_series`, `stress_series`, `body_battery_series`; `heart_rate_series` as above |
+| `live_tracking_html_dash` | no curve for `steps_series`, `stress_series`, `body_battery_series` (the tiles show day values with a note, v1.7.9.12) |
 | `explorer_garmin-context_html_dash` | intraday `stress`, `respiration` and `body_battery`; `heart_rate` as above |
 | `sleep_recovery_context_dash` | intraday `stress`, `respiration` and `body_battery`; `heart_rate` as above |
 
@@ -595,6 +615,10 @@ Leaf-Node — stdlib + cryptography only, no project-module imports.
 
 | Function | Returns |
 |---|---|
+| `any_value(values)`, `has_value(entry)` | (v1.7.9.12) at least one value that is not `None` or `""`; `has_value` reads `days` or `series` of a field |
+| `get_no_data_note(entries)` | the line "No data in this period: …" (plain text) or `""` |
+| `SLEEP_COLUMNS`, `empty_sleep_columns(rows)` | the columns of the Sleep table and the ones without a value |
+| `DAY_CURVES`, `empty_day_curves(intraday)` | the four curves of the day view and the ones without a value (all of them without days) |
 | `get_metric_meta(field)` | `{"label": str, "unit": str, "color": str}` — or `{}` if unknown |
 | `get_excel_row_color(field)` | Hex color string for Excel row shading |
 | `get_disclaimer()` | Shared disclaimer string (plain text) |
@@ -668,7 +692,7 @@ import); like `dash_autosize.py` they are called by specialists, never by plotte
 |---|---|
 | `dash_intraday.py` | `INTRADAY_FIELDS` (health_map field → key for the four series), `INTRADAY_KEYS`, `intraday_by_date(result)` → `{date: series}`, `build_intraday(raw_by_key, dates)` → `{date: {key: series}}` for the days with at least one non-empty series |
 | `dash_diary.py` *(removable)* | `format_entry`, `format_day` (entries as `{"time", "name", "text"}`, text `label: value unit`, yes/no as `yes`/`no`, time order), `presence_rows` (row "Note" first, then fields by name), `build_payload(broker, base_dir, date_from, date_to)` → `{"days", "rows", "damaged", "unsupported"}`; the broker (`maps/diary_map`) is handed in by the specialist |
-| `render/intraday_block.py` | `build_block(intraday, prefix="sleep", diary=None, include_diary_days=False)` → HTML+JS of the day view (dropdown, chart with four traces, optional diary box); ids and function names carry the prefix (`sleep-explorer`, `sleepUpdateIntraday`, `sleepJumpToDay`, ... or `explorer-...`); `json_for_script(obj)` |
+| `render/intraday_block.py` | `build_block(intraday, prefix="sleep", diary=None, include_diary_days=False, note="")` → HTML+JS of the day view (dropdown, chart with the traces that have values, optional diary box; `note` is shown under the heading; without a day only heading and note, without both an empty string); ids and function names carry the prefix (`sleep-explorer`, `sleepUpdateIntraday`, `sleepJumpToDay`, ... or `explorer-...`); `json_for_script(obj)` |
 
 ### Diary in the dashboards (v1.7.8.1)
 

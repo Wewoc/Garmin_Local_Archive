@@ -54,7 +54,8 @@ PERSONAL API KEY (variant B only)
   nothing; try again when the run has finished.
   In variant B, Sync Garmin and the Daily Sync fetch through the
   Personal API without the steps of the library variant (no connection
-  test, no repair questions, no live fetch, no background timer).
+  test, no repair questions, no background timer). Update Live and
+  the live fetch after a successful run use the Personal API.
   Every run writes its own session log in log/recent/ (a copy in
   log/fail/ after a failed or incomplete run). A second run at the
   same time does nothing and says so.
@@ -500,10 +501,14 @@ Available dashboards (selection):
   Health Analysis     HRV, RHR, SpO2, sleep, Body Battery,
                       stress — with personal reference values
   Timeseries          Intraday data as zoomable time series
-  Heatmap             Six intraday metrics as time-of-day x date grids
+  Heatmap             Up to six intraday metrics as time-of-day x date grids
   Daily Overview      All fields as an Excel table
   Health + Context    Health combined with weather/pollen
   Sleep Dashboard     Sleep phases, HRV trend, quality score
+
+A tab, column or curve without any value in the chosen period is left out.
+A line "No data in this period: ..." names it (in Excel on a sheet
+"No data").
 
 Live Tracking (v1.6.5): today's Body Battery, Heart Rate, Steps and Stress
 plus last night's sleep summary — always current. Not part of the dashboard
@@ -511,8 +516,9 @@ list above; it refreshes automatically after every Daily Sync (not after one
 you stopped), or on demand via the "Update Live" button (next to Daily Sync).
 If Garmin does not answer, the last live data stays and the log says so.
 Takes about 30-60 seconds; progress shown in the log.
-In variant B there is no Update Live and no live snapshot: the page
-shows dashes for today (see PERSONAL_API.md in the repository under src/docs).
+In variant B the snapshot comes through the Personal API: sleep, HRV and
+the heart-rate curve; steps, stress and Body Battery show a day value
+without a curve (see PERSONAL_API.md in the repository under src/docs).
 
 Files tab: Excel overview of all archived days (v).
 
@@ -1381,8 +1387,9 @@ Update Live button
   Tracking dashboard — without running a full Daily Sync. Takes about
   30–60 seconds. Also runs automatically after every Daily Sync that
   was not stopped — use this button to check in between.
-  In variant B this button does not start; it writes one line to the
-  log and the Live Tracking page keeps its dashes.
+  In variant B it fetches through the Personal API; Body Battery,
+  Steps and Stress then show a day value instead of a curve. After a
+  rate limit, a key error or without data the last snapshot stays.
 
 Log: Simple / Log: Detailed
   Toggles the log output level in the GUI. Simple shows only key

@@ -273,9 +273,12 @@ def render(data: dict, output_path: Path, settings: dict) -> None:
     _raw_title = data.get("title", "Garmin Dashboard")
     title      = f"🦄 GARMIN LOCAL ARCHIVE — {_raw_title}"
     subtitle   = data.get("subtitle", "")
-    fields   = [f for f in data.get("fields", []) if f.get("days")]
+    all_fields = data.get("fields", [])
+    fields     = [f for f in all_fields if f.get("days") and layout.has_value(f)]
+    hidden     = [f for f in all_fields if not layout.has_value(f)]
 
-    if not fields:
+    # nothing at all, or only timeseries with values (this plotter shows daily fields)
+    if not fields and (not hidden or len(hidden) < len(all_fields)):
         raise ValueError("render: no fields with data — nothing to render")
 
     # Collect all dates across fields for range dropdown
@@ -334,6 +337,9 @@ window.addEventListener('load', function() {{ applyRange(0); }});
 
     header_html     = layout_html.build_header(title, subtitle)
     disclaimer_html = layout_html.build_disclaimer(disclaimer_text)
+    note = layout.get_no_data_note(hidden)
+    if note:    # a page without any value consists of this line
+        disclaimer_html += layout_html.build_disclaimer(html_escape.escape(note))
     footer_html     = layout_html.build_footer(layout.get_footer(html=True))
     plotly_cdn      = layout_html.get_plotly_script(Path(__file__).parent)
 

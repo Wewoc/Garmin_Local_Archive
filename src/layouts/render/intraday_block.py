@@ -91,10 +91,10 @@ def _diary_js(prefix: str, diary: dict) -> str:
 
 
 def build_block(intraday: dict, prefix: str = "sleep", diary: dict = None,
-                include_diary_days: bool = False) -> str:
+                include_diary_days: bool = False, note: str = "") -> str:
     """
     Build the day view — date dropdown, Plotly chart and (optional) diary of the day.
-    Returns an empty string if there is nothing to show.
+    Without a day to show only the heading and the note remain; an empty string if there is no note either.
 
     Args:
         intraday: {date: {"heart_rate": [...], "stress": [...], "body_battery": [...], "respiration": [...]}}
@@ -102,6 +102,7 @@ def build_block(intraday: dict, prefix: str = "sleep", diary: dict = None,
         prefix:   prefix of every id and function name ("sleep", "explorer").
         diary:    None, or {"days": {date: {"note", "entries": [{"time", "name", "text"}]}},
                   "damaged": n, "unsupported": n}: the diary of the selected day is shown below the chart.
+        note: a line under the heading, e.g. which curves have no value in the period; "" for none.
         include_diary_days: when True the days of the diary are in the dropdown too (a day without
                   intraday data then shows a note instead of the chart); when False only the days of
                   intraday are listed.
@@ -111,8 +112,19 @@ def build_block(intraday: dict, prefix: str = "sleep", diary: dict = None,
     if diary is not None and include_diary_days:
         date_set |= set(diary_days)
     if not date_set:
-        return ""
+        if not note:
+            return ""
+        return f"""
+<div id="{prefix}-explorer" style="background:#fff;margin:0;padding:16px 24px 24px;">
+  <h2 style="font-size:15px;font-weight:600;color:#1a2a3a;margin-bottom:12px;">
+    Intraday Detail
+  </h2>
+  <div style="font-size:11px;color:#888;">{note}</div>
+</div>
+"""
     intraday = intraday or {}
+    # the caller's line about curves without a value (plain text from dash_layout, no user data)
+    note_html = f'\n  <div style="font-size:11px;color:#888;margin-bottom:8px;">{note}</div>' if note else ""
 
     dates = sorted(date_set, reverse=True)  # newest first in dropdown
 
@@ -164,7 +176,7 @@ def build_block(intraday: dict, prefix: str = "sleep", diary: dict = None,
 <div id="{prefix}-explorer" style="background:#fff;margin:0;padding:16px 24px 24px;">
   <h2 style="font-size:15px;font-weight:600;color:#1a2a3a;margin-bottom:12px;">
     Intraday Detail
-  </h2>
+  </h2>{note_html}
   <div style="padding-bottom:12px;">
     <label for="{prefix}-intraday-select"
            style="font-size:13px;margin-right:8px;color:#555;">Date:</label>
@@ -213,7 +225,9 @@ def build_block(intraday: dict, prefix: str = "sleep", diary: dict = None,
          line: {{color: '{COLOR_RESP}', width: 1.5, dash: 'dot'}},
          yaxis: 'y4',
          hovertemplate: '%{{x}}<br>Respiration: %{{y:.1f}} brpm<extra></extra>' }}
-    ];
+    ].filter(function(t) {{    // a series without a value gets no curve and no legend entry
+      return t.y.some(function(v) {{ return v !== null && v !== undefined; }});
+    }});
 
     var layout = {{
       margin:     {{t: 20, b: 60, l: 50, r: 50}},

@@ -130,6 +130,58 @@ def get_excel_row_color(field: str) -> str:
     return EXCEL_ROW_COLORS.get(field, "FFFFFF")
 
 
+def any_value(values) -> bool:
+    """True if at least one value is there. 0 is a value; None and "" are none."""
+    return any(v is not None and v != "" for v in values)
+
+
+def has_value(entry: dict) -> bool:
+    """
+    True if a field of a specialist dict has at least one value in the period: a daily field ("days") or a
+    timeseries ("series"). 0 is a value, None is not. Renderers leave out a tab, sheet or chart without one.
+    """
+    points = entry.get("days") or entry.get("series") or []
+    return any_value(p.get("value") for p in points)
+
+
+def get_no_data_note(entries: list) -> str:
+    """The line that names the left-out fields (plain text, not escaped), or "" when there are none."""
+    labels = [e.get("label") or get_metric_meta(e.get("field", "")).get("label", e.get("field", ""))
+              for e in entries]
+    return f"No data in this period: {', '.join(labels)}" if labels else ""
+
+
+# Columns of the Sleep table behind the date: (label, keys of a row). Order as shown, in HTML and Excel.
+SLEEP_COLUMNS = (
+    ("Sleep Phases", ("deep", "light", "rem", "awake")),
+    ("Duration",     ("duration_h",)),
+    ("Score",        ("score",)),
+    ("Quality",      ("qualifier",)),
+    ("Feedback",     ("feedback",)),
+    ("HRV",          ("hrv",)),
+    ("Body Battery", ("body_battery",)),
+    ("HRV 7d \u00d8", ("hrv_7d_avg",)),
+)
+
+
+def empty_sleep_columns(rows: list) -> list:
+    """The labels of SLEEP_COLUMNS that have no value in any row."""
+    return [label for label, keys in SLEEP_COLUMNS
+            if not any_value(row.get(k) for row in rows for k in keys)]
+
+
+# Curves of the day view (Sleep, Explorer, Recovery Context "Day Detail"): key in a day, name.
+DAY_CURVES = (("heart_rate", "Heart Rate"), ("stress", "Stress"),
+              ("body_battery", "Body Battery"), ("respiration", "Respiration"))
+
+
+def empty_day_curves(intraday: dict) -> list:
+    """Names of the curves without a value on any day of {date: {key: series}}; all of them when there are no days."""
+    days = (intraday or {}).values()
+    return [label for key, label in DAY_CURVES
+            if not any_value(p.get("value") for day in days for p in day.get(key) or [])]
+
+
 def get_disclaimer() -> str:
     return DISCLAIMER
 

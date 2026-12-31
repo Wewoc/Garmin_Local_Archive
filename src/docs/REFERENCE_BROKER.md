@@ -96,7 +96,8 @@ Raises `ValueError` if resolution is not `"daily"`, `"intraday"`, or `"live"`.
 snapshot — `date_from`/`date_to` are ignored, and unlike `"daily"`/`"intraday"`
 (which fall back to each other) it never falls back on a miss. Not every
 field has a live route — fields without one return `fallback=True`, empty
-`values`. Which fields support it and how: see `REFERENCE_GARMIN.md` →
+`values`. `steps_total`, `stress_avg` and `body_battery_end` have one since v1.7.9.12, filled only by a live file of
+variant B. Which fields support it and how: see `REFERENCE_GARMIN.md` →
 "Live route".
 
 Field-level table (which generic field maps to which Garmin-internal key):

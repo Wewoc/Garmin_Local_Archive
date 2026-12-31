@@ -385,6 +385,15 @@ must not be assumed.
 | EQ-94 | v1.7.9.10 | `garmin_writer.py` (`_merge_personal`) | `key == "date" or key in _WHOLE_KEY_ONLY` → `and` / `is` | "date" is not in `_WHOLE_KEY_ONLY`, so with `and` / `is` nothing is skipped any more. The date is no dict, so the field merge below does nothing with it, and the keys of `_WHOLE_KEY_ONLY` are also in `_FIRST_WINS` and therefore never among the winners of the loop. It stops being equivalent if such a key is taken out of `_FIRST_WINS`. |
 | EQ-95 | v1.7.9.10 | `garmin_personal_force.py` (`_restore`) | `restored is True` → `==` / `>=` | `restored` is always a bool. |
 | EQ-96 | v1.7.9.10 | `garmin_personal_finish.py` (`apply_personal`) | `day not in entry_dates and day not in raw_days` → `or` | The additional day is skipped again inside the loop. |
+| EQ-97 | v1.7.9.12 | `app/outputs/sync.py` (`_done`) | `app._sync_stopped is not True` → `!= True` / `< True` | `_sync_stopped` is always a bool. |
+| EQ-98 | v1.7.9.12 | `app/outputs/sync.py` (`_run_personal_sync`) | `succeeded.append(True)` → `append(False)` | Only whether the list is empty counts. |
+| EQ-99 | v1.7.9.12 | `app/outputs/sync.py` (`run_live_fetch`), `app/panel_home.py` (`_on_update_live`) | `route == "B"` → `>=` / `is`; `route == "A"` → `<=` / `is` | `route()` returns only "A", "B" or None, None is handled before, and the literals are interned. |
+| EQ-100 | v1.7.9.12 | `dashboards/live_tracking_html_dash.py` (`_fetch_today`) | `day_values[0]` → `[-1]` | One day is asked for, so the list has one element. |
+| EQ-101 | v1.7.9.12 | `layouts/dash_layout.py` (`any_value`) | `v != ""` → `is not ""` | CPython keeps one empty string. |
+| EQ-102 | v1.7.9.12 | `layouts/dash_plotter_html_mobile.py` (`render`) | `len(hidden) < len(all_fields)` → `!=` / `is not` | `hidden` is a part of `all_fields`, so it is never longer. |
+| EQ-103 | v1.7.9.12 | `layouts/dash_plotter_excel.py` (`_write_sleep_sheet`) | the upper bound of the width list `COL_HRV7D + 1` → `\| 1` / `^ 1` / `+ 2` / `<< 1` | `\| 1` and `^ 1` give the same number; a longer list only sets the default width on columns beyond the sheet. |
+| EQ-104 | v1.7.9.12 | `layouts/render/explorer.py` (`render`) | `sel_idx = -1` → `~1` / `-2` | Any negative index selects no option. |
+| EQ-105 | v1.7.9.12 | `layouts/render/live.py` (`_metric_card`), `layouts/render/sleep.py` (table head) | `key == "steps"` → `is`; `label == "HRV"` → `is` | Both sides are interned string literals. |
 
 EQ-40, EQ-60 and EQ-61 name the functions `_cleanup`, `_replace`, `_write_atomic` and the constant `REPLACE_ATTEMPTS` of the bulk writer, the diary writer and the diary backup, which moved into `atomic_io.py` in v1.7.8.2: those mutants no longer exist in these modules, the cases that carried over are EQ-67 to EQ-70.
 

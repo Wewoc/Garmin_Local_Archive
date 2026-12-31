@@ -1813,8 +1813,8 @@ check("7n der B-Weg ruft _run genau einmal, mit dem Einstieg als Skript",
       len(_sy_runs) == 1 and len(_sy_runs[0].args) == 1 and isinstance(_sy_runs[0].args[0], ast.Constant)
       and _sy_runs[0].args[0].value == "garmin_personal_entry.py")
 _sy_kw = {_k.arg: _k.value for _k in _sy_runs[0].keywords} if _sy_runs else {}
-check("7n der B-Weg übergibt nur enable_stop=True, env_overrides und on_done: " + ", ".join(sorted(_sy_kw)),
-      sorted(_sy_kw) == ["enable_stop", "env_overrides", "on_done"]
+check("7n der B-Weg übergibt nur enable_stop=True, env_overrides, on_success und on_done: " + ", ".join(sorted(_sy_kw)),
+      sorted(_sy_kw) == ["enable_stop", "env_overrides", "on_done", "on_success"]
       and isinstance(_sy_kw["enable_stop"], ast.Constant) and _sy_kw["enable_stop"].value is True)
 _sy_ov = _sy_kw.get("env_overrides")
 check("7n env_overrides leert genau GARMIN_EMAIL und GARMIN_PASSWORD (das Garmin-Konto erreicht den Lauf nicht)",
@@ -1825,7 +1825,14 @@ _sy_apply = _sy_calls(_sy_pb, "apply_base_dir")
 check("7n der Datenordner wird vor dem Start gesetzt (archive_env.apply_base_dir, ein Aufruf, vor _run)",
       len(_sy_apply) == 1 and bool(_sy_runs) and _sy_apply[0].lineno < _sy_runs[0].lineno
       and isinstance(_sy_apply[0].func.value, ast.Name) and _sy_apply[0].func.value.id == "archive_env")
-_sy_forbidden = {"_run_connection_test", "run_live_fetch", "_run_live_fetch", "_timer_stop", "_timer_active", "_panel_timer",
+_sy_done = next((_n for _n in ast.walk(_sy_pb) if isinstance(_n, ast.FunctionDef) and _n.name == "_done"), None)
+_sy_live = [_c for _c in ast.walk(_sy_pb) if isinstance(_c, ast.Call) and isinstance(_c.func, ast.Name) and _c.func.id == "run_live_fetch"]
+_sy_live_if = [_n for _n in ast.walk(_sy_done) if isinstance(_n, ast.If)
+               and any(_c is _x for _x in ast.walk(_n) for _c in _sy_live)] if _sy_done else []
+check("7n der Live-Abruf folgt genau einmal, im Done-Weg, nur nach Erfolg und ohne Stopp",
+      len(_sy_live) == 1 and len(_sy_live_if) == 1
+      and ast.unparse(_sy_live_if[0].test) == "succeeded and app._sync_stopped is not True")
+_sy_forbidden = {"_run_connection_test", "_run_live_fetch", "_timer_stop", "_timer_active", "_panel_timer",
                  "_panel_connection", "QMessageBox", "_check_raw_backfill_popup", "_check_failed_days_popup",
                  "_check_schema_migration", "_check_resting_hr_repair", "_check_device_repair", "_check_prediction_repair",
                  "_check_body_battery_repair",
@@ -1864,10 +1871,15 @@ check("7n Daily Sync entscheidet die Variante vor der Lückenprüfung, der Lück
       len(_ph_dr) == 1 and len(_ph_gap) == 1 and _ph_dr[0].lineno < _ph_gap[0].lineno
       and 'if route == "A" and gap > 7:' in _ph_src
       and "if not self._app._panel_outputs._run_collector(on_done=_on_garmin_done):" in _ph_src)
-_ph_ub = _sy_calls(_ph_u, "blocked") if _ph_u else []
+_ph_ub = _sy_calls(_ph_u, "route") if _ph_u else []
 _ph_ul = _sy_calls(_ph_u, "_log") if _ph_u else []
-check("7n Update Live prüft die Sperre vor der Statuszeile",
+check("7n Update Live entscheidet die Variante vor der Statuszeile (nur A, B meldet sich nach seinen Prüfungen)",
       len(_ph_ub) == 1 and len(_ph_ul) == 1 and _ph_ub[0].lineno < _ph_ul[0].lineno)
+_sy_lf = _sy_funcs["run_live_fetch"]
+_sy_lf_run, _sy_lf_apply = _sy_calls(_sy_lf, "_is_running"), _sy_calls(_sy_lf, "apply_base_dir")
+check("7n run_live_fetch prüft in B auf einen laufenden Lauf, bevor es den Datenordner anwendet",
+      len(_sy_calls(_sy_lf, "route")) == 1 and len(_sy_lf_run) == 1 and len(_sy_lf_apply) == 1
+      and _sy_lf_run[0].lineno < _sy_lf_apply[0].lineno)
 _app_src = (_ROOT / "garmin_app.py").read_text(encoding="utf-8")
 _sa_src = (_ROOT / "garmin_app_standalone.py").read_text(encoding="utf-8")
 check("7n beide _run-Wege mischen env_overrides nach dem Bau der Umgebung (sonst bliebe das Garmin-Konto im Lauf)",

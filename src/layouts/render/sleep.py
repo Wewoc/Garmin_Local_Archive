@@ -125,6 +125,8 @@ def _render_sleep(data: dict, output_path: Path) -> None:
 
     # ── Build table rows ──────────────────────────────────────────────────────
 
+    empty    = layout.empty_sleep_columns(rows)
+    keep     = [label not in empty for label, _ in layout.SLEEP_COLUMNS]
     row_html = ""
     for row in rows:
         date        = html_escape.escape(str(row.get("date", "")))
@@ -147,18 +149,23 @@ def _render_sleep(data: dict, output_path: Path) -> None:
         hrv_7d_color = _hsl_color(hrv_7d, ref_hrv_low, ref_hrv_high, higher_better=True)
         hrv_7d_str = f"{hrv_7d:.1f}" if hrv_7d is not None else "—"
 
+        cells = [    # in the order of layout.SLEEP_COLUMNS
+            f'<td style="padding:6px 10px;min-width:140px;">{_phase_bar(row)}</td>',
+            f'<td style="padding:6px 10px;text-align:center;font-weight:700;color:{dur_color};">{dur_str}</td>',
+            f'<td style="padding:6px 10px;text-align:center;font-weight:700;color:{score_color};">{score_str}</td>',
+            f'<td style="padding:6px 10px;text-align:center;">{_qualifier_badge(row.get("qualifier"))}</td>',
+            f'<td style="padding:6px 10px;">{_feedback_text(row.get("feedback"))}</td>',
+            f'<td style="padding:6px 10px;text-align:center;border-left:2px solid #333;font-weight:700;color:{hrv_color};">{hrv_str}</td>',
+            f'<td style="padding:6px 10px;text-align:center;font-weight:700;color:{bb_color};">{bb_str}</td>',
+            f'<td style="padding:6px 10px;text-align:center;color:{hrv_7d_color};font-size:12px;">{hrv_7d_str}</td>',
+        ]
+        shown_cells = "\n  ".join(c for c, k in zip(cells, keep) if k)
+
         row_html += f"""
 <tr onclick="sleepJumpToDay('{date}')" title="Click to jump to intraday view"
     style="cursor:pointer;">
   <td style="white-space:nowrap;padding:6px 10px;color:#ccc;">{date}</td>
-  <td style="padding:6px 10px;min-width:140px;">{_phase_bar(row)}</td>
-  <td style="padding:6px 10px;text-align:center;font-weight:700;color:{dur_color};">{dur_str}</td>
-  <td style="padding:6px 10px;text-align:center;font-weight:700;color:{score_color};">{score_str}</td>
-  <td style="padding:6px 10px;text-align:center;">{_qualifier_badge(row.get("qualifier"))}</td>
-  <td style="padding:6px 10px;">{_feedback_text(row.get("feedback"))}</td>
-  <td style="padding:6px 10px;text-align:center;border-left:2px solid #333;font-weight:700;color:{hrv_color};">{hrv_str}</td>
-  <td style="padding:6px 10px;text-align:center;font-weight:700;color:{bb_color};">{bb_str}</td>
-  <td style="padding:6px 10px;text-align:center;color:{hrv_7d_color};font-size:12px;">{hrv_7d_str}</td>
+  {shown_cells}
 </tr>"""
 
     # ── Assemble page ─────────────────────────────────────────────────────────
@@ -177,19 +184,19 @@ def _render_sleep(data: dict, output_path: Path) -> None:
 .sleep-table tr:hover           { background:#1a2d40; }
 </style>"""
 
+    heads = "\n  ".join(
+        f'<th style="border-left:2px solid #2d6a9f;">{label}</th>' if label == "HRV" else f"<th>{label}</th>"
+        for (label, _), k in zip(layout.SLEEP_COLUMNS, keep) if k)
+    note  = layout.get_no_data_note([{"label": label} for label in empty])
+    if note:
+        disclaimer_html += layout_html.build_disclaimer(html_escape.escape(note))
+
     html_body = f"""
 <table class="sleep-table">
 <thead>
 <tr>
   <th>Date</th>
-  <th>Sleep Phases</th>
-  <th>Duration</th>
-  <th>Score</th>
-  <th>Quality</th>
-  <th>Feedback</th>
-  <th style="border-left:2px solid #2d6a9f;">HRV</th>
-  <th>Body Battery</th>
-  <th>HRV 7d Ø</th>
+  {heads}
 </tr>
 </thead>
 <tbody>
@@ -240,4 +247,5 @@ def _build_intraday_explorer(intraday: dict, refs: dict, diary: dict = None) -> 
     render/intraday_block.py (shared with the Explorer); with prefix "sleep" its ids and function names
     are the ones this file always had.
     """
-    return intraday_block.build_block(intraday, prefix="sleep", diary=diary)
+    note = layout.get_no_data_note([{"label": label} for label in layout.empty_day_curves(intraday)])
+    return intraday_block.build_block(intraday, prefix="sleep", diary=diary, note=note)

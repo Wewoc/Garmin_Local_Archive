@@ -136,6 +136,10 @@ _FIELD_MAP = {
     "stress_avg": {
         "intraday": None,
         "daily":    ("stress",    "stress_avg"),
+        # live: only the Personal snapshot (variant B) has this name; the stress answer of variant A has none
+        "live_nested": [
+            ("stress", "averageStressLevel"),
+        ],
     },
     "vo2max": {
         "intraday": None,
@@ -390,6 +394,9 @@ _FIELD_MAP = {
     "body_battery_end": {
         "intraday": None,
         "daily":    ("stress", "body_battery_end"),
+        "live_nested": [
+            ("user_summary", "bodyBatteryMostRecentValue"),
+        ],
     },
 
     # -- Stress durations, only in the Garmin export (v1.7.6.1), seconds per day --
@@ -443,6 +450,9 @@ _FIELD_MAP = {
     "steps_total": {
         "intraday": None,
         "daily":    ("day", "steps"),
+        "live_nested": [
+            ("user_summary", "totalSteps"),
+        ],
     },
     "steps_goal": {
         "intraday": None,

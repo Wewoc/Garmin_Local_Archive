@@ -25,7 +25,7 @@ garmin_app.py (GUI)
 | `dash_runner.py` | Discovery, orchestration, plotter registry |
 | `*_dash.py` specialists | Data fetch via brokers, neutral dict assembly |
 | `dash_plotter_*.py` plotters | Rendering only — no data knowledge |
-| `dash_layout.py` | Passive: color tokens, metric metadata, disclaimer, footer |
+| `dash_layout.py` | Passive: color tokens, metric metadata, disclaimer, footer; the one rule for empty data (`any_value`, `has_value`, `empty_sleep_columns`, `empty_day_curves`, the note line, v1.7.9.12) |
 | `dash_layout_html.py` | Passive: HTML CSS, Plotly CDN, template builders |
 | `reference_ranges.py` | Passive: age/sex/fitness reference range calculations |
 | `dash_autosize.py` | Passive: auto-size boundary calculation (v1.6.5.10) — used by all 8 specialists (v1.6.5.11) |
@@ -150,6 +150,8 @@ python tests/test_dashboard.py
 Check and section totals are tracked in `docs/METRICS.md` (`test_dashboard.py`) — not restated here to avoid drift (same convention as `MAINTENANCE_GARMIN.md`).
 
 The shared day view and the diary parts of the pages (shaping, text, presence rows, payload, escaping, the Sleep page unchanged, the Explorer strip) are covered by `tests/test_dash_diary.py` (script test, v1.7.8.1); `build()` of the Sleep and Explorer specialists with a diary is in `test_dashboard.py`.
+
+Empty data (v1.7.9.12): `test_dashboard.py` holds that every plotter and fixed page leaves out what has no value in the period, names it, and keeps a 0 (sections 8 and 15b). The JavaScript of the pages is not executed by any test: after a change to a chart, open a generated page once, also one without HRV and without Body Battery.
 
 | Section | Coverage |
 |---|---|

@@ -1,4 +1,4 @@
-# Garmin Local Archive — Desktop App v1.7.9.11
+# Garmin Local Archive — Desktop App v1.7.9.12
 
 Drei Dokumente:
   QUICKSTART.txt   → first-time setup in a few minutes
@@ -159,7 +159,8 @@ Use one variant per computer account: unzip into its own folder and do not run A
 - **One run at a time:** a second Personal run, or a Force-Refetch commit while a run is going, does nothing and says so (the lock `personal/personal_run.lock`).
 - **Session logs:** every Personal run writes its own log in `log/recent/` (prefix `garmin_personal`, the Force-Refetch `personal_force`); after a failed or incomplete run a copy stays in `log/fail/`.
 - **While a sync or another run is going**, the key mask answers "Another operation is still running; please wait." and does nothing, so a running job is not disturbed.
-- **Update Live, the connection test of variant A, the background timer and the Capability Scan** do not start in variant B; each writes one line to the log. The Live Tracking page therefore has no values for today.
+- **Update Live** fetches last night's sleep, HRV and the heart-rate curve of today through the Personal API, also after a successful Sync Garmin; steps, stress and Body Battery show a day value without a curve.
+- **The connection test of variant A, the background timer and the Capability Scan** do not start in variant B; each writes one line to the log.
 - **The key is personal:** use it only with your own tools and never give it away.
 
 ---
@@ -259,6 +260,7 @@ The panel refreshes automatically after every Sync and Bulk Import.
 
 ## Good to know
 
+- A tab, column or curve without any value in the chosen period is left out; a line on the page names it (v1.7.9.12).
 - HTML dashboards need an internet connection once, to download Plotly (~3 MB). It is cached locally after that.
 - The HTML output of a Custom Dashboard can be encrypted with AES-256 (optional).
 - "Health Summary PDF" (Settings tab, Outputs) makes a printable summary of selected values and periods, in English or German. The PDF is not encrypted and is no medical report.

@@ -162,6 +162,10 @@ def _build_explorer_tab1(daily: dict, diary: dict = None, intraday: dict = None)
     field_options = daily.get("field_options", [])
     series_data   = daily.get("series", {})
     phases        = daily.get("sleep_phases", [])
+    # the lists offer only fields with a value in the period; the page names the others
+    all_options   = field_options
+    field_options = [o for o in all_options if layout.any_value(series_data.get(o["field"], []))]
+    removed       = [o for o in all_options if o not in field_options]
     sleep_scores  = daily.get("sleep_scores", [])
 
     def _to_json(lst):
@@ -341,6 +345,8 @@ def _build_explorer_tab1(daily: dict, diary: dict = None, intraday: dict = None)
     dropdowns_html = ""
     for i in range(4):
         sel_idx = defaults[i] if field_options else 0
+        if removed and i >= n:      # fewer fields left than lists: "none", not the same curve twice
+            sel_idx = -1
         options_html = "\n".join(
             f'<option value="{html_escape.escape(o["field"])}"'
             f'{" selected" if j == sel_idx else ""}>'
@@ -443,6 +449,17 @@ def _build_explorer_tab1(daily: dict, diary: dict = None, intraday: dict = None)
 {_aq_guide}
 </div>
 """
+
+    # bars of a sleep phase without a value leave the chart
+    bar_filter = ""
+    if not all(layout.any_value(p.get(k) for p in phases) for k in ("deep", "light", "rem", "awake")):
+        bar_filter = ("    traces = traces.filter(function(t) { return t.type !== 'bar' || "
+                      "t.y.some(function(v) { return v !== null; }); });\n"
+                      "    if (!traces.some(function(t) { return t.type === 'bar'; })) "
+                      "{ delete layouts.grid; delete layouts.yaxis5; layouts.height = 450; layouts.legend.y = -0.35; }\n")
+    note = layout.get_no_data_note(removed)
+    if note:
+        div_html = f'<div class="disclaimer">{html_escape.escape(note)}</div>\n' + div_html
 
     js = f"""
 // ── Explorer Tab 1 ────────────────────────────────────────────────────────────
@@ -549,7 +566,7 @@ def _build_explorer_tab1(daily: dict, diary: dict = None, intraday: dict = None)
         hovertemplate: '%{{x}}<br>Awake: %{{y:.1f}}%<extra></extra>'}}
     );
 
-    {react_stmt}
+{bar_filter}    {react_stmt}
   }};
 
   explorerUpdatePage1();
@@ -595,7 +612,9 @@ def _render_explorer(data: dict, output_path: Path) -> None:
     intraday = data.get("intraday") or {}
     diary    = data.get("diary")
     tab1_div, tab1_js = _build_explorer_tab1(daily, diary, intraday)
-    day_block = intraday_block.build_block(intraday, prefix="explorer", diary=diary, include_diary_days=True)
+    curve_note = layout.get_no_data_note([{"label": label} for label in layout.empty_day_curves(intraday)])
+    day_block = intraday_block.build_block(intraday, prefix="explorer", diary=diary, include_diary_days=True,
+                                           note=curve_note)
 
     header_html     = layout_html.build_header(title, subtitle)
     disclaimer_html = layout_html.build_disclaimer(layout.get_disclaimer())

@@ -406,10 +406,12 @@ class PanelHome(QWidget):
         """Update Live button handler. Fires fetch_live() in a background
         thread (panel_outputs._run_live_fetch()) — immediate log feedback
         since the fetch itself takes 30-60s."""
-        # Variant B (P6e-2): the status line would contradict the reason line; one line only.
-        if a_only_guard.blocked(self._app, "Update Live"):
+        route = a_only_guard.route(self._app)
+        if route is None:
             return
-        self._app._log("🔄  Updating Live Tracking ...")
+        # Variant B: run_live_fetch writes the status line after its own checks.
+        if route == "A":
+            self._app._log("🔄  Updating Live Tracking ...")
         self._app._panel_outputs._run_live_fetch()
 
     # ── Daily Sync ─────────────────────────────────────────────────────────────

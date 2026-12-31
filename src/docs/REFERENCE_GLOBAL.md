@@ -81,7 +81,7 @@ All modules import via `import garmin_config as cfg`.
 | `PERSONAL_BACKUP_DIR` | `BACKUP_DIR/personal` | Backup of the Personal store — sole owner: `garmin_backup_personal.py` (v1.7.9.5). `PERSONAL_RAW_BACKUP_DIR` (`personal/raw`) and `PERSONAL_SOURCE_BACKUP_DIR` (`personal/source`): month folders and `personal_raw_backup_YYYY-MM.zip` / `personal_source_backup_YYYY-MM.zip`; the counter file `personal_empty_answers.json` as one single copy in `PERSONAL_BACKUP_DIR` itself |
 | `MIGRATION_BACKUP_DIR` | `BACKUP_DIR/migration` | Safety copies of the migration of the mixed archive, `migration_YYYY-MM-DD_HHMMSS.zip` — sole owner: `garmin_migration_snapshot.py` (v1.7.6.3, removable); not mirrored, not deleted by the app |
 | `LIVE_DIR` | `GARMIN_DIR/live` | Live Tracking snapshot dir — sole owner: `garmin_live_fetch.py` (v1.6.5) |
-| `LIVE_FILE` | `LIVE_DIR/live.json` | Single-file snapshot of the current day — no history, replaced by every fetch that got an answer (v1.6.5, v1.7.9.9) |
+| `LIVE_FILE` | `LIVE_DIR/live.json` | Single-file snapshot of the current day — no history, replaced by every fetch that got an answer (v1.6.5, v1.7.9.9); variant B: only with data and without a stop error (v1.7.9.12) |
 | `BULK_DIR` | `GARMIN_DIR/bulk` | Bulk store — data from the Garmin GDPR export, apart from the API store; sole owner: `garmin_bulk_writer.py` (v1.7.6). Layout of the export itself: `REFERENCE_GARMIN_EXPORT.md` |
 | `BULK_RAW_DIR` | `BULK_DIR/raw` | One JSON file per local day with named sections (`garmin_bulk_YYYY-MM-DD.json`) |
 | `BULK_SOURCE_DIR` | `BULK_DIR/source` | The unchanged export files, `<xx>/<sha256>.fit` and, since v1.7.6.1, the JSON files `<xx>/<sha256>.json` |

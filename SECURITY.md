@@ -61,7 +61,7 @@ The optional Personal API path (v1.7.9.x) reaches Garmin through Garmin's offici
 - An optional expiry date is stored with the key; the app warns when it is 7 days away or less
 - The key is never part of the Mirror container or of a backup (both collect named files only, and a test pins this)
 - The key and the token it is exchanged for are registered for log masking: a log line shows a placeholder instead (`[PERSONAL_API_KEY]` for the key). Error texts are fixed texts; they never contain the key, the token, a URL, a response body or the message of a foreign exception
-- The token is exchanged once per run (it is valid for 24 hours) and held in memory only; the access module writes no file
+- The token is exchanged once per run (it is valid for 24 hours) and held in memory only; the access module writes no file. A live fetch in variant B ("Update Live", or after a successful sync) is a run of its own with its own token
 - The key entry of the app takes the key from a password field and empties the field at once; the status line shows only whether a key is stored and its expiry date; a message names the type of an error and never its text. Saving, removing and testing do nothing while a sync runs. If the key store cannot be read, the key is neither removed nor replaced
 - While the Personal access is open, the key is in the memory of the app process (a Python string cannot be wiped), the same as the password in variant A
 
@@ -173,7 +173,7 @@ The Windows builds can update themselves from GitHub Releases (a variant A build
 | Garmin Connect | every sync | login and requests for your own data |
 | Open-Meteo, Brightsky (DWD) | context sync | coordinates, to fetch weather, pollen and air quality |
 | GitHub Releases | update check and self-update | a request for the latest release; the release files are downloaded |
-| Garmin Personal API (`personal.connectapi.garmin.com`) | only when a Personal run is started (variant B: Sync Garmin, the daily sync, the Force-Refetch) | the Personal API key, once per run, to obtain a token; then requests for your own data |
+| Garmin Personal API (`personal.connectapi.garmin.com`) | only when a Personal run is started (variant B: Sync Garmin, the daily sync, the Force-Refetch, Update Live) | the Personal API key, once per run, to obtain a token; then requests for your own data |
 | Anthropic / OpenAI | only with the Chat tab's cloud backend | see [Cloud LLM Chat](#cloud-llm-chat-optional) |
 
 ---

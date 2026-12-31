@@ -191,8 +191,8 @@ def run_collector(panel, *, on_done=None):
 def _run_personal_sync(panel, on_done):
     """Variant B (v1.7.9.7, P6e-2): start the Personal run entry as the sync. Returns True when it was handed to _run.
 
-    None of the variant-A steps run here (connection test, repair and migration questions, live fetch, timer):
-    they belong to the garminconnect access. The data folder is applied first, so that a run inside this process
+    None of the variant-A steps run here (connection test, repair and migration questions, timer):
+    they belong to the garminconnect access. After a successful, not stopped run the live fetch follows (v1.7.9.12). The data folder is applied first, so that a run inside this process
     (the standalone app) sees the saved folder; an empty folder or a failure is one fixed line and nothing starts.
     The Garmin account stays in the settings (hidden in variant B) but is blanked in the environment of the run.
     """
@@ -210,9 +210,14 @@ def _run_personal_sync(panel, on_done):
         app._log(f"✗ Sync Garmin: the data folder could not be applied ({type(e).__name__}). Nothing was started.")
         return False
 
+    succeeded = []                              # filled by on_success: the run ended with exit code 0
+
     def _done():
         try:
             app._panel_archive._refresh_archive_info()
+            # after a failed or stopped run (429, key, locked store) no further request goes out
+            if succeeded and app._sync_stopped is not True:
+                run_live_fetch(panel)
         finally:                                              # the chain must go on even if the refresh fails
             if on_done:
                 on_done()
@@ -220,6 +225,7 @@ def _run_personal_sync(panel, on_done):
     app._run(
         "garmin_personal_entry.py", enable_stop=True,
         env_overrides={"GARMIN_EMAIL": "", "GARMIN_PASSWORD": ""},
+        on_success=lambda: succeeded.append(True),
         on_done=_done,
     )
     return True
@@ -237,22 +243,42 @@ def run_live_fetch(panel):
     """
     app = panel._app
 
-    # Variant B (P6b-2): Live Tracking logs in through garminconnect (variant A only); no thread is started.
-    if a_only_guard.blocked(app, "Update Live"):
+    route = a_only_guard.route(app)
+    if route is None:
         return
+    personal = route == "B"
+
+    # Variant B (v1.7.9.12): the saved data folder is applied here, in the main thread, and never under a
+    # running run (in the standalone app that run lives in this process and reads the same configuration).
+    collected = None
+    if personal:
+        if app._is_running() or app._ctx_running:
+            app._log("✗ Update Live: another operation is still running -- please wait. Nothing was started.")
+            return
+        collected = app._panel_settings._collect_settings()
+        try:
+            archive_env.apply_base_dir(collected.get("base_dir", ""))
+        except ValueError:
+            app._log("✗ Update Live: set the data folder in the settings first. Nothing was started.")
+            return
+        except Exception as e:                                # noqa: BLE001 -- the type only, the text can carry a path
+            app._log(f"✗ Update Live: the data folder could not be applied ({type(e).__name__}). Nothing was started.")
+            return
+        app._log("🔄  Updating Live Tracking ...")
 
     def worker():
         try:
-            s = app._panel_settings._collect_settings()
+            s = collected if personal else app._panel_settings._collect_settings()
             root = frozen_paths.scripts_root()
             frozen_paths.add_to_path(
                 root, "garmin", "dashboards", "layouts", "maps")
 
-            _controller.apply_env({
-                "GARMIN_OUTPUT_DIR":        s.get("base_dir", ""),
-                "GARMIN_REQUEST_DELAY_MIN": str(s.get("request_delay_min") or "5.0"),
-                "GARMIN_REQUEST_DELAY_MAX": str(s.get("request_delay_max") or "20.0"),
-            })
+            if not personal:
+                _controller.apply_env({
+                    "GARMIN_OUTPUT_DIR":        s.get("base_dir", ""),
+                    "GARMIN_REQUEST_DELAY_MIN": str(s.get("request_delay_min") or "5.0"),
+                    "GARMIN_REQUEST_DELAY_MAX": str(s.get("request_delay_max") or "20.0"),
+                })
 
             import importlib
             import garmin_live_fetch

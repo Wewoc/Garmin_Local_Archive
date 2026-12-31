@@ -1869,6 +1869,13 @@ endpoint must not lower the reported ratio for an otherwise fully
 successful fetch.
 | `_write_live(live_data)` | Writes the snapshot to `cfg.LIVE_FILE`. Plain write, no atomic tmp/fsync/replace sequence — `live.json` has no history to protect |
 
+**Variant B (v1.7.9.12):** `fetch_live()` hands over to `_fetch_live_personal(progress)` (no `garminconnect`, no
+`client`, no `state_cb`): `PersonalApi(max_calls=7)` (token, four calls, one token renewal and its repeat) fetches
+`_PERSONAL_ENDPOINTS` for today: `sleep_day`, `heartrate_day`, `hrv_day` and `dailysummaries_v2` (→ `user_summary`,
+`stress`), shaped by `garmin_personal_adapter.build_raw()`. Same return form. `live.json` is written only when at
+least one section has data; a stop error (429, key) or no data leaves the file as it is, byte for byte. A single
+failed call is named in `failed_endpoints`, the others are written. Key and token appear in no file and no log.
+
 ---
 
 ## `garmin_health_map.py`
@@ -1973,7 +1980,7 @@ for the Composite-field-type evaluation (Option A vs. B) that led to
 this choice, and `REFERENCE_BROKER.md`'s field index for the broker-side
 table.
 
-**Live route (v1.6.5):** 16 of the fields above also support `resolution="live"` (reads `garmin_data/live/live.json`, written by `garmin_live_fetch.py`, instead of the archive): `heart_rate_series`, `stress_series`, `spo2_series`, `body_battery_series`, `respiration_series`, `steps_series` (via `live`); `sleep_deep_pct`, `sleep_light_pct`, `sleep_rem_pct`, `sleep_awake_pct` (via `live_pct`); `hrv_last_night`, `sleep_score`, `sleep_score_feedback`, `sleep_score_qualifier`, `sleep_duration` (via `live_nested`). Fields with no live route (`resting_heart_rate`, `spo2_avg`, `body_battery_max`, `stress_avg`, `vo2max`) return `fallback=True`, empty `values`, for `resolution="live"`. Consumer: `dashboards/live_tracking_html_dash.py`.
+**Live route (v1.6.5):** 19 of the fields above also support `resolution="live"` (reads `garmin_data/live/live.json`, written by `garmin_live_fetch.py`, instead of the archive): `heart_rate_series`, `stress_series`, `spo2_series`, `body_battery_series`, `respiration_series`, `steps_series` (via `live`); `sleep_deep_pct`, `sleep_light_pct`, `sleep_rem_pct`, `sleep_awake_pct` (via `live_pct`); `hrv_last_night`, `sleep_score`, `sleep_score_feedback`, `sleep_score_qualifier`, `sleep_duration`, and since v1.7.9.12 `steps_total`, `stress_avg`, `body_battery_end` (via `live_nested`; only a live file of variant B holds these three). Fields with no live route (`resting_heart_rate`, `spo2_avg`, `body_battery_max`, `vo2max`) return `fallback=True`, empty `values`, for `resolution="live"`. Consumer: `dashboards/live_tracking_html_dash.py`.
 
 *(v1.7.1.6)* `sleep_score` (the numeric score itself, distinct from its `_feedback`/`_qualifier` companions) previously had a `live_nested` route (`sleep.dailySleepDTO.sleepScores.overall.value`) and a `daily` route (`sleep.score`) but was missing its own row in both the Registered-fields table above and the live-route count/list — a pre-existing gap, not introduced in v1.6.5. Both closed this session (see `REFERENCE_BROKER.md`'s "Field index" for the added `0–100` unit row; the live-route count above corrected from 15 to 16 and `sleep_score` added to the `live_nested` list).
 
@@ -2059,7 +2066,7 @@ the broker response contract, see `REFERENCE_BROKER.md`.
 | Function | Purpose |
 |---|---|
 | `_run(script_name, ...)` | Starts a script: `garmin_app.py` as a subprocess with `_build_env_dict()` as its environment, `garmin_app_standalone.py` in a thread of its own process after `garmin_app_controller.apply_env()`. The standalone version puts the environment and `garmin_config` back after the run, clears its own stop signal, and starts nothing when a setting cannot be used (v1.7.9.9) |
-| `_sync_stopped` | v1.7.9.9. Mark on the app: the last run with a Stop button was stopped (standalone: or did not start, or ended after a 429). `sync.run_collector()` then starts no live fetch. Set only by `_run()` and `_stop_collector()`; timer runs never touch it |
+| `_sync_stopped` | v1.7.9.9. Mark on the app: the last run with a Stop button was stopped (standalone: or did not start, or ended after a 429). `sync.run_collector()` then starts no live fetch. In variant B the live fetch follows only a run that ended successfully (v1.7.9.12). Set only by `_run()` and `_stop_collector()`; timer runs never touch it |
 | `_check_failed_days_popup(...)` | Yes/No popup "Incomplete records found" (a `PanelArchive` method): counts the `failed` days of the selected range, without the days the catch-up gave up (`_gave_up()`, since v1.7.9.1). Direct read of `quality_log.json` (see "Documented Exceptions") |
 | `_prompt_enc_key(mode)` | Modal encryption key input — `"setup"` or `"recovery"` |
 | `_prompt_token_expired()` | Warning popup for 429 risk on SSO fallback |
@@ -2100,7 +2107,7 @@ The files below belong to the app layer; they are listed here because they carry
 
 | File | Purpose |
 |---|---|
-| `app/a_only_guard.py` | `blocked(app, what) -> bool` and `route(app)`. In variant A `blocked()` is `False` and logs nothing; in B it logs one fixed sentence and returns `True`. `route(app)` returns `"A"` or `"B"` for the two entry points that have a Personal path (Sync Garmin, Force-Refetch); an unknown variant logs one fixed line and returns `None` (callers then do nothing). Six call sites: Sync Garmin, Update Live, the connection test, the start of the background timer (stopping stays possible), the capability scan, Force-Refetch |
+| `app/a_only_guard.py` | `blocked(app, what) -> bool` and `route(app)`. In variant A `blocked()` is `False` and logs nothing; in B it logs one fixed sentence and returns `True`. `route(app)` returns `"A"` or `"B"` for the entry points that have a Personal path (Sync Garmin, Update Live, Force-Refetch); an unknown variant logs one fixed line and returns `None` (callers then do nothing). `blocked()` guards the connection test, the start of the background timer (stopping stays possible) and the capability scan |
 | `app/archive_env.py` | `apply_base_dir(base_dir)`: sets `GARMIN_OUTPUT_DIR` and reloads `garmin_config` so that the process uses the saved data folder; a `ValueError` with a fixed text for anything but a non-empty text. The one helper for the thirteen older places in `app/`, `scheduler/daily_update.py` and `clients/mcp_server.py` (guard 7i); a whole set of variables goes through `garmin_app_controller.apply_env()` (v1.7.9.9) |
 | `app/key_status.py` | The status of the key without Qt: `describe(today=None)` returns the state (`no_key`, `stored`, `expiring`, `expired`, `unreadable`), the date, the days left and a fixed text, and reads the key only through `key_info()`; `expiry_from_choice(choice, today=None)` turns "30 days", "90 days", "180 days", "1 year" or `YYYY-MM-DD` into a date or raises `ValueError` with a fixed text |
 | `app/key_mask.py` | `KeyMask`: the widget of the settings (password field, runtime, buttons Save, Remove, Test connection, status line) with all functions passed in. The field is emptied the moment the key is read from it; "saved" and "removed" are said only after a fresh read of the state; an error shows only the type of the exception. `is_busy` (v1.7.9.7, K5): while it says a sync or the context sync is running, saving, removing and testing do nothing and say so, and `refresh()` does not reload a mask that is ready |

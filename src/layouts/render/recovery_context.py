@@ -17,6 +17,7 @@ Public interface:
     render(data: dict, output_path: Path) -> None
 """
 
+import html as html_escape
 import json
 import sys
 from pathlib import Path
@@ -254,6 +255,32 @@ def _build_tab1(daily: dict) -> tuple[str, str]:
     plot_bgcolor:  '#fafafa'
   }};
 
+  // a curve without a value leaves the chart, and an axis without a curve is not shown
+  traces = traces.filter(function(t) {{
+    return t.y.some(function(v) {{ return v !== null && v !== undefined; }});
+  }});
+  var used = {{}};
+  traces.forEach(function(t) {{ used[t.yaxis] = true; }});
+  // the other axes of the upper panel lie on the left one: it has to exist even without a curve of its own
+  if (!used.y && (used.y2 || used.y3 || used.y4)) {{
+    traces.unshift({{x: dates, y: dates.map(function() {{ return null; }}), type: 'scatter', xaxis: 'x1',
+      yaxis: 'y', showlegend: false, hoverinfo: 'skip'}});
+    layout.yaxis.showticklabels = false;
+    layout.yaxis.showgrid = false;
+  }}
+  // the left axis names only what it shows
+  layout.yaxis.title = [[hrv, 'HRV (ms)'], [bb, 'Body Battery']].filter(function(p) {{
+    return p[0].some(function(v) {{ return v !== null; }});
+  }}).map(function(p) {{ return p[1]; }}).join(' · ');
+  ['2', '3', '4', '5'].forEach(function(n) {{
+    if (!used['y' + n]) layout['yaxis' + n].visible = false;
+  }});
+  if (!used.y5) {{    // no sleep phase at all: one panel instead of two
+    delete layout.grid;
+    layout.height = 450;
+    layout.legend.y = -0.35;    // below the range slider
+  }}
+
   Plotly.newPlot('chart-tab1', traces, layout, {{responsive: true}});
 }})();
 """
@@ -326,6 +353,14 @@ function _makeIntradaySeries(arr, tsKey, valKey) {{
   }};
 }}
 
+function _hasValue(s) {{
+  return s.y.some(function(v) {{ return v !== null && v !== undefined; }});
+}}
+
+function _axisTitle(parts) {{    // only the names of the curves that are there
+  return parts.filter(function(p) {{ return _hasValue(p[0]); }}).map(function(p) {{ return p[1]; }}).join(' · ');
+}}
+
 function updateIntradayChart(selectedDate) {{
   var day = _intradayData[selectedDate];
   if (!day) return;
@@ -337,7 +372,7 @@ function updateIntradayChart(selectedDate) {{
 
   var traces = [];
 
-  if (hr.x.length > 0) traces.push({{
+  if (_hasValue(hr)) traces.push({{
     x: hr.x, y: hr.y, name: {json.dumps(meta_hr.get("label","Heart Rate"))},
     type: 'scatter', mode: 'lines',
     line: {{color: '{meta_hr.get("color","#E85D24")}', width: 2}},
@@ -345,7 +380,7 @@ function updateIntradayChart(selectedDate) {{
     hovertemplate: '%{{x}}<br>HR: %{{y:.0f}} bpm<extra></extra>'
   }});
 
-  if (bb.x.length > 0) traces.push({{
+  if (_hasValue(bb)) traces.push({{
     x: bb.x, y: bb.y, name: {json.dumps(meta_bb.get("label","Body Battery"))},
     type: 'scatter', mode: 'lines',
     line: {{color: '{meta_bb.get("color","#BA7517")}', width: 2}},
@@ -353,7 +388,7 @@ function updateIntradayChart(selectedDate) {{
     hovertemplate: '%{{x}}<br>Body Battery: %{{y:.0f}}<extra></extra>'
   }});
 
-  if (st.x.length > 0) traces.push({{
+  if (_hasValue(st)) traces.push({{
     x: st.x, y: st.y, name: {json.dumps(meta_st.get("label","Stress"))},
     type: 'scatter', mode: 'lines',
     line: {{color: '{meta_st.get("color","#1D9E75")}', width: 2}},
@@ -361,7 +396,7 @@ function updateIntradayChart(selectedDate) {{
     hovertemplate: '%{{x}}<br>Stress: %{{y:.0f}}<extra></extra>'
   }});
 
-  if (resp.x.length > 0) traces.push({{
+  if (_hasValue(resp)) traces.push({{
     x: resp.x, y: resp.y, name: {json.dumps(meta_resp.get("label","Respiration"))},
     type: 'scatter', mode: 'lines',
     line: {{color: '{meta_resp.get("color","#7F77DD")}', width: 2}},
@@ -406,9 +441,9 @@ function updateIntradayChart(selectedDate) {{
     margin: {{t: 20, r: 120, b: 60, l: 60}},
     legend: {{orientation: 'h', y: -0.2}},
     xaxis: {{type: 'date', title: 'Time'}},
-    yaxis:  {{title: 'HR (bpm) · Body Battery (0–100)', range: [0, 110]}},
+    yaxis:  {{title: _axisTitle([[hr, 'HR (bpm)'], [bb, 'Body Battery (0–100)']]), range: [0, 110]}},
     yaxis2: {{
-      title: 'Stress · Respiration',
+      title: _axisTitle([[st, 'Stress'], [resp, 'Respiration']]),
       overlaying: 'y', side: 'right',
       showgrid: false, range: [0, 110]
     }},
@@ -446,9 +481,9 @@ _TAB_DEFINITIONS = [
 ]
 
 
-def _build_tab_buttons() -> str:
+def _build_tab_buttons(tabs: list) -> str:
     buttons = ""
-    for i, (tab_id, label) in enumerate(_TAB_DEFINITIONS):
+    for i, (tab_id, label) in enumerate(tabs):
         active = "active" if i == 0 else ""
         buttons += (
             f'<button class="tab-btn {active}" '
@@ -498,11 +533,30 @@ def _render_recovery_context(data: dict, output_path: Path) -> None:
         disclaimer_text = f"{disclaimer_text} {baseline_note}"
 
     tab1_div, tab1_js = _build_tab1(daily)
-    tab2_div, tab2_js = _build_tab2(intraday)
+    # "Day Detail" only if a day has a series with a value
+    has_day = any(layout.any_value(p.get("value") for p in day.get(key) or [])
+                  for day in intraday.values()
+                  for key in ("heart_rate", "stress", "body_battery", "respiration"))
+    tab2_div, tab2_js = _build_tab2(intraday) if has_day else ("", "")
 
-    tab_buttons  = _build_tab_buttons()
+    tab_buttons  = _build_tab_buttons(_TAB_DEFINITIONS if has_day else _TAB_DEFINITIONS[:1])
+
+    curves = [(layout.get_metric_meta(f).get("label", f), daily.get(k, [])) for k, f in (
+                  ("hrv", "hrv_last_night"), ("body_battery", "body_battery_max"), ("sleep_h", "sleep_duration"),
+                  ("temperature", "temperature_max"), ("pollen", "pollen_birch"))]
+    curves[-1] = ("Pollen", curves[-1][1])     # no entry in METRIC_META; the chart calls it "Pollen" too
+    curves += [(layout.get_metric_meta(f"sleep_{k}_pct").get("label", k),
+                [p.get(k) for p in daily.get("sleep_phases", [])]) for k in ("deep", "light", "rem", "awake")]
+    missing = [{"label": label} for label, values in curves if not layout.any_value(values)]
+    if not has_day:
+        missing.append({"label": "Day Detail"})
+    else:
+        missing += [{"label": f"{label} (Day Detail)"} for label in layout.empty_day_curves(intraday)]
+    note = layout.get_no_data_note(missing)
     header_html  = layout_html.build_header(title, subtitle, layout.get_time_basis_note())
     disclaimer_html = layout_html.build_disclaimer(disclaimer_text)
+    if note:
+        disclaimer_html += layout_html.build_disclaimer(html_escape.escape(note))
     footer_html  = layout_html.build_footer(layout.get_footer(html=True))
     css          = layout_html.get_css()
     plotly_cdn   = layout_html.get_plotly_script(Path(__file__).parent.parent)

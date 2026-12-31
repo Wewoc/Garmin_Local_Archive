@@ -156,11 +156,13 @@ def test_the_body_battery_repair_runs_only_after_yes(monkeypatch, answer):
     assert ("GARMIN_BODY_BATTERY_REPAIR" in env) is answer
 
 
-@pytest.mark.parametrize("variant, threads", [("A", 1), ("B", 0)])
-def test_update_live_starts_nothing_in_variant_b(monkeypatch, variant, threads):
+@pytest.mark.parametrize("variant, threads", [("A", 1), ("B", 1), ("X", 0)])
+def test_update_live_starts_one_thread_in_a_known_variant(monkeypatch, variant, threads):
     import build_variant
+    from app import archive_env
     from app.outputs import sync
     monkeypatch.setattr(build_variant, "BUILD_VARIANT", variant)
+    monkeypatch.setattr(archive_env, "apply_base_dir", lambda text: None)
     started = []
 
     class _Thread:
@@ -172,6 +174,8 @@ def test_update_live_starts_nothing_in_variant_b(monkeypatch, variant, threads):
 
     monkeypatch.setattr(sync.threading, "Thread", _Thread)
     panel = MagicMock()
+    panel._app._is_running.return_value = False
+    panel._app._ctx_running = False
     sync.run_live_fetch(panel)
     assert len(started) == threads
 

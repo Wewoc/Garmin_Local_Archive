@@ -2,6 +2,11 @@
 
 Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v1.7.9.12 — Live data in build B, dashboards without empty tabs
+
+- Build B now has live data: last night, the heart-rate curve and HRV of today, and day values for steps, stress and Body Battery (v1.7.9.12).
+- Dashboards leave out tabs and columns without data in the chosen period and say what is missing (v1.7.9.12).
+
 ## v1.7.9.11 — MCP over stdio, Health Summary PDF
 
 - A client such as Claude Desktop can start the MCP server itself, without a window or a port.

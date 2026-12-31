@@ -97,9 +97,11 @@ INTRADAY = {
 REFS = {"hrv_last_night": (30, 80), "sleep_duration": (7.0, 9.0), "body_battery_max": (50, 100)}
 # Hash of what render/sleep.py produced for INTRADAY before the block was taken out (v1.7.8.1): the old
 # _build_intraday_explorer(INTRADAY, REFS).
-SLEEP_BLOCK_BEFORE = "81754f026cc51e201847c983cc36b2caace1308e4b5263797157780e43389fbd"
+# v1.7.9.12: re-pinned on purpose, the only change is the filter that drops a series without a value.
+SLEEP_BLOCK_BEFORE = "a97ab6623669900da3e5f47296aa317119ebbb660a2c2c98e82c637a4bdfefeb"
 # Hash of the page (without the Plotly bundle) that render/explorer.py produced for EXPLORER_DAILY before v1.7.8.1.
-EXPLORER_PAGE_BEFORE = "7926b39d0a49a95ff8269d488d420494e93377b90a2c7b5f9543547c34c5798a"
+# v1.7.9.12: re-pinned on purpose, the only change is the note block of a period without any day curve.
+EXPLORER_PAGE_BEFORE = "7f3c6e9b56489f7ca9e8e7039e68a703250eed05b4cd05d44eeda241049c338a"
 
 EXPLORER_DAILY = {
     "dates": ["2026-11-10", "2026-11-11"],

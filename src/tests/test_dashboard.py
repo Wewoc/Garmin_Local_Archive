@@ -561,6 +561,200 @@ except ValueError:
     check("xlsx render empty fields raises ValueError", True)
 
 
+# ── v1.7.9.12: a tab or sheet only for a field with at least one value ───────
+import dash_plotter_html_mobile as _nv_mobile
+import dash_plotter_excel as _nv_excel
+from openpyxl import load_workbook as _nv_load
+
+_nv_day = lambda *vals: [{"date": f"2026-07-0{i + 1}", "value": v} for i, v in enumerate(vals)]
+_nv_empty = {"field": "vo2max", "label": "Empty <one>", "unit": "x", "days": _nv_day(None, None)}
+_nv_zero  = {"field": "stress_avg", "label": "Zero Field", "unit": "x", "days": _nv_day(0, None)}
+_nv_none  = {"field": "spo2_series", "series": None}
+_nv_data  = {"title": "t", "subtitle": "", "fields": [_nv_empty, _nv_zero, _nv_none]}
+_nv_allempty = {"title": "t", "subtitle": "", "fields": [_nv_empty]}
+
+check("has_value: 0 is a value, None, an empty list and a missing key are none",
+      [plotter_html.layout.has_value(e) for e in (_nv_zero, _nv_empty, _nv_none, {"days": []}, {})]
+      == [True, False, False, False, False])
+
+for _nv_name, _nv_mod in (("html", plotter_html), ("mobile", _nv_mobile)):
+    _nv_out = _TMPDIR / f"nv_{_nv_name}.html"
+    _nv_mod.render(_nv_data, _nv_out, {})
+    _nv_text = _nv_out.read_text(encoding="utf-8")
+    check(f"{_nv_name}: only the field with a value gets a chart, the zero stays",
+          "plot-stress_avg" in _nv_text and "plot-vo2max" not in _nv_text and "plot-spo2_series" not in _nv_text)
+    check(f"{_nv_name}: the left-out fields are named, escaped",
+          "No data in this period: Empty &lt;one&gt;, " in _nv_text)
+    _nv_mod.render(_nv_allempty, _nv_out, {})
+    _nv_text = _nv_out.read_text(encoding="utf-8")
+    check(f"{_nv_name}: no field with a value -> a page with the note, no error",
+          "No data in this period: Empty &lt;one&gt;" in _nv_text and "plot-vo2max" not in _nv_text)
+    _nv_mod.render({"title": "t", "subtitle": "", "fields": [_nv_zero]}, _nv_out, {})
+    check(f"{_nv_name}: nothing left out -> no note",
+          "No data in this period" not in _nv_out.read_text(encoding="utf-8"))
+
+_nv_xlsx = _TMPDIR / "nv.xlsx"
+_nv_excel.render(_nv_data, _nv_xlsx, {})
+_nv_wb = _nv_load(_nv_xlsx)
+check("excel: sheets for the field with a value only, then the note sheet",
+      len(_nv_wb.sheetnames) == 3 and _nv_wb.sheetnames[-1] == "No data"
+      and _nv_wb["No data"].cell(1, 1).value.startswith("No data in this period: Empty <one>, "))
+_nv_excel.render(_nv_allempty, _nv_xlsx, {})
+check("excel: no field with a value -> the note sheet alone",
+      _nv_load(_nv_xlsx).sheetnames == ["No data"])
+
+_nv_series = {"field": "heart_rate_series", "series": [{"ts": "2026-07-01T00:00:00", "value": 60}]}
+for _nv_name, _nv_fields in (("no field at all", []), ("a timeseries with values beside an empty daily field",
+                                                       [_nv_series, _nv_empty])):
+    try:
+        _nv_mobile.render({"title": "t", "subtitle": "", "fields": _nv_fields}, _TMPDIR / "nv_none.html", {})
+        check(f"mobile: {_nv_name} raises ValueError", False)
+    except ValueError:
+        check(f"mobile: {_nv_name} raises ValueError", True)
+
+# ── v1.7.9.12: the fixed pages leave out what has no value ───────────────────
+import sys as _fx_sys
+_fx_sys.path.insert(0, str(_ROOT / "layouts"))
+from render import heatmap as _fx_heat, sleep as _fx_sleep, explorer as _fx_expl, recovery_context as _fx_rec
+
+_fx_out = _TMPDIR / "fx.html"
+_fx_hm = {"title": "t", "metrics": {
+    "steps":  {"dates": ["2026-07-01"], "hours": list(range(24)), "matrix": [[0] + [None] * 23]},
+    "stress": {"dates": ["2026-07-01"], "hours": list(range(24)), "matrix": [[None] * 24]}}}
+_fx_heat.render(_fx_hm, _fx_out)
+_fx_t = _fx_out.read_text(encoding="utf-8")
+check("heatmap: a tab only for the metric with a value (a zero is one), shown first, the others named",
+      'id="chart-steps" style="display:block;"' in _fx_t and 'id="chart-stress"' not in _fx_t
+      and 'id="chart-heart_rate"' not in _fx_t
+      and "No data in this period: Heart Rate, Stress, Body Battery, SpO2, Respiration" in _fx_t)
+_fx_heat.render({"title": "t", "metrics": {}}, _fx_out)
+check("heatmap: nothing at all -> a page with the note", "No data in this period: Heart Rate, Steps" in
+      _fx_out.read_text(encoding="utf-8"))
+
+_fx_row = {"date": "2026-07-01", "duration_h": 7.0, "score": 0, "qualifier": None, "feedback": "", "hrv": None,
+           "body_battery": 50, "hrv_7d_avg": None, "deep": None, "light": None, "rem": None, "awake": None}
+_fx_sleep.render({"title": "t", "rows": [_fx_row], "refs": {}}, _fx_out)
+_fx_t = _fx_out.read_text(encoding="utf-8")
+_fx_head = _fx_t[_fx_t.index("<thead>"):_fx_t.index("</thead>")]
+_fx_body = _fx_t[_fx_t.index("<tbody>"):_fx_t.index("</tbody>")]
+check("sleep table: only the columns with a value, head and cells alike",
+      [w for w in ("Sleep Phases", "Duration", "Score", "Quality", "Feedback", "HRV", "Body Battery")
+       if w in _fx_head] == ["Duration", "Score", "Body Battery"] and _fx_body.count("<td") == 4)
+check("sleep table: the left-out columns are named",
+      "No data in this period: Sleep Phases, Quality, Feedback, HRV, HRV 7d" in _fx_t)
+
+_fx_xlsx = _TMPDIR / "fx.xlsx"
+_nv_excel.render({"layout": "sleep", "title": "Sleep", "rows": [_fx_row], "refs": {}}, _fx_xlsx, {})
+_fx_wb = _nv_load(_fx_xlsx)
+_fx_ws = _fx_wb["Sleep"]
+check("sleep excel: the same columns, values under their heads, widths moved along",
+      [c.value for c in _fx_ws[1]] == ["Date", "Duration", "Score", "Body Battery"]
+      and [c.value for c in _fx_ws[2]] == ["2026-07-01", 7, 0, 50]
+      and _fx_ws.column_dimensions["B"].width == 9 and not _fx_ws.merged_cells.ranges
+      and _fx_wb.sheetnames == ["Sleep", "No data"])
+_fx_full = dict(_fx_row, qualifier="GOOD", feedback="POSITIVE_DEEP", hrv=40, hrv_7d_avg=41.0,
+                deep=20, light=50, rem=25, awake=5)
+_nv_excel.render({"layout": "sleep", "title": "Sleep", "rows": [_fx_full], "refs": {}}, _fx_xlsx, {})
+_fx_wb = _nv_load(_fx_xlsx)
+_fx_ws = _fx_wb["Sleep"]
+check("sleep excel: with every value all columns stay, the phase head is merged, no note sheet",
+      _fx_ws.max_column == 28 and [str(r) for r in _fx_ws.merged_cells.ranges] == ["B1:U1"]
+      and _fx_wb.sheetnames == ["Sleep"])
+
+_fx_hrv7 = dict(_fx_row, hrv_7d_avg=41.0)          # the last column stays while others in front of it leave
+_nv_excel.render({"layout": "sleep", "title": "Sleep", "rows": [_fx_full], "refs": {}}, _fx_xlsx, {})
+_fx_ws = _nv_load(_fx_xlsx)["Sleep"]
+_fx_widths = {c.value: _fx_ws.column_dimensions[c.column_letter].width for c in _fx_ws[1] if c.value}
+_nv_excel.render({"layout": "sleep", "title": "Sleep", "rows": [_fx_hrv7], "refs": {}}, _fx_xlsx, {})
+_fx_wb = _nv_load(_fx_xlsx)
+_fx_ws = _fx_wb["Sleep"]
+check("sleep excel: every column that stays keeps its width, the last one too",
+      [c.value for c in _fx_ws[1]] == ["Date", "Duration", "Score", "Body Battery", "HRV 7d Ø"]
+      and [_fx_ws.column_dimensions[c.column_letter].width for c in _fx_ws[1]]
+      == [_fx_widths[c.value] for c in _fx_ws[1]])
+check("excel note sheet: one wide wrapped cell",
+      _fx_wb["No data"].column_dimensions["A"].width == 100 and _fx_wb["No data"]["A1"].alignment.wrap_text is True)
+
+_nv_excel.render({"title": "Ov", "columns": [{"field": "a", "label": "A"}, {"field": "b", "label": "B"}],
+                  "rows": [{"date": "2026-07-01", "values": {"a": 0, "b": None}}]}, _fx_xlsx, {})
+_fx_wb = _nv_load(_fx_xlsx)
+check("overview excel: a column without a value is gone and named",
+      [c.value for c in _fx_wb["Ov"][1]] == ["Date", "A"]
+      and _fx_wb["No data"].cell(1, 1).value == "No data in this period: B")
+
+_fx_daily = {"dates": ["2026-07-01"],
+             "field_options": [{"field": "hrv_last_night", "label": "HRV", "unit": "ms"},
+                               {"field": "sleep_score", "label": "Score field", "unit": ""}],
+             "series": {"hrv_last_night": [50], "sleep_score": [None]},
+             "sleep_phases": [{"date": "2026-07-01", "deep": None, "light": None, "rem": None, "awake": None}],
+             "sleep_scores": []}
+_fx_expl.render({"title": "t", "daily": _fx_daily}, _fx_out)
+_fx_t = _fx_out.read_text(encoding="utf-8")
+check("explorer: the lists offer only the field with a value, the other is named, empty phase bars are filtered",
+      'value="hrv_last_night"' in _fx_t and 'value="sleep_score"' not in _fx_t
+      and "No data in this period: Score field" in _fx_t and "t.type !== 'bar'" in _fx_t
+      and _fx_t.count('value="hrv_last_night" selected') == 1)
+
+_fx_rd = {"title": "t", "daily": {"dates": ["2026-07-01"], "hrv": [50], "body_battery": [None], "sleep_h": [None],
+                                  "temperature": [None], "pollen": [None], "sleep_phases": [{}]},
+          "intraday": {"2026-07-01": {"heart_rate": None, "stress": [{"ts": "x", "value": None}]}}}
+_fx_rec.render(_fx_rd, _fx_out)
+_fx_t = _fx_out.read_text(encoding="utf-8")
+check("recovery: the left axis is kept for the others when it has no curve of its own",
+      "!used.y && (used.y2 || used.y3 || used.y4)" in _fx_t and "layout.yaxis.showticklabels = false;" in _fx_t)
+check("recovery: no day detail tab without a value, the empty curves are named",
+      "btn-chart-tab2" not in _fx_t and "updateIntradayChart" not in _fx_t and "btn-chart-tab1" in _fx_t
+      and "No data in this period: Body Battery, " in _fx_t and ", Pollen, " in _fx_t and "Day Detail" in _fx_t)
+_fx_days = {"2026-07-01": {"heart_rate": [{"ts": "x", "value": 0}], "stress": [{"ts": "x", "value": None}]},
+            "2026-07-02": {"respiration": [{"ts": "x", "value": 12}]}}
+check("day view: a curve without a value on any day is named, a curve of one day is not (0 is a value)",
+      _fx_sleep.layout.empty_day_curves(_fx_days) == ["Stress", "Body Battery"]
+      and _fx_sleep.layout.empty_day_curves({}) == ["Heart Rate", "Stress", "Body Battery", "Respiration"])
+for _fx_name, _fx_render, _fx_data in (
+        ("sleep", _fx_sleep.render, {"title": "t", "rows": [_fx_full], "refs": {}, "intraday": {}}),
+        ("explorer", _fx_expl.render, {"title": "t", "daily": _fx_daily, "intraday": {}})):
+    _fx_render(_fx_data, _fx_out)
+    _fx_t = _fx_out.read_text(encoding="utf-8")
+    check(f"{_fx_name}: a period without any day curve says so, without a date list or a chart",
+          "Intraday Detail" in _fx_t and "No data in this period: Heart Rate, Stress, Body Battery, Respiration</div>"
+          in _fx_t and "-intraday-select" not in _fx_t and "-intraday-chart" not in _fx_t)
+_fx_sleep.render({"title": "t", "rows": [_fx_full], "refs": {}}, _fx_out)
+_fx_t = _fx_out.read_text(encoding="utf-8")
+_fx_head = _fx_t[_fx_t.index("<thead>"):_fx_t.index("</thead>")]
+check("sleep table: the divider sits on the HRV head only",
+      '<th style="border-left:2px solid #2d6a9f;">HRV</th>' in _fx_head and _fx_head.count("border-left") == 1)
+
+_fx_few = {"dates": ["2026-07-01"], "sleep_phases": [], "sleep_scores": [],
+           "field_options": [{"field": f, "label": f, "unit": ""} for f in ("first", "second", "gone")],
+           "series": {"first": [1], "second": [2], "gone": [None]}}
+_fx_expl.render({"title": "t", "daily": _fx_few}, _fx_out)
+_fx_t = _fx_out.read_text(encoding="utf-8")
+check("explorer: two fields for four lists -> lists 1 and 2 take them, 3 and 4 select nothing",
+      [_fx_t.count(f'value="{f}" selected') for f in ("first", "second")] == [1, 1])
+
+_fx_all = {"dates": ["2026-07-01"], "hrv": [50], "body_battery": [60], "sleep_h": [7], "temperature": [20],
+           "pollen": [3], "sleep_phases": [{"date": "2026-07-01", "deep": 20, "light": 50, "rem": 25, "awake": 5}]}
+_fx_temp = _fx_rec.layout.get_metric_meta("temperature_max").get("label", "temperature")
+for _fx_key, _fx_label in (("pollen", "Pollen"), ("temperature", _fx_temp)):
+    _fx_rec.render({"title": "t", "daily": dict(_fx_all, **{_fx_key: [None]}), "intraday": {}}, _fx_out)
+    _fx_names = _fx_out.read_text(encoding="utf-8").split("No data in this period: ")[1].split("<")[0]
+    check(f"recovery: only the empty curve is named ({_fx_key})", _fx_names == f"{_fx_label}, Day Detail")   # no days: the tab is named too
+
+for _fx_name, _fx_render, _fx_data in (
+        ("sleep", _fx_sleep.render, {"title": "t", "rows": [_fx_full], "refs": {}, "intraday": _fx_days}),
+        ("explorer", _fx_expl.render, {"title": "t", "daily": _fx_daily, "intraday": _fx_days})):
+    _fx_render(_fx_data, _fx_out)
+    check(f"{_fx_name}: the day view names its missing curves",
+          "No data in this period: Stress, Body Battery</div>" in _fx_out.read_text(encoding="utf-8"))
+_fx_rd["intraday"]["2026-07-01"]["heart_rate"] = [{"ts": "2026-07-01T01:00:00", "value": 60}]
+_fx_rec.render(_fx_rd, _fx_out)
+_fx_t = _fx_out.read_text(encoding="utf-8")
+check("recovery: one value in a day brings the tab back", "btn-chart-tab2" in _fx_t)
+check("recovery: the empty curves of the day view are named, the one with a value is not",
+      _fx_t.count("(Day Detail)") == 3 and "Heart Rate (Day Detail)" not in _fx_t)
+check("recovery: the axis titles are built from the curves that are there",
+      "title: 'HR (bpm)" not in _fx_t and "title: 'Stress \u00b7" not in _fx_t and "_axisTitle([[hr, " in _fx_t)
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  9. dash_plotter_json — render()
 # ══════════════════════════════════════════════════════════════════════════════
@@ -882,6 +1076,11 @@ _ctx_pollen_dir.mkdir(parents=True, exist_ok=True)
     }}), encoding="utf-8"
 )
 importlib.reload(cfg)
+# v1.7.9.12: the maps read the summary folders; a field without a value gets no tab, so give them values.
+for _ctx_sum, _ctx_raw, _ctx_name in ((cfg.CONTEXT_WEATHER_SUMMARY_DIR, _ctx_weather_dir, f"weather_{_TEST_DATE}.json"),
+                                      (cfg.CONTEXT_POLLEN_SUMMARY_DIR, _ctx_pollen_dir, f"pollen_{_TEST_DATE}.json")):
+    _ctx_sum.mkdir(parents=True, exist_ok=True)
+    (_ctx_sum / _ctx_name).write_bytes((_ctx_raw / _ctx_name).read_bytes())
 
 _ctx_spec = importlib.util.spec_from_file_location(
     "health_context_dash",
@@ -1362,6 +1561,20 @@ check("broker live: field without live descriptor → fallback = True",
 check("broker live: field without live descriptor → empty values",
       _bc_live_none["values"] == [])
 
+# v1.7.9.12: the day values of the tiles. Variant B's snapshot has these names, variant A's has not.
+_DAY_TILE_FIELDS = ("steps_total", "stress_avg", "body_battery_end")
+cfg.LIVE_FILE.write_text(json.dumps({"date": _TEST_DATE, "stress": {"avgStressLevel": 33},
+                                     "steps": [{"startGMT": "x", "steps": 5}]}), encoding="utf-8")
+check("broker live day values: a variant-A snapshot gives none of the three (tiles stay as before)",
+      all(garmin_health_map.get(f, _TEST_DATE, _TEST_DATE, resolution="live")["fallback"] for f in _DAY_TILE_FIELDS))
+cfg.LIVE_FILE.write_text(json.dumps({"date": _TEST_DATE, "stress": {"averageStressLevel": 0},
+                                     "user_summary": {"totalSteps": 4321, "bodyBatteryMostRecentValue": 58}}),
+                         encoding="utf-8")
+check("broker live day values: a variant-B snapshot gives all three, a zero is a value",
+      [garmin_health_map.get(f, _TEST_DATE, _TEST_DATE, resolution="live")["values"][0]["value"]
+       for f in _DAY_TILE_FIELDS] == [4321, 0, 58])
+cfg.LIVE_FILE.write_text(json.dumps(_LIVE_SNAPSHOT), encoding="utf-8")
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  15b. layouts/render/live.py — Live Tracking renderer
@@ -1408,6 +1621,11 @@ _LIVE_RENDER_DATA = {
 
 _live_out = _TMPDIR / "live_tracking_test.html"
 live_render.render(_LIVE_RENDER_DATA, _live_out)
+
+_live_cards = {k: live_render._metric_card(k, _LIVE_RENDER_DATA["today"][k]) for k in ("body_battery", "steps", "stress")}
+check("live cards: steps are drawn as bars, body battery and stress as a line",
+      [("<rect" in _live_cards[k], "<polyline" in _live_cards[k]) for k in ("body_battery", "steps", "stress")]
+      == [(False, True), (True, False), (False, True)])
 check("live render: file created",        _live_out.exists())
 _live_html = _live_out.read_text(encoding="utf-8")
 
@@ -1438,6 +1656,17 @@ live_render.render(_live_data_archive, _live_out2)
 _live_html2 = _live_out2.read_text(encoding="utf-8")
 check("live render: archive note shown when source=archive",
       "No live snapshot for last night yet" in _live_html2)
+
+# v1.7.9.12: a day value without a curve carries a note instead of the dashed line
+_live_data_note = dict(_LIVE_RENDER_DATA)
+_live_data_note["today"] = dict(_LIVE_RENDER_DATA["today"])
+_live_data_note["today"]["stress"] = {"current": 0, "series": [], "note": "average <today>"}
+_live_out3 = _TMPDIR / "live_tracking_note_test.html"
+live_render.render(_live_data_note, _live_out3)
+_live_html3 = _live_out3.read_text(encoding="utf-8")
+check("live render: the note is shown escaped, a zero is shown, no dashed placeholder",
+      "average &lt;today&gt;" in _live_html3 and ">0<" in _live_html3 and "stroke-dasharray" not in _live_html3)
+check("live render: without a note there is no note text", "average" not in _live_html)
 
 # missing today/last_night raises ValueError
 try:

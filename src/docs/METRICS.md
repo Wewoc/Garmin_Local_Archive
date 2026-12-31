@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-30 23:37 UTC · Version: 1.7.9.11
+Generated: 2026-12-31 16:37 UTC · Version: 1.7.9.12
 
 ## Test Counts
 
@@ -60,7 +60,7 @@ Generated: 2026-12-30 23:37 UTC · Version: 1.7.9.11
 | test_prop_personal_rules.py | 18 | 18 | 0 |
 | test_prop_personal_store.py | 13 | 13 | 0 |
 | test_api.py | 140 | 140 | 0 |
-| test_live_fetch.py | 50 | 50 | 0 |
+| test_live_fetch.py | 70 | 70 | 0 |
 | test_silo_check.py | 117 | 117 | 0 |
 | test_silo_repair.py | 137 | 137 | 0 |
 | test_repair_resting_hr.py | 60 | 60 | 0 |
@@ -80,7 +80,7 @@ Generated: 2026-12-30 23:37 UTC · Version: 1.7.9.11
 | test_dash_diary.py | 73 | 73 | 0 |
 | test_mcp_diary.py | 159 | 159 | 0 |
 | test_local_context.py | 375 | 375 | 0 |
-| test_dashboard.py | 515 | 515 | 0 |
+| test_dashboard.py | 557 | 557 | 0 |
 | test_broker.py | 375 | 375 | 0 |
 | test_mcp.py | 467 | 467 | 0 |
 | test_mcp_stdio.py | 34 | 34 | 0 |
@@ -88,15 +88,15 @@ Generated: 2026-12-30 23:37 UTC · Version: 1.7.9.11
 | test_export.py | 45 | 45 | 0 |
 | test_app_logic.py | 297 | 297 | 0 |
 | test_updater.py | 97 | 97 | 0 |
-| test_qt_app.py | 606 | 606 | 0 |
+| test_qt_app.py | 605 | 605 | 0 |
 | test_home_isolated.py | 6 | 6 | 0 |
 | test_key_mask.py | 92 | 92 | 0 |
 | test_key_mask_wiring.py | 28 | 28 | 0 |
-| test_personal_sync.py | 40 | 40 | 0 |
+| test_personal_sync.py | 51 | 51 | 0 |
 | test_force_refetch_personal.py | 37 | 37 | 0 |
 | test_gaps_archive.py | 32 | 32 | 0 |
-| test_gaps_access.py | 24 | 24 | 0 |
-| test_gaps_build.py | 12 | 12 | 0 |
+| test_gaps_access.py | 25 | 25 | 0 |
+| test_gaps_build.py | 13 | 13 | 0 |
 | test_diary_panel.py | 481 | 481 | 0 |
 | test_cloud_llm.py | 53 | 53 | 0 |
 | test_mcp_tool_chat.py | 12 | 12 | 0 |
@@ -105,8 +105,8 @@ Generated: 2026-12-30 23:37 UTC · Version: 1.7.9.11
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
 | test_health_summary.py | 164 | 164 | 0 |
-| test_static.py | 291 | 291 | 0 |
-| **Total** | **15050** | **15050** | **0** |
+| test_static.py | 293 | 293 | 0 |
+| **Total** | **15126** | **15126** | **0** |
 
 ## Modules
 
@@ -114,5 +114,5 @@ Total: 224 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 
 ## Dead Code (Vulture)
 
-Scanned: 2026-12-30 23:12 UTC · Findings: 0 · Whitelisted: 94
+Scanned: 2026-12-31 16:05 UTC · Findings: 0 · Whitelisted: 95
 

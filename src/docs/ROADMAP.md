@@ -6,7 +6,7 @@
 
 ---
 
-**Currently stable — v1.7.9.11**
+**Currently stable — v1.7.9.12**
 
 ---
 
@@ -15,45 +15,23 @@
 An optional second access path through Garmin's official Personal API. Every
 step is its own release; the order below is the build order.
 
-### v1.7.9.12 — Variant B finishing touches: live data (investigation first) and dashboards without empty tabs
-
-Variant B has no live snapshot today: the "Update Live" button starts nothing and
-the Live Tracking page has no data for the current day. This step first
-investigates what the Personal API delivers for the current day and which of the
-live fields it covers. Whether and how a live path is built is decided after that
-finding and written down before anything is built. The options are a path of its
-own for the live snapshot, a reduced snapshot, or no path with a documented
-limit. Tests and a mutation round for whatever is built belong to this step.
-
-A second, cosmetic part: a tab, a column or a curve in a dashboard appears only
-if the archive holds at least one value for it. Until then a day-based field
-without any value still gets an empty tab, and the heatmap always shows all six
-of its tabs. The rule moves into one shared helper that the HTML, Excel and
-mobile output use, and a short note on each page says what is not shown. In
-variant A the output changes only where a field is missing for the whole period.
-The tests of the dashboards are adjusted with it.
-
-*Pre-condition: v1.7.9.11.*
-
----
-
 ### v1.7.9.13 — Magnitude connector for MCP
 
 Besides Cloud (OpenAI and Anthrooic) and Ollama, the MCP server gets a connector for Magnitude (local
 inference). This is the last step of the line.
 
-*Pre-condition: v1.7.9.12.*
+*Pre-condition: v1.7.9.12 (done).*
 
 ---
 
 **Not in this line:** a combined build with both
 access paths, and a Personal API path for the steps backfill, race-prediction
-catch-up and capability scan (the live fetch is v1.7.9.12).
+catch-up and capability scan.
 
 **Open from the Health Summary PDF (not scheduled):** preselect all four periods in the dialog (year, quarters,
 months, weeks; today only year and months are ticked); optionally put diary entries into the report, off by default.
 
-**Candidates (not scheduled):** a hint in the dashboards themselves for the metrics that variant B does not deliver (today the README, the user guide and the settings say it); the display of the source that wins a day (`day_winners()`), which has a use only with two sources in one archive. The day label for steps treats a skeleton array
+**Candidates (not scheduled):** a reason in the dashboards for the metrics that variant B does not deliver (the pages name what has no data, not why); the tooltip of "Update Live" and the message after a failed live fetch worded for variant B; a date check of the live file (yesterday's values can show as today's); the Explorer's Sleep Quality Log keeps an empty Feedback column; the display of the source that wins a day (`day_winners()`), which has a use only with two sources in one archive. The day label for steps treats a skeleton array
 as data; the steps backfill has no age window. Both are pinned by tests first,
 changed only as their own step. A repair for damaged Personal day files (the
 check reports them since v1.7.9.5; built only when a real run shows one). Two more: a retry window for a second access

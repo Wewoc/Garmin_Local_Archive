@@ -16,6 +16,10 @@ Responsibilities:
     own auth path, no own 429 handling)
   - Write the result to cfg.LIVE_FILE
 
+Variant B (v1.7.9.12): the same snapshot file from the official Personal API, with sleep, heart rate,
+HRV and the day values of today (_fetch_live_personal). No login, no stop event, no indicators; one token
+exchange and four calls. A stop error (key, 429, budget) writes nothing.
+
 Explicitly out of scope (Headless Invariant / Silo separation):
   - No archive write access (raw/, summary/, source/)
   - No quality_log.json contact
@@ -39,6 +43,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import build_variant
 import garmin_api
 import garmin_api_capability as capability
 import garmin_config as cfg
@@ -86,6 +91,17 @@ _ENDPOINTS = [
 ]
 
 
+# Variant B: (endpoint of garmin_personal_api, keys in live_data that the adapter builds from it, in the
+# shape the live readers know). The day summary gives day values only, no curve.
+_PERSONAL_ENDPOINTS = (
+    ("sleep_day",         ("sleep",)),
+    ("heartrate_day",     ("heart_rates",)),
+    ("hrv_day",           ("hrv",)),
+    ("dailysummaries_v2", ("user_summary", "stress")),
+)
+_PERSONAL_MAX_CALLS = 7     # token, four calls, one renewal and its repeat
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  Write — sole write authority for LIVE_FILE
 # ══════════════════════════════════════════════════════════════════════════════
@@ -98,6 +114,61 @@ def _write_live(live_data: dict) -> None:
     """
     cfg.LIVE_DIR.mkdir(parents=True, exist_ok=True)
     cfg.LIVE_FILE.write_text(json.dumps(live_data, indent=2), encoding="utf-8")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Variant B — the Personal API
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _fetch_live_personal(progress) -> dict:
+    """
+    Today's snapshot through the Personal API. Same result form as fetch_live(). live.json is written
+    only when at least one section has data and no stop error occurred; otherwise it stays as it is.
+    """
+    import garmin_personal_adapter as adapter
+    import garmin_personal_api as papi
+
+    today     = date.today()
+    responses = {}
+    failed    = []
+    api       = None
+    try:
+        api = papi.PersonalApi(max_calls=_PERSONAL_MAX_CALLS)
+        api.connect()
+        for name, keys in _PERSONAL_ENDPOINTS:
+            key = keys[0]
+            progress(f"Fetching {key} ...")
+            try:
+                _status, responses[name] = api.fetch_day(name, today)
+            except (papi.PersonalRequestError, papi.PersonalTruncatedError) as e:
+                log.warning(f"  Live fetch: {key} failed — {e}")
+                failed.append(key)
+                progress(f"\u2717 {key} failed")
+    except papi.PersonalApiError as e:          # fixed texts of the access module, no key, no token
+        log.error(f"  Live fetch: {e} — live.json is left as it is")
+        progress(f"\u2717 {e}")
+        return {"ok": False, "failed_endpoints": failed}
+    finally:
+        if api is not None:
+            api.close()
+
+    raw = adapter.build_raw(today, responses)
+    sections = {key: raw[key] for _name, keys in _PERSONAL_ENDPOINTS for key in keys if raw.get(key)}
+    if not sections:
+        log.error("  Live fetch: no data received — live.json is left as it is")
+        progress("\u2717 No data received — the last live data is kept")
+        return {"ok": False, "failed_endpoints": failed}
+
+    progress("Writing live.json ...")
+    _write_live({
+        "date":      today.isoformat(),
+        "synced_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        **sections,
+    })
+    done = f"Live fetch complete ({len(_PERSONAL_ENDPOINTS) - len(failed)}/{len(_PERSONAL_ENDPOINTS)} endpoints)"
+    log.info(f"  ✓ {done}")
+    progress(f"\u2713 {done}")
+    return {"ok": True, "failed_endpoints": failed}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -146,6 +217,9 @@ def fetch_live(client=None, progress=None, state_cb=None) -> dict:
         progress = lambda msg: None  # noqa: E731
     if state_cb is None:
         state_cb = lambda key, state: None  # noqa: E731
+
+    if build_variant.is_personal_variant():
+        return _fetch_live_personal(progress)
 
     if client is None:
         progress("Logging in to Garmin Connect ...")

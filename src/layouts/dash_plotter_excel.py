@@ -195,6 +195,15 @@ def _value_color_hex(value, low, high, higher_better=True) -> str:
     return _hsl_to_hex(norm, higher_better)
 
 
+def _write_no_data_sheet(wb: Workbook, note: str) -> None:
+    """The sheet that names what was left out; nothing when there is no note."""
+    if not note:
+        return
+    ws = wb.create_sheet("No data")
+    ws.column_dimensions["A"].width = 100
+    ws.cell(1, 1, note).alignment = Alignment(wrap_text=True)
+
+
 def _write_sleep_sheet(wb: Workbook, data: dict) -> None:
     """
     Write Sleep Dashboard as one sheet — one row per night.
@@ -262,11 +271,6 @@ def _write_sleep_sheet(wb: Workbook, data: dict) -> None:
         cell.fill      = _HEADER_FILL
         cell.alignment = Alignment(horizontal="center", wrap_text=True)
         cell.border    = _CELL_BORDER
-    # Merge phase bar header across 20 cells
-    ws.merge_cells(
-        start_row=1, start_column=BAR_START,
-        end_row=1,   end_column=BAR_END
-    )
     ws.row_dimensions[1].height = 24
 
     # ── Data rows ─────────────────────────────────────────────────────────────
@@ -390,6 +394,20 @@ def _write_sleep_sheet(wb: Workbook, data: dict) -> None:
         c.border        = _CELL_BORDER
         c.number_format = "0.0"
 
+    # ── Columns without any value leave the sheet ─────────────────────────────
+    empty   = layout.empty_sleep_columns(rows)
+    spans   = [list(range(BAR_START, BAR_END + 1)), [COL_DUR], [COL_SCORE], [COL_QUAL], [COL_FB],
+               [COL_HRV], [COL_BB], [COL_HRV7D]]
+    removed = {col for (label, _), span in zip(layout.SLEEP_COLUMNS, spans) if label in empty for col in span}
+    widths  = [ws.column_dimensions[get_column_letter(c)].width for c in range(1, COL_HRV7D + 1)
+               if c not in removed]
+    for col in sorted(removed, reverse=True):
+        ws.delete_cols(col)
+    for col, width in enumerate(widths, start=1):       # delete_cols leaves the widths where they were
+        ws.column_dimensions[get_column_letter(col)].width = width
+    if BAR_START not in removed:                        # merge the phase header over its 20 cells
+        ws.merge_cells(start_row=1, start_column=BAR_START, end_row=1, end_column=BAR_END)
+
 
 def _write_overview_sheet(wb: Workbook, data: dict) -> None:
     """Write broad daily overview table — one row per day, one col per field."""
@@ -466,6 +484,8 @@ def render(data: dict, output_path: Path, settings: dict) -> None:
         if not data.get("rows"):
             raise ValueError("render: no rows in data — nothing to render")
         _write_sleep_sheet(wb, data)
+        empty = layout.empty_sleep_columns(data["rows"])
+        _write_no_data_sheet(wb, layout.get_no_data_note([{"label": label} for label in empty]))
         wb.save(output_path)
         return
 
@@ -473,13 +493,18 @@ def render(data: dict, output_path: Path, settings: dict) -> None:
     if "rows" in data:
         if not data.get("rows"):
             raise ValueError("render: no rows in data — nothing to render")
-        _write_overview_sheet(wb, data)
+        columns = data.get("columns", [])
+        shown   = [c for c in columns
+                   if layout.any_value(r["values"].get(c["field"]) for r in data["rows"])]
+        _write_overview_sheet(wb, {**data, "columns": shown})
+        _write_no_data_sheet(wb, layout.get_no_data_note([c for c in columns if c not in shown]))
         wb.save(output_path)
         return
 
     # ── Field mode (Timeseries or Analysis) ───────────────────────────────────
-    fields = [f for f in data.get("fields", []) if f.get("series") or f.get("days")]
-    if not fields:
+    all_fields = data.get("fields", [])
+    fields     = [f for f in all_fields if layout.has_value(f)]
+    if not all_fields:
         raise ValueError("render: no fields with data — nothing to render")
 
     date_from = data.get("date_from", "")
@@ -497,5 +522,8 @@ def render(data: dict, output_path: Path, settings: dict) -> None:
                 ],
             }
         _write_field_sheets(wb, entry, date_from, date_to)
+
+    # the only sheet when no field has a value
+    _write_no_data_sheet(wb, layout.get_no_data_note([f for f in all_fields if not layout.has_value(f)]))
 
     wb.save(output_path)

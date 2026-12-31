@@ -326,6 +326,155 @@ _real10(_client429(good=99), during=lambda m: _api10.set_stop_event(_ev10b) if "
 check("H2 fetch_live: the signal of a sync that starts meanwhile is not taken away", _api10._stop_event is _ev10b)
 _api10.set_stop_event(None)
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  H3. Variant B — today's snapshot through the Personal API (v1.7.9.12)
+#  The real PersonalApi with a made-up session and key: no network, no Credential Manager.
+# ══════════════════════════════════════════════════════════════════════════════
+section("H3. garmin_live_fetch — variant B")
+import build_variant as _bv3
+import garmin_personal_api as _papi3
+import garmin_personal_key as _pkey3
+from datetime import date as _date3
+_sys10.path.append(str(_P10(__file__).resolve().parent.parent))     # src/, for the maps package
+from maps import health_map as _hm3
+
+_DAY3   = _date3.today().isoformat()
+_KEY3   = "FAKE-PERSONAL-KEY-0123456789"
+_TOKEN3 = "aaaaaaaa.bbbbbbbb.cccccccc"
+_TS3    = 1_800_000_000_000                       # 2027-01-15T08:00:00 UTC
+_BODIES3 = {
+    "dailySleep": {"calendarDate": _DAY3, "sleepTimeSeconds": 25200, "deepSleepSeconds": 6300,
+                   "sleepScores": {"overall": {"value": 81, "qualifierKey": "GOOD"}}},
+    "dailyHeartRate": {"startTimestampGMT": _DAY3 + "T00:00:00.0", "startTimestampLocal": _DAY3 + "T01:00:00.0",
+                       "endTimestampGMT": _DAY3 + "T23:00:00.0", "endTimestampLocal": _DAY3 + "T23:59:00.0",
+                       "heartRateValues": [[_TS3, 61], [_TS3 + 120000, 64]]},
+    "hrv-service": {"hrvSummary": {"lastNightAvg": 47}},
+    "dailysummaries": {"data": [{"calendarDate": _DAY3, "movement": {"steps": {"value": 4321}},
+                                 "bodyBattery": {"latestValue": 58}, "stress": {"avgLevel": 27}}]},
+}
+
+
+class _Resp3:
+    def __init__(self, status, text):
+        self.status_code, self.text = status, text
+
+
+class _Session3:
+    """Answers by path part; `status` maps a path part (or "token") to an HTTP status, `empty` answers 204."""
+
+    def __init__(self, status=None, empty=False):
+        self.status, self.empty, self.urls, self.closed = status or {}, empty, [], 0
+
+    def post(self, url, headers, timeout):
+        self.urls.append(url)
+        return _Resp3(self.status.get("token", 200), _TOKEN3)
+
+    def get(self, url, params, headers, timeout):
+        self.urls.append(url)
+        part = next(k for k in _BODIES3 if k in url)
+        if self.empty:
+            return _Resp3(204, "")
+        return _Resp3(self.status.get(part, 200), json.dumps(_BODIES3[part]))
+
+    def close(self):
+        self.closed += 1
+
+
+def _run3(session, key=(_KEY3, None)):
+    lines, log3, states = [], _Rec10(), []
+    with patch.object(_bv3, "BUILD_VARIANT", "B"), patch.object(_pkey3, "get_key_status", return_value=key), \
+            patch.object(_papi3, "_new_session", return_value=session), patch.object(_papi3.time, "sleep"), \
+            patch.object(live_fetch, "log", log3), \
+            patch.object(live_fetch.garmin_api, "login") as login, \
+            patch.object(live_fetch.garmin_api, "set_stop_event") as stop:
+        res = live_fetch.fetch_live(progress=lines.append, state_cb=lambda k, s: states.append(k))
+    said = "\n".join(lines) + "\n" + repr(log3.__dict__)
+    return res, said, login.called or stop.called or bool(states)
+
+
+_s3 = _Session3()
+_res3, _said3, _touched3 = _run3(_s3)
+_live3 = json.loads(cfg.LIVE_FILE.read_text(encoding="utf-8"))
+check("H3 B: ok, one token and four calls, session closed", _res3 == {"ok": True, "failed_endpoints": []}
+      and len(_s3.urls) == 5 and _s3.closed == 1)
+check("H3 B: the file holds date, synced_at and the five sections, today",
+      sorted(_live3) == ["date", "heart_rates", "hrv", "sleep", "stress", "synced_at", "user_summary"]
+      and _live3["date"] == _DAY3)
+check("H3 B: no login, no stop event, no indicator", not _touched3)
+check("H3 B: neither key nor token in the file, on the screen or in the log",
+      all(x not in cfg.LIVE_FILE.read_text(encoding="utf-8") + _said3 for x in (_KEY3, _TOKEN3)))
+
+
+def _value3(field):
+    return _hm3.get(field, _DAY3, _DAY3, resolution="live")["garmin"]
+
+
+check("H3 B: the live readers give sleep score, duration, deep share and HRV",
+      [_value3(f)["values"][0]["value"] for f in ("sleep_score", "sleep_duration", "sleep_deep_pct", "hrv_last_night")]
+      == [81, 7.0, 25.0, 47])
+_hr3 = _value3("heart_rate_series")["values"][0]["series"]
+check("H3 B: the heart-rate curve is read with the device offset (+1 h)",
+      [p["value"] for p in _hr3] == [61, 64] and _hr3[0]["ts"] == "2027-01-15T09:00:00")
+
+import importlib.util as _ilu3
+_spec3 = _ilu3.spec_from_file_location(
+    "live_dash3", _P10(__file__).resolve().parent.parent / "dashboards" / "live_tracking_html_dash.py")
+_dash3 = _ilu3.module_from_spec(_spec3)
+_spec3.loader.exec_module(_dash3)
+_tiles3 = _dash3.build("", "", {})["today"]
+check("H3 B: the three tiles without a curve show the day values with their notes",
+      [(_tiles3[k]["current"], _tiles3[k].get("note")) for k in ("body_battery", "steps", "stress")]
+      == [(58, "latest value"), (4321, "total today"), (27, "average today")])
+check("H3 B: the heart-rate tile keeps its curve and has no note",
+      _tiles3["heart_rate"]["current"] == 64 and "note" not in _tiles3["heart_rate"])
+
+_before3 = cfg.LIVE_FILE.read_bytes()
+for _name3, _sess3, _kw3, _calls3 in (
+        ("no key stored",             _Session3(),                                  {"key": (None, None)}, 0),
+        ("429 at the token",          _Session3(status={"token": 429}),             {}, 1),
+        ("429 at the second call",    _Session3(status={"dailyHeartRate": 429}),    {}, 3),
+        ("429 at the fourth call",    _Session3(status={"dailysummaries": 429}),    {}, 5),
+        ("all four answers empty",    _Session3(empty=True),                        {}, 5),
+        ("all four calls fail",       _Session3(status={k: 500 for k in _BODIES3}), {}, 5)):
+    _r3, _said3, _ = _run3(_sess3, **_kw3)
+    check(f"H3 B: {_name3} -> ok False, {_calls3} requests, live.json the same byte for byte",
+          _r3["ok"] is False and len(_sess3.urls) == _calls3 and cfg.LIVE_FILE.read_bytes() == _before3
+          and _KEY3 not in _said3 and _TOKEN3 not in _said3)
+
+class _Expired3(_Session3):
+    """The first data call answers 401, every later one is normal: one token renewal and one repeat."""
+
+    def get(self, url, params, headers, timeout):
+        if len(self.urls) == 1:
+            self.urls.append(url)
+            return _Resp3(401, "")
+        return super().get(url, params, headers, timeout)
+
+
+_s3 = _Expired3()
+_r3, _said3, _ = _run3(_s3)
+check("H3 B: one 401 -> token renewed, call repeated, everything there (7 requests)",
+      _r3 == {"ok": True, "failed_endpoints": []} and len(_s3.urls) == 7)
+
+_r3, _said3, _ = _run3(_Session3(status={"hrv-service": 500}))
+_live3 = json.loads(cfg.LIVE_FILE.read_text(encoding="utf-8"))
+check("H3 B: one failed call -> the others are written, the failure is named",
+      _r3 == {"ok": True, "failed_endpoints": ["hrv"]} and "hrv" not in _live3 and "sleep" in _live3)
+check("H3 B: one failed call -> the closing line counts 3 of 4", "Live fetch complete (3/4 endpoints)" in _said3)
+check("H3 B: the call budget is token, four calls, one renewal and its repeat", live_fetch._PERSONAL_MAX_CALLS == 7)
+
+_r3, _said3, _ = _run3(_Session3(status={"dailysummaries": 500}))
+_live3 = json.loads(cfg.LIVE_FILE.read_text(encoding="utf-8"))
+check("H3 B: the day summary fails -> the other three sections are written, no day values",
+      _r3 == {"ok": True, "failed_endpoints": ["user_summary"]} and "user_summary" not in _live3
+      and "stress" not in _live3 and "heart_rates" in _live3)
+
+cfg.LIVE_FILE.write_text(json.dumps({"date": _DAY3, "steps": [{"startGMT": _DAY3 + "T08:00:00.0", "steps": 12}],
+                                     "user_summary": {"totalSteps": 999}}), encoding="utf-8")
+_tile3 = _dash3.build("", "", {})["today"]["steps"]
+check("H3: a tile with a curve keeps the curve's value, the day value does not replace it",
+      _tile3["current"] == 12 and "note" not in _tile3)
+
 # -- the module directory is put in front of sys.path on import (last test: it reloads the module) ------
 _sp_saved = list(_sys10.path)
 try:

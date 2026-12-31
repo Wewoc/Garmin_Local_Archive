@@ -147,7 +147,13 @@ def _metric_card(key: str, metric: dict) -> str:
     value_str   = f"{current:,.0f}".replace(",", " ") if current is not None else "—"
     unit_html   = (f' <span style="font-size:11px;font-weight:400;color:{_TEXT2};">'
                    f'{html_escape.escape(unit)}</span>') if unit else ""
-    chart = _steps_bars_svg(series, color) if key == "steps" else _sparkline_svg(series, color)
+    note        = metric.get("note")
+    if note:    # a day value without a curve: say what it is, in the height the curve would take
+        chart = f'<div style="font-size:11px;color:{_TEXT2};height:36px;">{html_escape.escape(note)}</div>'
+    elif key == "steps":
+        chart = _steps_bars_svg(series, color)
+    else:
+        chart = _sparkline_svg(series, color)
     return f"""
 <div style="background:{_BG2};border-radius:8px;padding:12px 14px;">
   <div style="font-size:12px;color:{_TEXT2};">{html_escape.escape(label)}</div>

@@ -9,9 +9,10 @@ The one check the entry points of the app share when they need the garminconnect
 (v1.7.9.7, block P6b-2). In variant B (the official Personal API with the user's own key) the six
 buttons that start that access -- Sync Garmin, Update Live, the connection test, the background timer,
 the Capability Scan and the Force-Refetch of build A -- do not start anything: they write one line to
-the log and return, the same way they already do for "Email or password missing". Two of them have a path of their own
-in variant B and are the exception: since block P6e-2 Sync Garmin starts the Personal run entry instead, and since block
-P6f-2 the Force-Refetch runs the Personal flow (see route() below); the other four stay as described.
+the log and return, the same way they already do for "Email or password missing". Three of them have a path of their own
+in variant B and are the exception: since block P6e-2 Sync Garmin starts the Personal run entry instead, since block
+P6f-2 the Force-Refetch runs the Personal flow, and since v1.7.9.12 Update Live fetches through the Personal API
+(see route() below); the other three stay as described.
 
 This is the friendly layer. The hard layer is garmin_api.login() (block P6b-1): it refuses a login in
 variant B whatever called it, so an entry point missed here still cannot reach Garmin.
@@ -24,11 +25,12 @@ Unknown variant: garmin_api.login() lets the ValueError of build_variant through
 N5). Here, in a Qt slot, the same error would be an unhandled exception; so the user gets one fixed line
 that names the constant and the button stays blocked. Variant A is never blocked.
 
-route() (v1.7.9.7, blocks P6e-2 and P6f-2) is for the entry points that have a path of their own in variant B: Sync
+route() (v1.7.9.7, blocks P6e-2 and P6f-2) is for the entry points that have a path of their own in variant B: Update
+Live (app/outputs/sync.run_live_fetch), Sync
 Garmin and the Daily Sync chain start the Personal run entry there instead of the collector, the Force-Refetch runs
 the Personal flow (app/outputs/force_refetch_personal.py). It tells the
 caller which way to go -- "A", "B", or None for an unknown variant (the same fixed line as blocked(), the
-caller stops) -- and logs nothing for A and B. The other four entry points keep blocked().
+caller stops) -- and logs nothing for A and B. The other three entry points keep blocked().
 
 build_variant is imported inside the function, like _client_loader does for its modules, so this module
 stays importable before sys.path is fully wired up (garmin/ is put on it by the program start).

@@ -48,6 +48,14 @@ _TODAY_FIELDS = {
     "stress":       "stress_series",
 }
 
+# A tile without a curve shows the day value of the snapshot instead (variant B, v1.7.9.12): the field
+# and the note that says what the number is.
+_DAY_VALUES = {
+    "body_battery": ("body_battery_end", "latest value"),
+    "steps":        ("steps_total",      "total today"),
+    "stress":       ("stress_avg",       "average today"),
+}
+
 _SLEEP_FIELDS = {
     "score":      "sleep_score",
     "qualifier":  "sleep_score_qualifier",
@@ -83,6 +91,13 @@ def _fetch_today(today: str) -> dict:
             current = series[-1]["value"] if series else None
 
         out[key] = {"current": current, "series": series}
+
+        if current is None and key in _DAY_VALUES:
+            day_field, note = _DAY_VALUES[key]
+            day = health_get(day_field, today, today, resolution="live")
+            day_values = day.get("garmin", {}).get("values") or []
+            if day_values:
+                out[key] = {"current": day_values[0]["value"], "series": series, "note": note}
     return out
 
 

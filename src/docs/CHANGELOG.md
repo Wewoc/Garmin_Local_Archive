@@ -1,5 +1,26 @@
 # Garmin Local Archive — Changelog
 
+## v1.7.9.12 — Live data in variant B, dashboards without empty tabs
+
+**What changed:**
+- **Live data in variant B:** "Update Live" fetches last night's sleep, the heart-rate curve and HRV of the current day
+  through the Personal API, also after a successful "Sync Garmin". Steps, stress and Body Battery show a day value with
+  a note ("total today", "average today", "latest value") instead of a curve. After a rate limit, a rejected key or with
+  no data the last live file stays as it is.
+- **Dashboards without empty tabs:** a tab, sheet, column, curve or list entry appears only if the selected period holds
+  at least one value (0 is a value). A line "No data in this period: …" names what is left out (in Excel on a sheet
+  "No data"). HTML, mobile and Excel use one shared rule; the JSON export is unchanged.
+- **Changed behaviour:** a period with fields but without any value now writes a page with that line over an older file,
+  where it failed before and kept the file.
+
+**New modules:** none
+**Changed modules:** `garmin/garmin_live_fetch.py`, `maps/garmin_health_map.py`, `app/outputs/sync.py`,
+`app/panel_home.py`, `app/a_only_guard.py` (description only), `dashboards/live_tracking_html_dash.py`,
+`layouts/dash_layout.py`, `layouts/dash_plotter_html.py`, `layouts/dash_plotter_html_mobile.py`,
+`layouts/dash_plotter_excel.py`, `layouts/render/` (`live`, `heatmap`, `sleep`, `explorer`, `recovery_context`,
+`intraday_block`), `version.py`; tests and documentation
+**Test result:** 15,126 checks in 97 suites, 0 failed (Python 3.13.9)
+
 ## v1.7.9.11 — MCP over stdio, Health Summary PDF
 
 Two new features and one correction.

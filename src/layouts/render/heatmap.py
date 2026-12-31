@@ -19,6 +19,7 @@ Public interface:
     render(data: dict, output_path: Path) -> None
 """
 
+import html as html_escape
 import json
 import sys
 from pathlib import Path
@@ -72,9 +73,9 @@ _COLORSCALES = {
 #  Tab navigation
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _build_tab_buttons() -> str:
+def _build_tab_buttons(tabs: list) -> str:
     buttons = ""
-    for i, (key, label) in enumerate(_TAB_DEFINITIONS):
+    for i, (key, label) in enumerate(tabs):
         active = "active" if i == 0 else ""
         buttons += (
             f'<button class="tab-btn {active}" '
@@ -169,12 +170,17 @@ def _render_heatmap(data: dict, output_path: Path) -> None:
     if metrics is None:
         raise ValueError("_render_heatmap: data dict must contain 'metrics' key")
 
-    tab_buttons = _build_tab_buttons()
+    # a tab only for a metric with at least one value in the period
+    shown = [(key, label) for key, label in _TAB_DEFINITIONS
+             if layout.any_value(v for row in metrics.get(key, {}).get("matrix", []) for v in row)]
+    note  = layout.get_no_data_note([{"label": label} for key, label in _TAB_DEFINITIONS
+                                     if (key, label) not in shown])
+    tab_buttons = _build_tab_buttons(shown)
     tabs_html   = f'<div class="tabs">\n{tab_buttons}</div>\n'
 
     panels_html = ""
     js_blocks   = ""
-    for i, (key, label) in enumerate(_TAB_DEFINITIONS):
+    for i, (key, label) in enumerate(shown):
         metric_data = metrics.get(key, {"dates": [], "hours": list(range(24)), "matrix": []})
         div_html, js = _build_metric_panel(key, label, metric_data, first=(i == 0))
         panels_html += div_html
@@ -182,6 +188,8 @@ def _render_heatmap(data: dict, output_path: Path) -> None:
 
     header_html     = layout_html.build_header(title, subtitle, layout.get_time_basis_note())
     disclaimer_html = layout_html.build_disclaimer(layout.get_disclaimer())
+    if note:    # a page without any value consists of this line
+        disclaimer_html += layout_html.build_disclaimer(html_escape.escape(note))
     footer_html     = layout_html.build_footer(layout.get_footer(html=True))
     css             = layout_html.get_css()
     plotly_cdn      = layout_html.get_plotly_script(Path(__file__).parent.parent)
