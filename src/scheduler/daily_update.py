@@ -20,6 +20,8 @@ Workflow:
   5. Context sync   — context_collector.run()
   6. Dashboards     — dash_runner.build() for all specialists (if no API errors);
                       range from settings date_from/date_to, empty = last 30 days
+  6.2. Cache Sync   — mcp_update.sync_all(), only if the MCP cache already exists (also after
+       API errors; waits for a sync of another process; never affects the exit code)
   6.5. Export Data  — export_runner.build() for the saved selection, if any
        (v1.7.4, "export_auto_run" setting — opt-in, set via the GUI's
        Export Data popup "Save & Add to Daily Sync" button; never
@@ -803,6 +805,36 @@ def _run_dashboards(s: dict) -> bool:
         return False
 
 
+def _run_cache_sync(s: dict) -> None:
+    """
+    Step 10.4 (MCP-stdio, block D1): brings the MCP cache (sqlite/mcp_cache.db) up to date, so that a server
+    that is already running answers with the data of this run.
+
+    Only when the cache exists: without MCP or export use, nothing is created in the archive. A sync of
+    another process is waited for (mcp_update.SYNC_WAIT_SECONDS). Never affects the exit code: an error, a
+    busy cache and units that could not be synced are warning lines.
+    """
+    try:
+        if not (Path(s["base_dir"]) / "sqlite" / "mcp_cache.db").is_file():
+            return
+        log.info("=" * 60)
+        log.info("STEP: Cache Sync")
+        log.info("=" * 60)
+        import mcp_update
+
+        result = mcp_update.sync_all(wait_seconds=mcp_update.SYNC_WAIT_SECONDS)
+        problems = [f"{key}={value}" for key, value in result.items()
+                    if (key.endswith("_failed") or key == "diary_days_unreadable") and value]
+        if result.get("diary_error"):
+            problems.append(f"diary_error={result['diary_error']}")
+        if problems:
+            log.warning(f"  ✗ Cache synced with problems: {', '.join(problems)}")
+        else:
+            log.info(f"  ✓ Cache synced ({result['duration_seconds']:.1f}s)")
+    except Exception as e:
+        log.warning(f"  ✗ Cache Sync step failed: {e}")
+
+
 def _run_export(s: dict) -> None:
     """
     Run the saved Export Data selection, if any (export_auto_run
@@ -1100,6 +1132,9 @@ def main() -> int:
         dash_ok = _run_dashboards(s)
     else:
         log.warning("  API error(s) detected — skipping dashboards.")
+
+    # ── 10.4. MCP cache sync (only if the cache exists, never affects exit code) ─
+    _run_cache_sync(s)
 
     # ── 10.5. Export Data (optional, never affects exit code) ────────────────
     _run_export(s)

@@ -163,7 +163,7 @@ raises for data-availability reasons:
 ## `clients/mcp_server.py` — tool registration, routing, transport
 
 Standalone MCP server process (`mcp>=1.28,<2`), streamable-http
-transport. Registers **eleven MCP tools** (and three more, the diary tools, only while "Diary in MCP" was on when the
+transport by default, stdio with the start parameter `--stdio`. Registers **eleven MCP tools** (and three more, the diary tools, only while "Diary in MCP" was on when the
 server started — see "Diary in the MCP cache" below):
 
 - Five defined directly here, as thin `@mcp.tool()` wrappers with no
@@ -203,6 +203,43 @@ extra DNS-rebinding-check allowed hosts/origins on top of the SDK's own
 (e.g. Open WebUI) running in Docker, reachable only via
 `host.docker.internal`. This does not change the bind address; it only
 widens which incoming `Host`/`Origin` headers are accepted.
+
+**Second transport, `--stdio`:** for an MCP client that starts the server
+itself and talks to it over stdin/stdout. `main()` accepts exactly
+`--stdio` or nothing; any other parameter ends with exit code 2 before a log
+is touched. `--stdio` also ends with exit code 2 if there is no data folder
+(neither `GARMIN_OUTPUT_DIR` nor a saved `base_dir`) or if the folder does not
+exist, before anything is created: there is no window that would show the path
+of an empty archive. Under stdio there is no window (whatever `MCP_HEADLESS` says),
+no port and no port guard; stdout carries protocol messages only, logging
+stays on stderr. The boot log is `~/.garmin_mcp_server_boot_stdio.log`, the
+operational log lies in `garmin_data/log/mcp/stdio/` (its own 30 files), so
+neither replaces the log of an HTTP server, which the Chat tab reads. GLA's
+own Start buttons and its chat always use HTTP, and GLA does not see a stdio
+server: its status shows "not running", Stop does not end it, and an update
+may fail while a client keeps `mcp_server.exe` running.
+
+**Syncs from more than one process:** the HTTP server, a stdio server, the
+export (GUI) and the daily run share `sqlite/mcp_cache.db`. `sync_all()`
+takes a byte lock on `sqlite/mcp_sync.lock` (`garmin_personal_lock.try_lock()`),
+inside `_REFRESH_LOCK` and after the port guard. A server start, the export
+and the daily run wait up to `SYNC_WAIT_SECONDS` (600 s, above the longest
+rebuild measured, 433 s), `refresh_cache()` does not wait. When the time is up, `SyncBusy` is raised and the cache is not touched:
+the server does not start, the export builds nothing and reports every
+selection as failed, `refresh_cache()` answers `{"sync_skipped": true,
+"reason": ...}`. If no lock can be taken at all (folder not writable, not
+Windows), the sync runs without it and logs a warning. Queries never take the
+lock.
+
+The daily run (`daily_update`) syncs the cache after the dashboards and
+before the export, only if `mcp_cache.db` already exists. Problems are
+warning lines and never change its exit code.
+
+The diary switches are read by each process on its own. If a client passes
+`GARMIN_MCP_DIARY_ENABLED` to a stdio server and the daily run does not see
+the same value (or the reverse), every change between the two empties and
+rebuilds the cache. Set the switches in the app, not in the client. The same
+holds for the data folder: server and daily run must point to the same one.
 
 **Routing weiche (`_route_query()`, in `clients/mcp_query_common.py`):**
 all query tools except `refresh_cache()` (a sync trigger, not a data
@@ -244,9 +281,11 @@ nothing stored for the field has an entry with `"raw": null`.
 
 **`refresh_cache()`:** manually triggers the same SQLite sync the server
 already runs once at startup (`clients/mcp_update.py::sync_all()`).
-Blocks until the sync finishes. **(v1.7.2.3)** This is also the only way
-a context-archive repair (`context/context_silo_repair.py`) becomes
-visible to `query_context()` before the server's next restart — `sync_all()`
+Blocks until the sync finishes; answers `sync_skipped` at once if another
+process is syncing. **(v1.7.2.3)** It also makes a context-archive repair
+(`context/context_silo_repair.py`) visible to `query_context()` without a server
+restart, as does every other `sync_all()` run on the same cache (export, daily
+run, another server's start): `sync_all()`
 consumes the pending-resync marker and invalidates the affected SQLite
 rows (`mcp_sql.invalidate_context_day()`) as part of the same run. See
 `clients/mcp_update.py`'s entry in `REFERENCE_GLOBAL.md`'s Module
@@ -285,8 +324,13 @@ data" during that window.
 **Startup:** windowed by default (the app window owns the server
 process — closing the window closes the server); `garmin_config.MCP_HEADLESS`
 switches to a no-window, direct-blocking mode. A SQLite proxy boot sync
-runs once, synchronously, before either startup path starts serving
-requests.
+runs once, synchronously, before any startup path starts serving
+requests. While it waits for another process, the HTTP port is already taken
+but not listening yet: GLA shows the server as not running, and the window
+appears only afterwards. A stdio client gets no answer until the sync is
+done, and on `SyncBusy` only a closed connection (the reason is on stderr and
+in the boot log). The first build of the cache takes long on a large archive
+(84 s measured for a synthetic three-year archive, 6 s with the cache there).
 
 ---
 
@@ -297,7 +341,7 @@ The diary reaches the MCP side only through two switches in the MCP tab of the a
 - **Cache:** table `mcp_diary_days` (`date`, `hash`, `payload_json`): the SHA-256 of the day file's bytes and the payload (`note`, `entries`, `definitions`, never the `history`). The field list is the snapshot `diary_fields`, the switch state at the last sync the snapshot `diary_optin`. A derived copy: nothing flows back into the archive (a test checks that no module of `garmin/`, `diary/`, `context/` imports `mcp_sql` or `mcp_update`).
 - **Feed:** `maps/diary_map.get_cache_feed()` (all days with state, hash and payload) reaches `mcp_update` through the internal metadata kind `diary_cache_feed` of `gateway_map` (not a domain broker: `gateway_map.get()` asks every domain for a field and the diary has none). The kind exists only while "Diary in MCP" is on; with it off `get_metadata()` answers it like an unknown kind and `list_metadata_kinds()` does not list it. It is internal-sync-only (`_INTERNAL_ONLY_KINDS`), so `get_archive_metadata` rejects it on the SQLite path.
 - **Sync (`mcp_update.sync_all`):** two steps. `_diary_begin()` runs first (before every other sync) and decides on a **rebuild of the whole cache** (`mcp_sql.clear_all()`: every table emptied, freed pages overwritten, WAL truncated, then the other syncs fill it again): when "Diary in MCP" changed since the last sync (either direction) or when a day that is in the cache has no readable file any more (deleted, damaged, newer version). A changed day is no removal (its row is replaced), a new day is added, the export switch changes nothing in the cache. `_diary_apply()` then puts new and changed days in (hash compare), stores the field list, counts unreadable days. Neither step raises: an error is logged and reported, the cache is left as it is and the state is not noted (the next pass tries again).
-- **Result keys of `sync_all`:** `diary_enabled`, `diary_rebuild`, `diary_days_updated`, `diary_days_failed`, `diary_days_unreadable`, `diary_error`. A rebuild can take several minutes on a large archive (308 s measured on the real one; 22 s for a 90-day test archive); it happens at the first sync after the switch changed (server start, `refresh_cache`, export). Nothing in the diary tab pushes a change to the cache: the tab says so while the switch is on.
+- **Result keys of `sync_all`:** `diary_enabled`, `diary_rebuild`, `diary_days_updated`, `diary_days_failed`, `diary_days_unreadable`, `diary_error`. A rebuild can take several minutes on a large archive (308 s measured on the real one; 22 s for a 90-day test archive); it happens at the first sync after the switch changed (server start over HTTP or `--stdio`, `refresh_cache`, export, daily run). Nothing in the diary tab pushes a change to the cache: the tab says so while the switch is on.
 - **Export:** reader `mcp_sql.get_diary_range` in `export_common._DOMAIN_RANGE_READERS["diary"]`, left out unless both switches are on, read for the export range widened to the first and last cached day. Only the **JSON adapter** declares `META["diary"]` and gets a Diary column in the Export Data dialog; the CSV and InfluxDB adapters read only health and context, so the dialog shows no checkbox for them and `export_runner.build()` drops a saved `diary` for them, or while the export switch is off, with a line in the log and without an error.
 - **Built server:** `clients/mcp_server._register_embedded_packages()` registers the package `diary` next to `maps` (the lazily imported `diary_map` does `from diary import ...`); with the switch off nothing imports it.
 - **Tools (`clients/mcp_diary.py`, registered by `mcp_server` only when "Diary in MCP" was on at its start; with it off the module is not imported and the tool list is the eleven tools of always):**

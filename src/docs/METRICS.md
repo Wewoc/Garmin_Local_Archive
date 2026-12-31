@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-30 18:07 UTC · Version: 1.7.9.10
+Generated: 2026-12-30 23:37 UTC · Version: 1.7.9.11
 
 ## Test Counts
 
@@ -73,7 +73,7 @@ Generated: 2026-12-30 18:07 UTC · Version: 1.7.9.10
 | test_export_scan_day.py | 55 | 55 | 0 |
 | test_track_migration.py | 135 | 135 | 0 |
 | test_migration_snapshot.py | 115 | 115 | 0 |
-| test_daily_update.py | 149 | 149 | 0 |
+| test_daily_update.py | 163 | 163 | 0 |
 | test_force_refetch.py | 157 | 157 | 0 |
 | test_diary.py | 713 | 713 | 0 |
 | test_diary_map.py | 81 | 81 | 0 |
@@ -81,8 +81,10 @@ Generated: 2026-12-30 18:07 UTC · Version: 1.7.9.10
 | test_mcp_diary.py | 159 | 159 | 0 |
 | test_local_context.py | 375 | 375 | 0 |
 | test_dashboard.py | 515 | 515 | 0 |
-| test_broker.py | 342 | 342 | 0 |
+| test_broker.py | 375 | 375 | 0 |
 | test_mcp.py | 467 | 467 | 0 |
+| test_mcp_stdio.py | 34 | 34 | 0 |
+| test_mcp_sync_lock.py | 34 | 34 | 0 |
 | test_export.py | 45 | 45 | 0 |
 | test_app_logic.py | 297 | 297 | 0 |
 | test_updater.py | 97 | 97 | 0 |
@@ -102,16 +104,15 @@ Generated: 2026-12-30 18:07 UTC · Version: 1.7.9.10
 | test_chat_session_store.py | 40 | 40 | 0 |
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
+| test_health_summary.py | 164 | 164 | 0 |
 | test_static.py | 291 | 291 | 0 |
-| **Total** | **14771** | **14771** | **0** |
+| **Total** | **15050** | **15050** | **0** |
 
 ## Modules
 
-Total: 221 (from `SHARED_SCRIPTS` in `build_manifest.py`)
+Total: 224 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 
 ## Dead Code (Vulture)
 
-Scanned: 2026-12-29 12:43 UTC · Findings: 0 · Whitelisted: 94
-
-⚠ vulture.json target_version (1.7.9.9.1) does not match the current APP_VERSION (1.7.9.10) — scope may have changed since the scan. Re-run tests/check_vulture.py.
+Scanned: 2026-12-30 23:12 UTC · Findings: 0 · Whitelisted: 94
 

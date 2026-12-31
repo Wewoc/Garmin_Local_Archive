@@ -46,6 +46,7 @@ SHARED_SCRIPTS = [
     "app/popups/custom_dashboard.py",
     "app/popups/encrypted_dashboards.py",
     "app/popups/export_data.py",       # v1.7.4 Export Layer
+    "app/popups/health_summary.py",    # v1.7.9.11 Health Summary PDF
     "app/popups/_export_build.py",     # v1.7.4 Export Layer
     "app/popups/export_scan.py",       # EXPORT-SCAN v1.7.7 — removable
     "app/popups/_export_scan_model.py", # EXPORT-SCAN v1.7.7 — removable
@@ -228,6 +229,7 @@ SHARED_SCRIPTS = [
     "dashboards/heatmap_garmin_html_dash.py",
     "dashboards/live_tracking_html_dash.py",
     "dashboards/custom_dash_builder.py",
+    "dashboards/health_summary_report.py",   # v1.7.9.11, not a *_dash.py on purpose
     # exports (adapters + runner) — Export Layer, v1.7.4
     "exports/__init__.py",
     "exports/export_common.py",
@@ -251,6 +253,7 @@ SHARED_SCRIPTS = [
     "layouts/dash_intraday.py",        # DIARY v1.7.8.1 — shared intraday shaping (Sleep + Explorer)
     "layouts/dash_diary.py",           # DIARY v1.7.8.1 — REMOVABLE (text of a diary day, presence rows)
     "layouts/garmin_mobile_landing.py",
+    "layouts/report_pdf.py",           # v1.7.9.11 Health Summary PDF
     "layouts/dash_encryptor.py",
     # render sub-package (one module per layout type)
     "layouts/render/__init__.py",
@@ -277,6 +280,7 @@ ALL_SCRIPTS = ["garmin_app.py", "garmin_app_standalone.py", "daily_update.py"] +
 SCRIPT_SIGNATURES_BASE = {
     "app/garmin_app_settings.py": ["def load_settings", "def save_settings", "def load_password", "def save_password"],
     "app/garmin_dashboard_presets.py": ["def load_presets", "def save_preset", "def delete_preset"],
+    "dashboards/health_summary_report.py": ["def build", "def available_metrics", "def cut_custom"],
     "dashboards/custom_dash_builder.py": ["def build_ad_hoc_specialist", "def list_available_fields"],
     "garmin/build_variant.py": ["def is_personal_variant", "def a_only_notice", "def asset_suffix"],   # v1.7.9.7 (P6a, P6b-1)
     "app/garmin_app_controller.py": ["def build_env_dict", "def check_connection", "def timer_run_repair", "def check_integrity", "def timer_run_source_backfill", "def timer_run_steps_backfill", "def timer_run_bulk_field_backfill"],
@@ -306,6 +310,7 @@ SCRIPT_SIGNATURES_BASE = {
     "app/popups/encrypted_dashboards.py": ["def open_popup"],
     "app/popups/_dashboard_build.py": ["def run_dashboards", "def run_encrypted"],
     "app/popups/export_data.py": ["def open_popup"],
+    "app/popups/health_summary.py": ["def open_popup"],
     "app/popups/_export_build.py": ["def run_export"],
     "app/popups/export_scan.py": ["def open_window", "class ExportScanWindow"],  # EXPORT-SCAN v1.7.7 — removable
     "app/popups/_export_scan_model.py": ["def build_tree", "def build_table", "def build_chart_html"],  # EXPORT-SCAN v1.7.7 — removable
@@ -422,6 +427,7 @@ SCRIPT_SIGNATURES_BASE = {
     "diary/diary_backup.py":  ["def backup_day", "def backup_all", "def check"],                      # DIARY v1.7.8 — REMOVABLE
     "maps/diary_map.py":      ["def list_fields", "def get_day", "def get_presence"],                 # DIARY v1.7.8 — REMOVABLE
     "garmin/garmin_live_fetch.py":    ["def fetch_live"],
+    "layouts/report_pdf.py": ["def write", "def render"],
     "layouts/garmin_mobile_landing.py": ["def write_index_html", "def ensure_index_html"],
     "layouts/render/recovery_context.py": ["def render", "def _render_recovery_context"],
     "layouts/render/sleep.py":            ["def render", "def _render_sleep"],

@@ -254,7 +254,7 @@ patch.
 
 **After a fix, an MCP query may still show old/no data for a while:**
 the repair marks the day/source pending (`CONTEXT_RESYNC_PENDING_FILE`);
-it is only picked up on the MCP server's next sync (server start, or the
-`refresh_cache()` tool) — see `REFERENCE_MCP.md`. During that window a
+it is only picked up on the next cache sync (server start, the
+`refresh_cache()` tool, a data export or the daily sync) — see `REFERENCE_MCP.md`. During that window a
 query returns "no data" for the affected source (not the stale old
 value, since v1.7.2.3) rather than the already-correct new value.

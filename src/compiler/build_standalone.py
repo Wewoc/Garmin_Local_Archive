@@ -317,7 +317,9 @@ def main():
     # (mcp.run(transport="stdio") needing a real sys.stdin/sys.stdout
     # with a .buffer attribute) no longer applies now that the server
     # uses streamable-http (a TCP socket, not stdio), so windowed=True
-    # is no longer blocked by that specific crash. It was deliberately
+    # is no longer blocked by that specific crash for HTTP. The start
+    # parameter --stdio does need a real stdin/stdout again: check it in
+    # the built EXE before ever flipping. It was deliberately
     # NOT flipped in this Bauauftrag anyway: --windowed can leave
     # sys.stderr invalid/None under Windows, and logging.basicConfig()
     # in clients/mcp_server.py writes to sys.stderr before any log

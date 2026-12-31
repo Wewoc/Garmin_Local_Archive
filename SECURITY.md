@@ -106,6 +106,7 @@ The same applies to data derived from the archive, all stored unencrypted under 
 - `chats/` — saved Chat conversations. With live MCP tool-calling as the data source they contain the health data the model asked for. The API key is not stored in these files.
 - `sqlite/mcp_cache.db` — a rebuildable, directly queryable copy of archive data (used by the MCP server and the Export Layer).
 - Export Layer output (JSON, CSV, InfluxDB Line Protocol) — written wherever you point it.
+- `dashboards/doctor-report/` — the Health Summary PDFs. They hold health figures and any notes you typed into the dialog.
 
 None of these are part of the Mirror container; keep them outside cloud-synced folders as well.
 
@@ -141,7 +142,7 @@ The Chat tab can use a local Ollama model or, optionally, a cloud provider (Anth
 
 ## MCP Server
 
-The MCP server is optional and does not start with the app — only when you start it from the MCP tab or run the standalone MCP executable.
+The MCP server is optional and does not start with the app. It starts when you start it from the MCP tab or the Chat tab, when you run it yourself (`mcp_server.exe` or `Starte_MCP_Server.bat`), or when an MCP client that you configured starts it with `--stdio`. In `--stdio` mode no port is opened; the client that started it can call the same tools and read the archive, and the app's Stop button does not end it. The port and host statements below apply to the HTTP mode.
 
 - It binds to `127.0.0.1` only (default port 8756); the host is not configurable.
 - **It has no authentication.** Any program on the same machine that can reach that port can call its tools and read the archive. The tools are read-only queries, plus `refresh_cache`, which rebuilds the local cache.

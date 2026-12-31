@@ -34,10 +34,11 @@ of try/except keeps its own logic easy to verify in isolation and
 avoids silently swallowing a schema/connection problem that the caller
 actually needs to see.
 
-Connection model: a single, module-level, long-lived connection —
-correct for this process model, since only clients/mcp_server.py (one
-process) ever opens this database (see NOTES_v1.7.1_session2.md,
-Connection-Handling). WAL (write-ahead logging) journal mode is
+Connection model: a single, module-level, long-lived connection per
+process (see NOTES_v1.7.1_session2.md, Connection-Handling). More than one
+process can open the database (MCP server over HTTP or stdio, export,
+daily run); mcp_update.sync_all() takes a lock file so that only one of
+them writes at a time. WAL (write-ahead logging) journal mode is
 enabled at connect time so that a concurrent read (an in-flight MCP
 tool call) and a concurrent write (a refresh_cache() sync running in
 another thread inside the same process) do not block each other or
@@ -137,7 +138,7 @@ def get_connection() -> sqlite3.Connection:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  Schema — CREATE TABLE IF NOT EXISTS for all seven tables
+#  Schema — CREATE TABLE IF NOT EXISTS for all twelve tables
 # ══════════════════════════════════════════════════════════════════════════════
 
 _SCHEMA_STATEMENTS = [

@@ -38,6 +38,9 @@ import mcp_update
 # DIARY v1.7.8.1 — REMOVABLE: the "Diary in data export" switch, read fresh at every build().
 from garmin import garmin_config as _gcfg
 
+# How long an export waits for a cache sync of another process (MCP server, daily run) before it gives up.
+SYNC_WAIT_SECONDS = mcp_update.SYNC_WAIT_SECONDS
+
 
 def _load_adapter(path: Path):
     """
@@ -144,6 +147,10 @@ def build(
         adapter's own build() returns:
         {"name": str, "file": Path, "success": bool, "error": str}
         ("error" only present if success=False)
+
+    If another process keeps syncing the cache longer than
+    SYNC_WAIT_SECONDS, nothing is built (the cache would be half filled)
+    and every selection comes back with success=False.
     """
     log = log_utils.with_timestamp(log)
     if log is None:
@@ -151,8 +158,12 @@ def build(
 
     log("Syncing Shared Cache ...")
     try:
-        sync_result = mcp_update.sync_all()
+        sync_result = mcp_update.sync_all(wait_seconds=SYNC_WAIT_SECONDS)
         log(f"  Sync complete ({sync_result['duration_seconds']:.1f}s)")
+    except mcp_update.SyncBusy as exc:
+        log(f"  ✗ {exc} — nothing exported, try again later")
+        return [{"name": getattr(mod, "META", {}).get("name", mod.__name__), "success": False, "error": str(exc)}
+                for mod, _domains, _metadata, _options in selections]
     except Exception as exc:
         log(f"  ✗ Sync failed, reading from cache as-is: {exc}")
 

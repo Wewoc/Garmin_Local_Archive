@@ -111,7 +111,7 @@ section("D2. daily_update.main(): step 4, schema migration")
 _ENV_KEY = "GARMIN_SCHEMA_MIGRATE"
 
 
-def _run_main(arch, outdated, settings_extra=None, gap=(None, None, 0), snapshot=True, left=0, gui=False):
+def _run_main(arch, outdated, settings_extra=None, gap=(None, None, 0), snapshot=True, left=0, gui=False, extra=()):
     """Runs main() with everything outside step 4 and the unattended migration replaced. Returns
     (exit code, mocks, log recorder, environment as main() left it, order of the steps).
     snapshot: result of the safety copy (bool); left: summaries still
@@ -171,7 +171,9 @@ def _run_main(arch, outdated, settings_extra=None, gap=(None, None, 0), snapshot
         patch.object(_du, "_run_garmin_sync", m["sync"]),
         patch.object(_du, "_run_context_sync", m["context"]),
         patch.object(_du, "_run_dashboards", m["dash"]),
+        patch.object(_du, "_run_cache_sync"),
         patch.object(_du, "_run_export"),
+        *extra,                       # applied last: replaces one of the stand-ins above
     ]
     with ExitStack() as stack:
         for p in patches:
@@ -400,7 +402,8 @@ with _isolated_log_env("du_e2e") as _b:
                 patch.object(_du, "_detect_gap", return_value=(None, None, 0)), \
                 patch.object(_du, "_run_garmin_sync", _sync_like_collector), \
                 patch.object(_du, "_run_context_sync", return_value=True), \
-                patch.object(_du, "_run_dashboards", return_value=True), patch.object(_du, "_run_export"), \
+                patch.object(_du, "_run_dashboards", return_value=True), patch.object(_du, "_run_cache_sync"), \
+                patch.object(_du, "_run_export"), \
                 patch.object(_du.process_status, "is_running", return_value=False):
             os.environ.pop(_ENV_KEY, None)
             _code6 = _du.main()
@@ -574,6 +577,7 @@ def _run_v(arch, personal=True, saved=True, email="", extra=None, outdated=False
         patch.object(_du, "_run_garmin_sync", m["sync"]),
         patch.object(_du, "_run_context_sync", m["context"]),
         patch.object(_du, "_run_dashboards", m["dash"]),
+        patch.object(_du, "_run_cache_sync"),
         patch.object(_du, "_run_export"),
     ]
     with ExitStack() as stack:
@@ -903,7 +907,7 @@ def _run_a(arch, extra=None, gap=(None, None, 0), personal=False):
     fakes["garmin_collector"].main = _collector_main
     fakes["garmin_personal_entry"].main = lambda *a, **k: (_collector_main(), {"had_errors": False, "had_incomplete": False})[1]
     s = {"email": "a@b.example", "base_dir": str(arch), **(extra or {})}
-    quiet = {n: patch.object(_du, n) for n in ("_setup_paths", "_start_daily_log", "_close_daily_log", "_attach_redact_filter", "_run_export")}
+    quiet = {n: patch.object(_du, n) for n in ("_setup_paths", "_start_daily_log", "_close_daily_log", "_attach_redact_filter", "_run_cache_sync", "_run_export")}
     zero = {n: patch.object(_du, n, return_value=0) for n in ("_check_resting_hr_repair", "_check_track_migration", "_check_device_repair",
             "_check_prediction_repair", "_check_body_battery_repair", "_check_prediction_catchup")}
     with ExitStack() as st:
@@ -1033,5 +1037,129 @@ with _isolated_log_env("du_gate_b_a") as _b:
 with _isolated_log_env("du_gate_a_b") as _b:
     check("D9 gate: A next to only the B EXE applies nothing (exit code 5)",
           _gate9(_b / "i", "A", "Garmin_Local_Archive_personal_API.exe") == (5, 0))
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  D12. the MCP cache sync of the daily run (MCP-stdio D1)
+# ══════════════════════════════════════════════════════════════════════════════
+section("D12. daily_update._run_cache_sync(): only with a cache, before the export, never changes the exit code")
+
+import subprocess as _sp12  # noqa: E402
+import sys as _sys12  # noqa: E402
+
+_SRC12 = Path(__file__).resolve().parent.parent
+_real_cache_sync = _du._run_cache_sync
+
+
+def _stub_update(result=None, error=None):
+    """Stand-in for clients/mcp_update; records the calls."""
+    stub = MagicMock()
+    stub.SYNC_WAIT_SECONDS = 120
+    stub.sync_all = MagicMock(return_value=result, side_effect=error)
+    return stub
+
+
+def _ok_result(**over):
+    r = {"duration_seconds": 1.0, "health_days_failed": 0, "raw_fields_failed": 0, "diary_days_failed": 0,
+         "diary_days_unreadable": 0, "diary_error": None}
+    r.update(over)
+    return r
+
+
+def _cache12(arch):
+    (arch / "sqlite").mkdir(parents=True, exist_ok=True)
+    (arch / "sqlite" / "mcp_cache.db").write_bytes(b"")
+
+
+def _step12(arch, stub):
+    rec = _Rec()
+    with patch.dict(_sys12.modules, {"mcp_update": stub}), patch.object(_du, "log", rec):
+        _du._run_cache_sync({"base_dir": str(arch)})
+    return rec
+
+
+with _isolated_log_env("du_cache_step") as _b:
+    _a = _b / "archive"
+    _stub = _stub_update(_ok_result())
+    _rec = _step12(_a, _stub)
+    check("D12 no cache: no sync, no line, nothing created in the archive",
+          _stub.sync_all.call_count == 0 and _rec.m["info"] == [] and not (_a / "sqlite").exists())
+
+    _cache12(_a)
+    _stub = _stub_update(_ok_result())
+    _rec = _step12(_a, _stub)
+    check("D12 with a cache: one sync that waits like the export",
+          _stub.sync_all.call_args_list == [((), {"wait_seconds": 120})])
+    check("D12 a clean sync says so and warns nothing",
+          _rec.m["warning"] == [] and any("Cache synced (1.0s)" in line for line in _rec.m["info"]))
+
+    for _key, _value in (("health_days_failed", 2), ("raw_fields_failed", 1), ("diary_days_failed", 3),
+                         ("diary_days_unreadable", 4), ("diary_error", "feed broken")):
+        _rec = _step12(_a, _stub_update(_ok_result(**{_key: _value})))
+        check(f"D12 {_key} is a warning line", len(_rec.m["warning"]) == 1 and f"{_key}={_value}" in _rec.m["warning"][0])
+
+    _rec = _step12(_a, _stub_update(error=RuntimeError("Another process is syncing the cache (waited 120 s)")))
+    check("D12 a busy cache or a failing sync is one warning, no exception",
+          len(_rec.m["warning"]) == 1 and "Another process" in _rec.m["warning"][0])
+
+
+def _order_main(arch, **kw):
+    seen = []
+    code, m, rec, env_after, order = _run_main(arch, outdated=False, extra=(
+        patch.object(_du, "_run_cache_sync", side_effect=lambda s: seen.append(("cache", s["base_dir"]))),
+        patch.object(_du, "_run_export", side_effect=lambda s: seen.append(("export", s["base_dir"]))),
+        *kw.get("more", ())))
+    return code, seen
+
+
+with _isolated_log_env("du_cache_main") as _b:
+    _a = _b / "archive"
+    _code, _seen = _order_main(_a)
+    check("D12 main(): the cache sync runs once, before the export", _seen == [("cache", str(_a)), ("export", str(_a))]
+          and _code == 0)
+
+    _code, _seen = _order_main(_a, more=(patch.object(_du, "_run_context_sync", return_value=False),))
+    check("D12 main(): it runs after API errors too", [n for n, _ in _seen] == ["cache", "export"] and _code == 3)
+
+    _cache12(_a)
+    _stub = _stub_update(error=RuntimeError("boom"))
+    with patch.dict(_sys12.modules, {"mcp_update": _stub}):
+        _code = _run_main(_a, outdated=False, extra=(patch.object(_du, "_run_cache_sync", _real_cache_sync),))[0]
+    check("D12 main(): a failing cache sync leaves the exit code unchanged", _code == 0 and _stub.sync_all.call_count == 1)
+
+# one run without stand-ins, in its own process (the cache path is fixed at import time): real sys.path, real sync
+_CHILD12 = """
+import importlib.util, json, logging, sys
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stdout)
+spec = importlib.util.spec_from_file_location("du", sys.argv[1])
+du = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(du)
+du._setup_paths()
+import mcp_sql
+mcp_sql.init_db()
+from garmin import garmin_config as cfg
+cfg.QUALITY_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)   # the date range of the sync comes from here
+cfg.QUALITY_LOG_FILE.write_text(json.dumps({"days": [{"date": "2026-03-01", "quality": "high"}]}), encoding="utf-8")
+cfg.CONTEXT_WEATHER_SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+(cfg.CONTEXT_WEATHER_SUMMARY_DIR / "weather_2026-03-01.json").write_text(
+    json.dumps({"date": "2026-03-01", "fields": {"temperature_2m_max": 25.0}}), encoding="utf-8")
+du._run_cache_sync({"base_dir": sys.argv[2]})
+import sqlite3
+conn = sqlite3.connect(mcp_sql.DB_PATH)
+print("ROWS", [list(r) for r in conn.execute("SELECT * FROM mcp_context_days")])
+"""
+
+with _isolated_log_env("du_cache_real") as _b:
+    _a = _b / "archive"
+    _env = {**os.environ, "GARMIN_OUTPUT_DIR": str(_a), "USERPROFILE": str(_b / "home"), "HOME": str(_b / "home"),
+            "GARMIN_MCP_DIARY_ENABLED": "0", "GARMIN_MCP_DIARY_EXPORT_ENABLED": "0", "PYTHONIOENCODING": "utf-8"}
+    (_b / "home").mkdir(parents=True, exist_ok=True)
+    _p = _sp12.run([_sys12.executable, "-c", _CHILD12, str(_SRC12 / "scheduler" / "daily_update.py"), str(_a)],
+                   capture_output=True, text=True, encoding="utf-8", env=_env, timeout=120)
+    _rows = [line for line in _p.stdout.splitlines() if line.startswith("ROWS")]
+    check("D12 real run: ends cleanly and reports a synced cache", _p.returncode == 0 and "Cache synced" in _p.stdout)
+    check("D12 real run: the context day of the archive is in the cache",
+          bool(_rows) and "2026-03-01" in _rows[0] and "25.0" in _rows[0])
+    if _p.returncode != 0 or not _rows or "25.0" not in _rows[0]:
+        print(_p.stdout[-2000:], _p.stderr[-2000:])
 
 summary()

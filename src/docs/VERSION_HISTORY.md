@@ -2,6 +2,13 @@
 
 Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v1.7.9.11 — MCP over stdio, Health Summary PDF
+
+- A client such as Claude Desktop can start the MCP server itself, without a window or a port.
+- A new Health Summary PDF puts selected values of several periods on pages to print or hand over.
+- A damaged day file now costs only its own day instead of the whole period.
+- The MCP server window has no Restart button any more: close it and start the server again.
+
 ## v1.7.9.9 – v1.7.9.9.1 — Settings and live data corrected
 
 - The scheduled daily sync and the standalone app now use the days and pauses you set, and saving no longer resets the design and the Daily Sync options (v1.7.9.9).

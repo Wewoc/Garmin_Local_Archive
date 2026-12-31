@@ -31,6 +31,21 @@ from date_utils import date_range
 log = logging.getLogger(__name__)
 
 
+def _load_fields(f: Path) -> dict:
+    """The "fields" object of one day's file; {} with a warning when the file cannot be used (not readable, not
+    UTF-8, not JSON, not the expected objects): one damaged file costs its own day, not the whole period."""
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as e:
+        log.warning(f"_context_io: could not read {f}: {e}")
+        return {}
+    fields = data.get("fields", {}) if isinstance(data, dict) else None
+    if not isinstance(fields, dict):
+        log.warning(f"_context_io: could not read {f}: not a JSON object with fields")
+        return {}
+    return fields
+
+
 def read_summary_field(output_dir: Path, file_prefix: str, internal_key: str,
                         date_from: str, date_to: str) -> dict:
     """Read daily values from summary/*.json. Source-agnostic version of
@@ -40,11 +55,7 @@ def read_summary_field(output_dir: Path, file_prefix: str, internal_key: str,
         f     = output_dir / f"{file_prefix}{ds}.json"
         value = None
         if f.exists():
-            try:
-                data  = json.loads(f.read_text(encoding="utf-8"))
-                value = data.get("fields", {}).get(internal_key)
-            except (json.JSONDecodeError, OSError) as e:
-                log.warning(f"_context_io: could not read {f}: {e}")
+            value = _load_fields(f).get(internal_key)
         values.append({"date": ds, "value": value})
     return {"values": values, "source_resolution": "daily"}
 
@@ -61,10 +72,6 @@ def read_raw_field(raw_dir: Path, file_prefix: str, internal_key: str,
         f      = raw_dir / f"{file_prefix}{ds}.json"
         series = []
         if f.exists():
-            try:
-                data   = json.loads(f.read_text(encoding="utf-8"))
-                series = data.get("fields", {}).get(internal_key, [])
-            except (json.JSONDecodeError, OSError) as e:
-                log.warning(f"_context_io: could not read {f}: {e}")
+            series = _load_fields(f).get(internal_key, [])
         values.append({"date": ds, "series": series})
     return {"values": values, "source_resolution": "intraday"}

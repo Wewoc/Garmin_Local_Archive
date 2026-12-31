@@ -13,13 +13,13 @@ mcp_sql.py's job) and no MCP-SDK dependency — this module is plain
 Python, fully callable in isolation from mcp_server.py, exactly the
 Single-Responsibility split KONZEPT_mcp_sqlite_proxy_V2.md specifies.
 
-One mechanism, two callers (NOTES_v1.7.1_vorbereitung.md /
+One mechanism, several callers (NOTES_v1.7.1_vorbereitung.md /
 NOTES_v1.7.1_session2.md): sync_all() runs identically whether called
-from clients/mcp_server.py's boot sequence (before mcp.run(), result
-only logged — LLM is not connected yet) or from the refresh_cache() MCP
-tool (LLM-triggered, result returned as the tool's answer). No second
-code path, no boot-specific or refresh-specific branch anywhere in this
-module.
+from clients/mcp_server.py's boot sequence (HTTP or --stdio, before
+mcp.run(), result only logged), from the refresh_cache() MCP tool (result
+returned as the tool's answer), from exports/export_runner.py or from
+scheduler/daily_update.py. No second code path; the callers differ only
+in is_boot (port guard) and wait_seconds (lock of another process).
 
 Broker access exclusively through maps/mcp_map.py — never a direct
 import of maps/gateway_map.py, maps/metadata_map.py, or any domain
@@ -41,7 +41,7 @@ clients/ is already on sys.path by the time this module loads
 resolves the same way mcp_map/garmin_config already do.
 
 Concurrency (NOTES_v1.7.1_session2.md; see KNOWN_ISSUES.md for the
-case-1 diagnosis), two distinct cases:
+case-1 diagnosis), three distinct cases:
   1. Two parallel mcp_server.py process starts, both mid boot-sync
      before either reaches mcp.run()'s own bind-based guard — closed
      by binding garmin_config.MCP_HTTP_PORT for the duration of
@@ -59,6 +59,18 @@ case-1 diagnosis), two distinct cases:
      garmin_quality.py's QUALITY_LOCK precedent. This is the right
      guard for this case; the port-bind in case 1 does not also cover
      it.
+  3. Two processes that sync the same cache (server, export from the
+     GUI, daily run) — guarded by a lock file next to the database
+     (mcp_sync.lock, garmin_personal_lock.try_lock()), taken inside
+     _REFRESH_LOCK so that calls within one process wait for each
+     other as before, and after the port guard of case 1, so that a
+     second server start is still refused at once while the first one
+     waits. A caller says how long it waits (wait_seconds), then
+     SyncBusy is raised and the cache was not touched. If no lock can
+     be taken at all ("unavailable": folder not writable, not
+     Windows) the sync runs without it and logs a warning — unlike the
+     Personal run, for which "no lock" means "do not run": here the
+     worst case is a sync that fails and is repeated by the next one.
 
 Per-unit error handling (NOTES_v1.7.1_session2.md): a single failing
 day/file/entry is caught, logged, and skipped — it never aborts the
@@ -91,10 +103,12 @@ import logging
 import socket
 import statistics
 import threading
+import time
 from pathlib import Path
 
 from garmin import atomic_io as aio
 from garmin import garmin_config as cfg
+from garmin import garmin_personal_lock
 from maps import mcp_map
 
 import mcp_sql
@@ -1085,25 +1099,74 @@ def _sync_raw_fields() -> tuple[int, int]:
     return days_touched, fields_failed
 
 
-def sync_all(is_boot: bool = False) -> dict:
+SYNC_LOCK_FILE_NAME = "mcp_sync.lock"
+SYNC_WAIT_SECONDS = 600   # export, server start and daily run wait; above the longest rebuild measured (433 s)
+_LOCK_RETRY_SECONDS = 0.5
+
+
+class SyncBusy(RuntimeError):
+    """Another process is syncing the cache; this call did not touch the cache."""
+
+
+def _acquire_sync_lock(wait_seconds: float):
     """
-    Runs a full sync pass — all three forms, all data sources, both
-    boot-sync and refresh_cache() call this (see module docstring).
+    The lock against a sync in another process (module docstring, case 3).
+    Returns the lock object, to be used as a context manager; it is not held
+    only in the "unavailable" case, where the sync runs anyway. Raises
+    SyncBusy when another holder keeps it longer than wait_seconds.
+    """
+    path = mcp_sql.DB_PATH.parent / SYNC_LOCK_FILE_NAME
+    try:
+        # The folder has to exist before the lock: mcp_sql creates it only
+        # with its first connection, and without it the very first sync
+        # would run unprotected.
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass                            # try_lock() then answers "unavailable"
+
+    deadline = time.monotonic() + wait_seconds
+    announced = False
+    while True:
+        lock = garmin_personal_lock.try_lock(path)
+        if lock:
+            return lock
+        if lock.state == "unavailable":
+            logger.warning("No sync lock possible at %s — syncing without it", path)
+            return lock
+        if time.monotonic() >= deadline:
+            raise SyncBusy(
+                "Another process is syncing the cache (waited %.0f s)" % wait_seconds)
+        if not announced:
+            logger.info("Another process is syncing the cache — waiting up to %.0f s", wait_seconds)
+            announced = True
+        time.sleep(_LOCK_RETRY_SECONDS)
+
+
+def sync_all(is_boot: bool = False, wait_seconds: float = 0.0) -> dict:
+    """
+    Runs a full sync pass — all three forms, all data sources; every
+    caller uses this (see module docstring).
     Guarded by _REFRESH_LOCK against overlapping calls (case 2 in the
     module docstring's concurrency section); a second call arriving
     while one is already running blocks until the first completes
-    rather than running concurrently.
+    rather than running concurrently. A sync in ANOTHER process is
+    guarded by the lock file (case 3).
+
+    wait_seconds : float
+      How long to wait for a sync in another process. 0 (refresh_cache())
+      gives up at once; the export, the server start and the daily run wait
+      SYNC_WAIT_SECONDS. When the time is up, SyncBusy is raised and the
+      cache was not touched.
 
     is_boot : bool
-      True  — called from mcp_server.py's startup sequence, before
-              mcp.run() has bound the port. The port-bind guard (case 1)
-              runs, protecting against two parallel process starts.
-      False — called from the refresh_cache() MCP tool while the server
-              is already running and legitimately holds the port. The
-              port-bind guard is skipped — attempting it here always
-              failed (the port is never free at this point), which
-              made refresh_cache() unconditionally error out at runtime
-              until this correction (2026-08-28 diagnosis session).
+      True  — HTTP server start, before mcp.run() has bound the port. The
+              port-bind guard (case 1) runs, protecting against two
+              parallel process starts.
+      False — everything else (--stdio start, refresh_cache(), export,
+              daily run): no port guard. While the HTTP server runs it
+              holds the port itself, so the guard always failed for
+              refresh_cache() until this correction (2026-08-28 diagnosis
+              session).
 
     Returns a result dict — used for the boot-log entry as well as the
     refresh_cache() MCP tool's direct answer to the LLM:
@@ -1177,7 +1240,14 @@ def sync_all(is_boot: bool = False) -> dict:
                     handler.close()
                 raise
 
+        sync_lock = None
         try:
+            # After the port guard (module docstring, case 3): a second server start is refused at once.
+            try:
+                sync_lock = _acquire_sync_lock(wait_seconds)
+            except SyncBusy as exc:
+                logger.warning("%s", exc)
+                raise
             mcp_sql.init_db()
             # Diary, step 1 (v1.7.8.1): a rebuild of the whole cache has to come before everything else.
             diary_feed, diary_info = _diary_begin()
@@ -1245,6 +1315,8 @@ def sync_all(is_boot: bool = False) -> dict:
             logger.info("Sync complete: %s", result)
             return result
         finally:
+            if sync_lock is not None:
+                sync_lock.release()
             if guard_socket is not None:
                 guard_socket.close()
             if handler is not None:

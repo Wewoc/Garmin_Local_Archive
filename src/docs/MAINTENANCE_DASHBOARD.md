@@ -33,6 +33,8 @@ garmin_app.py (GUI)
 | `dash_diary.py` | Passive: the text of a diary day, the presence rows and the payload for a page (v1.7.8.1, removable); the broker is handed in by the specialist |
 | `render/intraday_block.py` | Passive: the day view of the intraday series with an optional diary box; ids and function names carry a prefix (`sleep`, `explorer`) (v1.7.8.1) |
 | `dash_encryptor.py` | Sole Owner: HTML encryption for Encrypted Dashboard Export (v1.6.1+) |
+| `dashboards/health_summary_report.py` | Numbers of the Health Summary PDF, read through `health_map`; not a `*_dash.py`, so the runner does not pick it up (v1.7.9.11) |
+| `layouts/report_pdf.py` | Draws the Health Summary PDF and writes it into `dashboards/doctor-report/` (v1.7.9.11) |
 
 ### Invariants
 

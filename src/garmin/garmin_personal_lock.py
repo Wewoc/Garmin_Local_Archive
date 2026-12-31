@@ -8,6 +8,8 @@ garmin/garmin_personal_lock.py
 The lock against two runs at once that write the Personal store (v1.7.9.7, block P6c-1). Leaf: standard library only
 (msvcrt is imported inside the function), no import of garmin_config -- the caller passes the path of the lock file.
 run_personal() and the commit of the Force-Refetch (garmin_personal_force) take it (block P6c-2).
+A third user, on a file of its own: the cache sync (clients/mcp_update, sqlite/mcp_sync.lock). Other than the Personal
+run it goes on without the lock when the state is "unavailable" (see that module).
 
 try_lock(path) -> PersonalLock. The lock object has a state:
   "held"         this process holds the lock; release() (or the end of the process) frees it

@@ -741,6 +741,24 @@ def _read_raw_pct(field: str, date_from: str, date_to: str) -> dict:
     return {"values": values, "source_resolution": "daily"}
 
 
+def _load_day_file(f: Path) -> dict | None:
+    """
+    The JSON object of one day's file from summary/ or raw/, or None when the file cannot be
+    used: not readable, not UTF-8, not JSON, or JSON that is not an object. That is a warning,
+    never an exception: one damaged file costs its own day, not the whole requested period.
+    (UnicodeDecodeError and JSONDecodeError are both a ValueError.)
+    """
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as e:
+        log.warning(f"garmin_health_map: could not read {f}: {e}")
+        return None
+    if not isinstance(data, dict):
+        log.warning(f"garmin_health_map: could not read {f}: not a JSON object")
+        return None
+    return data
+
+
 def _read_daily(field: str, date_from: str, date_to: str) -> dict:
     """
     Read daily values from summary/.
@@ -752,14 +770,11 @@ def _read_daily(field: str, date_from: str, date_to: str) -> dict:
     for ds in date_range(date_from, date_to):
         f = cfg.SUMMARY_DIR / f"{cfg.SUMMARY_FILE_PREFIX}{ds}.json"
         value = None
-        if f.exists():
-            try:
-                data         = json.loads(f.read_text(encoding="utf-8"))
-                section_data = data.get(section)
-                if isinstance(section_data, dict):
-                    value = _get_nested(section_data, key)
-            except (json.JSONDecodeError, OSError) as e:
-                log.warning(f"garmin_health_map: could not read {f}: {e}")
+        data  = _load_day_file(f) if f.exists() else None
+        if data is not None:
+            section_data = data.get(section)
+            if isinstance(section_data, dict):
+                value = _get_nested(section_data, key)
         values.append({"date": ds, "value": value})
 
     return {"values": values, "source_resolution": "daily"}
@@ -842,7 +857,7 @@ def _read_bulk_series(field: str, ds: str, extract: dict):
         return None
     try:
         doc = json.loads(f.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as e:
+    except (ValueError, OSError) as e:
         _bulk_unusable(ds, f"cannot be read ({type(e).__name__})")
         return None
     if not isinstance(doc, dict):
@@ -946,19 +961,16 @@ def _read_api_series(ds: str, section: str, array_key: str, extract: dict):
     f = cfg.RAW_DIR / f"{cfg.RAW_FILE_PREFIX}{ds}.json"
     series = None
     dst_transition = False
-    if f.exists():
-        try:
-            data         = json.loads(f.read_text(encoding="utf-8"))
-            offset_hours, dst_transition = _device_offset(data)
-            section_data = data.get(section)
-            if isinstance(section_data, dict):
-                arr = section_data.get(array_key)
-                if isinstance(arr, list):
-                    series = _extract_series(arr, section_data, extract, offset_hours)
-            elif isinstance(section_data, list):
-                series = _extract_series(section_data, {}, extract, offset_hours)
-        except (json.JSONDecodeError, OSError) as e:
-            log.warning(f"garmin_health_map: could not read {f}: {e}")
+    data = _load_day_file(f) if f.exists() else None
+    if data is not None:
+        offset_hours, dst_transition = _device_offset(data)
+        section_data = data.get(section)
+        if isinstance(section_data, dict):
+            arr = section_data.get(array_key)
+            if isinstance(arr, list):
+                series = _extract_series(arr, section_data, extract, offset_hours)
+        elif isinstance(section_data, list):
+            series = _extract_series(section_data, {}, extract, offset_hours)
     return series, dst_transition
 
 
@@ -1035,7 +1047,7 @@ def _load_bulk_aggregates(ds: str):
     label = f"{ds} (daily values)"
     try:
         doc = json.loads(f.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as e:
+    except (ValueError, OSError) as e:
         _bulk_unusable(label, f"cannot be read ({type(e).__name__})")
         return None
     if not isinstance(doc, dict):
@@ -1101,12 +1113,9 @@ def _pct_dto(ds: str, section: str, dto_key: str, total_key: str):
     """
     f = cfg.RAW_DIR / f"{cfg.RAW_FILE_PREFIX}{ds}.json"
     if f.exists():
-        try:
-            dto = _usable_pct_dto(json.loads(f.read_text(encoding="utf-8")), section, dto_key, total_key)
-            if dto is not None:
-                return dto
-        except (json.JSONDecodeError, OSError) as e:
-            log.warning(f"garmin_health_map: could not read {f}: {e}")
+        dto = _usable_pct_dto(_load_day_file(f), section, dto_key, total_key)
+        if dto is not None:
+            return dto
     dto = _usable_pct_dto(_load_personal_raw(ds), section, dto_key, total_key)
     if dto is not None:
         return dto
@@ -1431,12 +1440,9 @@ def get_raw(field: str, date_from: str, date_to: str) -> dict:
     for ds in date_range(date_from, date_to):
         f = cfg.RAW_DIR / f"{cfg.RAW_FILE_PREFIX}{ds}.json"
         payload = None
-        if f.exists():
-            try:
-                data = json.loads(f.read_text(encoding="utf-8"))
-                payload = data.get(endpoint)
-            except (json.JSONDecodeError, OSError) as e:
-                log.warning(f"garmin_health_map: could not read {f}: {e}")
+        data = _load_day_file(f) if f.exists() else None
+        if data is not None:
+            payload = data.get(endpoint)
         values.append({"date": ds, "raw": payload})
 
     return {"values": values, "source_resolution": "raw"}

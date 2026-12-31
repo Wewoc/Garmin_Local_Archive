@@ -47,6 +47,13 @@ upgraded). Host is hardcoded "127.0.0.1", not configurable — a
 deliberate security boundary. Port is garmin_config.MCP_HTTP_PORT
 (ENV > config file > default 8756). Logging always goes to stderr.
 
+Second transport, "--stdio" (MCP-stdio S2): an MCP client (for example Claude Desktop) starts the server
+itself and talks to it over stdin/stdout. No window (whatever MCP_HEADLESS says), no port, no port guard;
+stdout carries the protocol and nothing else. It does not start without an existing data folder. Its boot log is ~/.garmin_mcp_server_boot_stdio.log and its
+operational log lies in garmin_data/log/mcp/stdio/, so that neither replaces the log of an HTTP server.
+Without a parameter everything is HTTP as before; GLA itself (Start button, chat) always uses HTTP. Any
+other parameter ends the program with a message.
+
 Extra allowed hosts: the DNS-rebinding allowed_hosts/allowed_origins
 check below is a separate mechanism from the hardcoded bind host above
 — it validates the incoming Host/Origin headers, not which network
@@ -62,7 +69,7 @@ applies exactly as before.
 
 Startup mode: the window stays the DEFAULT entry point, coupled to the
 server ("the window is the server" — window closed = process closed).
-main() opens clients/mcp_server_gui.py::run_gui(), which starts the
+Without --stdio, main() opens clients/mcp_server_gui.py::run_gui(), which starts the
 HTTP server in a daemon thread and blocks in Tkinter's mainloop() on
 this thread, unless garmin_config.MCP_HEADLESS is true (ENV/config-file
 driven, NOT a CLI flag) — in that case main() calls _run_headless()
@@ -80,8 +87,9 @@ case) and logged, no separate pre-flight check needed. The
 mcp_server_gui.py restart-confirmation poll does a TCP-connect-ping
 loop against the port instead of watching a lockfile for a new PID.
 
-Boot-log setup (_setup_boot_log()) runs before anything else in main(),
-including before the cloud-config check below, so import-time failures
+Boot-log setup (_setup_boot_log()) runs right after the parameter and
+data-folder checks of --stdio (their messages go to stderr only),
+before the cloud-config check below, so import-time failures
 in garmin_config or the MCP SDK are still captured somewhere on disk.
 The operational log (inside the archive, rotating —
 _start_operational_log() below) replaces the boot log once
@@ -217,9 +225,8 @@ def _register_embedded_packages() -> None:
 _register_embedded_packages()
 
 # ── Logging — stderr only ────────────────────────────────────────────────
-# HTTP transport does not reserve stdout as a wire protocol channel the
-# way stdio did (v1.7.0.1) — but logging stays on stderr regardless, a
-# harmless, working convention with no reason to change. logging is
+# With --stdio, stdout is the protocol channel: logging must stay on stderr.
+# HTTP does not need this, the same handler is used for both. logging is
 # configured before any other project import runs, in case an imported
 # module logs at import time.
 logging.basicConfig(
@@ -304,9 +311,14 @@ import mcp_sql  # noqa: E402 — after path/logging setup, v1.7.1.1
 # import mcp_field_registry themselves.
 
 
-def _setup_boot_log() -> logging.FileHandler:
+BOOT_LOG_NAME = ".garmin_mcp_server_boot.log"
+BOOT_LOG_NAME_STDIO = ".garmin_mcp_server_boot_stdio.log"   # must not overwrite the HTTP server's boot log
+
+
+def _setup_boot_log(name: str = BOOT_LOG_NAME) -> logging.FileHandler:
     """Attaches a FileHandler next to MCP_SERVER_CONFIG_FILE
-    (~/.garmin_mcp_server_boot.log) to the root logger — captures
+    (~/.garmin_mcp_server_boot.log, for --stdio
+    ~/.garmin_mcp_server_boot_stdio.log) to the root logger — captures
     everything from process start until the operational log (inside the
     archive, once MCP_BASE_DIR/base_dir is confirmed reachable) takes
     over. No rotation: each run overwrites the previous boot attempt —
@@ -315,7 +327,7 @@ def _setup_boot_log() -> logging.FileHandler:
     the caller (main()) can remove it once the operational log is up —
     no permanent duplication between boot log and operational log, per
     session decision (v1.7 Teilbauauftrag f)."""
-    boot_log_path = cfg.MCP_SERVER_CONFIG_FILE.parent / ".garmin_mcp_server_boot.log"
+    boot_log_path = cfg.MCP_SERVER_CONFIG_FILE.parent / name
     handler = logging.FileHandler(boot_log_path, mode="w", encoding="utf-8")
     handler.setFormatter(
         logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
@@ -332,8 +344,9 @@ LOG_MCP_MAX = 30  # rolling log file limit, same convention as
 # file dependency between the two.
 
 
-def _start_operational_log(base_dir: Path) -> logging.FileHandler | None:
-    """Creates <base_dir>/garmin_data/log/mcp/mcp_YYYY-MM-DD_HHMMSS.log,
+def _start_operational_log(base_dir: Path, subfolder: str = "") -> logging.FileHandler | None:
+    """Creates <base_dir>/garmin_data/log/mcp/[subfolder/]mcp_YYYY-MM-DD_HHMMSS.log
+    (subfolder "stdio" for a stdio server, which also has its own 30 files),
     attaches a FileHandler to the root logger, and prunes older files
     beyond LOG_MCP_MAX — same rotation shape as daily_update.py's
     _start_daily_log(). Returns None (not an error) if base_dir is not
@@ -347,7 +360,7 @@ def _start_operational_log(base_dir: Path) -> logging.FileHandler | None:
     module already imports mcp_server_gui.py to call run_gui())."""
     import datetime
 
-    log_dir = base_dir / "garmin_data" / "log" / "mcp"
+    log_dir = base_dir / "garmin_data" / "log" / "mcp" / subfolder
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -398,10 +411,10 @@ def _cloud_llm_config_available() -> bool:
     return bool(cloud_credential_store.get_api_key(provider))
 
 
-def _run_startup_sync() -> None:
+def _run_startup_sync(is_boot: bool = True) -> None:
     """
     SQLite proxy boot sync (v1.7.1) — runs synchronously, blocking,
-    before mcp.run() is reached on either startup path (headless or
+    before mcp.run() is reached on any startup path (stdio, headless or
     windowed). A single named function called once from main(), before
     the MCP_HEADLESS branch — both _run_headless() below and
     mcp_server_gui.py::run_gui() (called from the windowed branch) then
@@ -410,10 +423,10 @@ def _run_startup_sync() -> None:
     decision, NOTES_v1.7.1_session2.md).
 
     Result is logged only — the LLM is not connected yet at this point
-    in either startup path (mcp.run() has not been reached). The same
+    in any startup path (mcp.run() has not been reached). The same
     mcp_update.sync_all() mechanism, called again later via the
     refresh_cache() tool below, returns its result directly to the LLM
-    instead — one shared sync mechanism, two callers that now pass a
+    instead — one shared sync mechanism, several callers that pass a
     different is_boot value (2026-08-28 correction: the port-bind
     concurrency guard inside sync_all() only makes sense here, before
     mcp.run() has bound the port — see mcp_update.py's module docstring
@@ -422,10 +435,20 @@ def _run_startup_sync() -> None:
     A failure here is not caught — an unusable SQLite cache at boot is
     surfaced immediately in the boot log rather than silently starting
     an MCP server whose refresh_cache() tool would then also fail on
-    first use.
+    first use. When another process (export, daily run) is syncing right
+    now, the start waits for it up to mcp_update.SYNC_WAIT_SECONDS; after
+    that it fails like any other unusable cache. A second server start
+    is refused at once by the port guard and does not wait.
+
+    is_boot=False is the --stdio start: it uses no port, so the guard is
+    left out; the wait for another process is the same.
     """
     logger.info("Starting SQLite proxy boot sync...")
-    result = mcp_update.sync_all(is_boot=True)
+    try:
+        result = mcp_update.sync_all(is_boot=is_boot, wait_seconds=mcp_update.SYNC_WAIT_SECONDS)
+    except mcp_update.SyncBusy as exc:
+        logger.error("Could not start: %s — start the server again when it has finished", exc)
+        raise
     logger.info("Boot sync complete: %s", result)
 
 
@@ -784,8 +807,35 @@ def refresh_cache() -> dict:
     just completed) might not yet be reflected in query results. Runs
     the same sync the server already performs automatically at startup.
     May take a while on a large pending delta (long idle period since
-    the last sync) — this call blocks until the sync finishes."""
-    return mcp_update.sync_all()
+    the last sync) — this call blocks until the sync finishes. If
+    another program is syncing the cache at this moment, it returns
+    "sync_skipped" at once; try again a little later."""
+    try:
+        return mcp_update.sync_all()
+    except mcp_update.SyncBusy as exc:
+        logger.warning("refresh_cache skipped: %s", exc)
+        return {"sync_skipped": True, "reason": str(exc)}
+
+
+def _hand_over_to_operational_log(boot_handler: logging.FileHandler, subfolder: str = "") -> None:
+    """Starts the operational log and closes the boot log; if that fails, the boot log stays."""
+    op_handler = _start_operational_log(cfg.MCP_BASE_DIR, subfolder)
+    if op_handler is not None:
+        logging.getLogger().removeHandler(boot_handler)
+        boot_handler.close()
+        logger.info("Operational log started under %s — boot log closed",
+                    cfg.MCP_BASE_DIR)
+    else:
+        logger.warning(
+            "Could not start operational log under %s — boot log stays "
+            "active for this session", cfg.MCP_BASE_DIR)
+
+
+def _run_stdio(boot_handler: logging.FileHandler) -> None:
+    """--stdio (MCP-stdio S2): the protocol runs over stdin/stdout until the client closes stdin."""
+    _hand_over_to_operational_log(boot_handler, "stdio")
+    logger.info("Starting Garmin Local Archive MCP server (stdio)")
+    mcp.run(transport="stdio")
 
 
 def _run_headless(boot_handler: logging.FileHandler) -> None:
@@ -798,16 +848,7 @@ def _run_headless(boot_handler: logging.FileHandler) -> None:
     case, mcp_server_gui.py::run_gui() does the equivalent for the
     windowed case (same _start_operational_log() callable, passed in
     there instead of called directly, see that function's docstring)."""
-    op_handler = _start_operational_log(cfg.MCP_BASE_DIR)
-    if op_handler is not None:
-        logging.getLogger().removeHandler(boot_handler)
-        boot_handler.close()
-        logger.info("Operational log started under %s — boot log closed",
-                    cfg.MCP_BASE_DIR)
-    else:
-        logger.warning(
-            "Could not start operational log under %s — boot log stays "
-            "active for this session", cfg.MCP_BASE_DIR)
+    _hand_over_to_operational_log(boot_handler)
 
     logger.info("Starting Garmin Local Archive MCP server (headless) on "
                 "http://127.0.0.1:%d", cfg.MCP_HTTP_PORT)
@@ -821,10 +862,42 @@ def _run_headless(boot_handler: logging.FileHandler) -> None:
         sys.exit(1)
 
 
-def main() -> None:
-    boot_handler = _setup_boot_log()
+def _wants_stdio(argv) -> bool:
+    """True for exactly "--stdio", False without parameters. Anything else ends the program (exit code 2):
+    a mistyped parameter must not start an HTTP server or a window that the caller does not expect."""
+    if not argv:
+        return False
+    if list(argv) == ["--stdio"]:
+        return True
+    logger.error("Unknown parameter(s): %s — the only one is --stdio", " ".join(argv))
+    sys.exit(2)
+
+
+def _require_data_folder() -> None:
+    """--stdio only: without a saved or given data folder that exists the server would answer from an
+    empty archive (~/local_archive, or a new one where a moved folder was), and no window shows the path. GARMIN_OUTPUT_DIR is set here either by the caller or
+    from the saved base_dir (ENV setup above). Exit code 2, before anything is created."""
+    folder = os.environ.get("GARMIN_OUTPUT_DIR")
+    if folder:
+        if Path(folder).expanduser().is_dir():
+            return
+        logger.error("Data folder not found: %s — connect the drive or save the current folder in the settings, "
+                     "then start the client again", folder)
+        sys.exit(2)
+    logger.error("No data folder configured: save the settings once (GLA, tab 'MCP Server', 'Save Settings'; "
+                 "or 'Save' in the server's own window) "
+                 "or set GARMIN_OUTPUT_DIR, then start the client again")
+    sys.exit(2)
+
+
+def main(argv=()) -> None:
+    stdio = _wants_stdio(argv)          # before the boot log: a wrong call overwrites nothing
+    if stdio:
+        _require_data_folder()
+    boot_log_name = BOOT_LOG_NAME_STDIO if stdio else BOOT_LOG_NAME
+    boot_handler = _setup_boot_log(boot_log_name)
     logger.info("mcp_server.exe starting — boot log at %s",
-                cfg.MCP_SERVER_CONFIG_FILE.parent / ".garmin_mcp_server_boot.log")
+                cfg.MCP_SERVER_CONFIG_FILE.parent / boot_log_name)
 
     if cfg.MCP_LLM_BACKEND == "cloud" and not _cloud_llm_config_available():
         logger.warning(
@@ -837,7 +910,11 @@ def main() -> None:
     # below (headless or windowed) reaches mcp.run() — see
     # _run_startup_sync()'s own docstring for why this sits here rather
     # than inside _run_headless() or mcp_server_gui.py::run_gui().
-    _run_startup_sync()
+    _run_startup_sync(is_boot=not stdio)
+
+    if stdio:
+        _run_stdio(boot_handler)
+        return
 
     if cfg.MCP_HEADLESS:
         _run_headless(boot_handler)
@@ -855,4 +932,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

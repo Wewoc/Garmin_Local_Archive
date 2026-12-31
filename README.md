@@ -51,11 +51,12 @@ No Garmin account yet, or just want to see it in action? A synthetic 180-day dem
 - **Live sync** pulls recent days from Garmin Connect. A background timer (while the app is open) repairs and completes days.
 - **Bulk Import** loads your history from the Garmin data export (ZIP): daily values and the heart-rate curve. What the API delivered is never overwritten. **Export Scan** shows what your export holds. [More](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/README_APP.md)
 - **Dashboards:** health analysis, timeseries, heatmap, sleep, recovery, explorer, daily overview and your own selection, as HTML, Excel or JSON; plus a Live Tracking page. [More](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/USER_GUIDE.txt)
+- **Health Summary PDF:** a printable overview of selected values with charts and tables, in English or German, for example for a doctor's visit. No medical report, and not encrypted. [More](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/USER_GUIDE.txt)
 - **Context data:** weather, pollen and air quality next to your health data.
 - **Export** to JSON, CSV or InfluxDB Line Protocol, on demand or with the daily sync.
 - **Diary:** a note per day and your own values, typed by hand. Nothing of it leaves the program unless you switch that on. [More](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/REFERENCE_DIARY.md)
 - **Chat** with a local Ollama model or a cloud model (Anthropic, OpenAI) about your data.
-- **MCP server:** your own AI client (Claude Desktop, Open WebUI and others) queries the archive, on this computer only by default. [Tools](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/REFERENCE_MCP.md)
+- **MCP server:** your own AI client (Claude Desktop, Open WebUI and others) queries the archive, on this computer only by default, over HTTP or started by the client itself (`--stdio`). [Tools](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/REFERENCE_MCP.md)
 - **Backup and mirror:** automatic backups and an encrypted copy of the archive.
 
 ### What each import path delivers

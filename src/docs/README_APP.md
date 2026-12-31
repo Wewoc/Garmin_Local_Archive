@@ -1,4 +1,4 @@
-# Garmin Local Archive — Desktop App v1.7.9.10
+# Garmin Local Archive — Desktop App v1.7.9.11
 
 Drei Dokumente:
   QUICKSTART.txt   → first-time setup in a few minutes
@@ -261,6 +261,7 @@ The panel refreshes automatically after every Sync and Bulk Import.
 
 - HTML dashboards need an internet connection once, to download Plotly (~3 MB). It is cached locally after that.
 - The HTML output of a Custom Dashboard can be encrypted with AES-256 (optional).
+- "Health Summary PDF" (Settings tab, Outputs) makes a printable summary of selected values and periods, in English or German. The PDF is not encrypted and is no medical report.
 - CSV export: delimiter (`;` or `,`) and decimal separator are chosen together, so German Excel opens the file correctly. Intraday series are not part of the CSV.
 
 ---
@@ -402,7 +403,34 @@ In Open WebUI: **Settings → Connections → MCP Servers → Add Connection**.
 
 Save the connection, then enable it in a chat via the tools/connectors picker.
 
-**Claude Desktop** and other MCP clients connect the same server differently — usually via a JSON config file (`mcpServers` entry) rather than an in-app dialog. Check the client's own MCP documentation for the exact syntax; the server URL and port above stay the same regardless of client.
+**Claude Desktop** and other MCP clients connect the same server differently — usually via a JSON config file (`mcpServers` entry) rather than an in-app dialog. Check the client's own MCP documentation for the exact syntax; a client that connects to a running server uses the URL and port above. A client that starts the server itself is covered in the next section.
+
+### Letting the client start the server itself (`--stdio`)
+
+Some clients do not connect to a running server but start the program themselves. For these, start the server with the parameter `--stdio`. No window opens and no port is used; you do not need to start anything in GLA first. The data folder and the diary switches come from your saved MCP settings: open the **MCP Server** tab and click **Save Settings** once (without GLA: **Save** in the server's own window), otherwise the server ends at once with the message "No data folder configured". If the saved folder does not exist (renamed, moved, drive not connected), it ends with "Data folder not found".
+
+**Build the cache once before you set up the client:** start the MCP server once from the app (or run a data export) and wait until it is ready. The first build can take several minutes on a large archive, and a client may give up before it is done. With the cache in place the start usually takes a few seconds; after a long pause, an update of the app or a change of "Diary in MCP" it takes longer.
+
+Standalone version (`mcp_server.exe`), entry in the client's JSON config (adjust the path):
+
+```json
+{
+  "mcpServers": {
+    "garmin": {
+      "command": "C:\\Path\\To\\mcp_server.exe",
+      "args": ["--stdio"]
+    }
+  }
+}
+```
+
+Standard version (Python): use `"command": "python"` and `"args": ["C:\\Path\\To\\scripts\\clients\\mcp_server.py", "--stdio"]`. `Starte_MCP_Server.bat` does not pass the parameter on, so do not use it here.
+
+Good to know:
+
+- The app does not see a server that a client started: it shows "not running" and its Stop button does not end it. Close the client before you update GLA.
+- If an export or the daily sync is updating the cache at that moment, the server waits up to ten minutes and then does not start. Start the client again a little later.
+- The log of such a server is in `garmin_data/log/mcp/stdio/`, its start log in `.garmin_mcp_server_boot_stdio.log` in your user folder.
 
 ### Which Ollama model works well with the MCP Server?
 

@@ -12,16 +12,17 @@ talks to it over stdin/stdout.
 
 Zero modifications to mcp_server.py or garmin_config.py: imports the
 module completely unmodified and runs its already-constructed FastMCP
-instance with transport="stdio" instead of calling main() (which always
-serves streamable-http — see entrypoint.py in this same folder for the
+instance with transport="stdio" instead of calling main() (which serves
+streamable-http unless started with --stdio; bypassing it also skips the
+data-folder check of --stdio — see entrypoint.py in this same folder for the
 container-only override used for direct/non-proxied Docker testing).
 mcp.run(transport="stdio") is a first-class option on the same FastMCP
 instance (verified against mcp==1.30.0's own Literal["stdio", "sse",
 "streamable-http"] signature) — this is not a hack, just a different
 transport choice made outside of main()'s own dispatch.
 
-Keeps the same SQLite boot sync main() performs (_run_startup_sync())
-so refresh_cache()/query tools see a built cache; skips mcp_server.py's
+Runs the SQLite boot sync (_run_startup_sync(), with the port guard,
+unlike main()'s --stdio start) so refresh_cache()/query tools see a built cache; skips mcp_server.py's
 own boot-log-file handling (_setup_boot_log()) — logging still reaches
 stderr via the logging.basicConfig() call at mcp_server.py's module
 level, which is all a short-lived sandboxed verification run needs.

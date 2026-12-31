@@ -80,6 +80,11 @@ for one specific case: `date_from` after `date_to` silently produces an
 empty range — no exception is raised, there is simply nothing to iterate
 over.
 
+A day file that cannot be read (not UTF-8, no valid JSON, no JSON object, locked) costs only its own day:
+the day is `None` and the reason goes to `logging` as a warning. Before v1.7.9.11 a file that was not UTF-8
+emptied the field for the whole range. The context brokers follow the same rule. For the MCP cache such a
+day now counts as a day without a value, as a file with invalid JSON always did, not as an error to try again.
+
 **Second track for intraday series (v1.7.6).** For `resolution="intraday"` a field can have more than one source ("track"), listed in `garmin_health_map._SERIES_TRACKS`. Today two fields have more than one: `heart_rate_series` has three, `("api", "personal", "bulk")`, and `spo2_series` two, `("api", "personal")` (v1.7.9.4). The API series from `raw/` is read first. The Personal series (the raw day in `garmin_data/personal/raw/`, read only when the day has a Personal file) replaces it only with strictly more measured values (a tie goes to the API); for the heart rate, the series of the Garmin export from the bulk store (`garmin_data/bulk/raw/`) follows only for a day neither track has a non-empty series for. A series wins as a whole; a day is never mixed from two tracks. Every intraday entry carries `series_source`: `"api"`, `"personal"`, `"bulk"`, or `None` when there is no non-empty series (`series` is `None` or `[]`). A bulk day is shifted with the start-of-day offset stored in it (`utc_offset_hours`, same rule as for API days); a bulk day that cannot be used (damaged, newer `schema_version`, no numeric offset, no samples section) is not used and logged once per day and process — never an exception, never a guessed offset. A Personal day is shifted with the offset of the section's own GMT and Local timestamp pair (the same rule as for API days) and is not used when that pair is incomplete, the file cannot be read, its `schema_version` is unknown or newer, or it holds no raw day of that date (one warning per day and process). Callers of `get()` need no change: field name, `series` shape and `dst_transition` are the same on both tracks. `resolution="live"` and `"daily"` are not affected.
 
 **Daily values only the Garmin export has (v1.7.6.1).** A field with a `bulk_daily` descriptor — today the four `stress_*_duration` fields — has no API source: its value for a day is read from the day's aggregates file in the bulk store (`garmin_data/bulk/aggregates/`), `aggregates.<section>.<key>`. A request for `resolution="intraday"` is answered with the daily values and `fallback=True`, like any daily field. A day that cannot be used (no file, damaged, not an object, newer `schema_version`, no `aggregates` object) or a value that is not a number is `"value": None` (one warning per day and process, never an exception). The percentage fields `sleep_*_pct` (`raw_pct`) read `raw/` and, only for a day whose `raw/` has no usable sleep object (a day that exists only in the export, or a raw file that cannot be read), the same object from the Personal store (v1.7.9.4) and, if that has none either, from the aggregates file — one source per day, never mixed field by field. All other daily fields read `summary/`, which holds one resolved value per day (API data first, the export fills what is missing; see `REFERENCE_GARMIN.md`). `get_raw()` reads `raw/` only and gives no value for an export-only day.
@@ -147,8 +152,9 @@ result = context_get(field, date_from, date_to, resolution="daily")
 Three distinct cases produce different `values` states — do not conflate them:
 - **Missing data for a day within a valid range:** the day still gets an
   entry in `values`, with `"value": None`. Days are never omitted.
-- **`error` present:** the source raised an exception during read (e.g. a
-  corrupt file). Only in this case is `values` an empty list `[]`.
+- **`error` present:** the source raised an exception during read. Only in
+  this case is `values` an empty list `[]`. A damaged day file does not
+  raise: only its day has no value (see above).
 - **`date_from` after `date_to`:** the underlying date-range helper yields
   no dates at all. `values` is `[]`, but silently — no `error` key, no
   exception.

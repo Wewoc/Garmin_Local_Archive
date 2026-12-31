@@ -321,7 +321,7 @@ class PanelMcp(QWidget):
 
         self._mcp_diary_hint = QLabel(
             "Off by default. The MCP server picks up a change at its next start. The first cache update "
-            "after switching \"Diary in MCP\" on or off (server start, refresh or export) rebuilds the "
+            "after switching \"Diary in MCP\" on or off (server start, refresh, export or daily run) rebuilds the "
             "whole cache and can take several minutes.")
         self._mcp_diary_hint.setFont(QFont("Segoe UI", 8))
         self._mcp_diary_hint.setStyleSheet(f"color: {self._app.TEXT2};")

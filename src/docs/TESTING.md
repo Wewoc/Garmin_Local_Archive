@@ -15,6 +15,8 @@ pytest tests/test_diary_panel.py              # Diary tab and its dialogs
 python tests/test_dashboard.py                # Dashboard pipeline
 python tests/test_broker.py                   # Broker layer (health_map / gateway_map routing, metadata_map)
 python tests/test_mcp.py                      # MCP layer (mcp_map protocol translation)
+python tests/test_mcp_sync_lock.py            # Lock between cache syncs of two processes
+python tests/test_mcp_stdio.py                # MCP server with --stdio
 python tests/test_export.py                   # Export Layer
 python tests/test_app_logic.py                # App layer (entry points, path resolution)
 python tests/test_daily_update.py             # Daily update (schema check, unattended migration with its safety copy, settings reach the run)
@@ -28,6 +30,7 @@ pytest tests/test_cloud_tool_chat.py          # Chat tab — Cloud + MCP tool-ca
 pytest tests/test_chat_session_store.py       # Chat tab — session save/load/resume
 pytest tests/test_cloud_credential_store.py   # Chat tab — API key storage in Windows Credential Manager
 pytest tests/test_mcp_process.py              # MCP Server Start/Stop process control
+pytest tests/test_health_summary.py           # Health Summary PDF: numbers, PDF, dialog
 python tests/test_updater.py                  # T2 + T3 self-updater
 ```
 

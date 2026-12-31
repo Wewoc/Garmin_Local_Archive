@@ -34,6 +34,7 @@ import theme
 from .popups import (
     capability_scan, dashboard_create, custom_dashboard, encrypted_dashboards,
     export_data, export_scan,   # export_scan: EXPORT-SCAN v1.7.7 — removable
+    health_summary,
 )
 from .outputs import (
     output_helpers, bulk_import, force_refetch, context_check, dashboards,
@@ -271,6 +272,18 @@ class PanelOutputs(QWidget):
         cust_row.addWidget(
             self._tip("Pick any Garmin + Context fields, build a one-off dashboard"))
         lay.addLayout(cust_row)
+
+        hs_row = QHBoxLayout()
+        hs_row.setContentsMargins(20, 2, 20, 2)
+        hs_row.setSpacing(4)
+        self._health_summary_btn = self._action_btn("🩺  Health Summary PDF", self._app.BG3,
+                                                    self._app.TEXT, self._open_health_summary_popup)
+        self._health_summary_btn.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                               QSizePolicy.Policy.Fixed)
+        hs_row.addWidget(self._health_summary_btn)
+        hs_row.addWidget(
+            self._tip("Key figures for several periods as a PDF to print, e.g. for a doctor's visit"))
+        lay.addLayout(hs_row)
 
         # ── Export Data (v1.7.4) ────────────────────────────────────────────────
         lay.addWidget(self._section_widget("Export Data"))
@@ -594,6 +607,12 @@ class PanelOutputs(QWidget):
 
     def _open_custom_dashboard_popup(self):
         custom_dashboard.open_popup(self)
+
+    # ── Health Summary PDF (v1.7.9.11) ───────────────────────────────────────────
+    # app/popups/health_summary.py; does not use dash_runner on purpose.
+
+    def _open_health_summary_popup(self):
+        health_summary.open_popup(self)
 
     # ── Encrypted Dashboards ───────────────────────────────────────────────────
     # Codereview v1.7.0.1, Baustein 1.4: moved to app/popups/encrypted_dashboards.py

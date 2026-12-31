@@ -1,5 +1,31 @@
 # Garmin Local Archive — Changelog
 
+## v1.7.9.11 — MCP over stdio, Health Summary PDF
+
+Two new features and one correction.
+
+**What changed:**
+- **`--stdio` for the MCP server:** a client such as Claude Desktop can start the server itself, without a window and
+  without a port. It does not start without an existing data folder. The HTTP start is unchanged.
+- **One cache update at a time:** server, data export and daily run share one query cache; a lock file
+  (`sqlite/mcp_sync.lock`) lets one process update it, the others wait up to 10 minutes.
+- **The daily run updates the query cache** if there is one.
+- **Health Summary PDF** (Settings tab, Outputs): key figures and charts of selected values for several periods as a PDF
+  to print or hand over, in English or German, with optional notes. It is not encrypted and not a medical report.
+- **A damaged day file costs only its own day** instead of the whole field of the requested period.
+
+**Removed:** the "Restart Server" button of the MCP server window. With an unchanged port it closed the window and left
+no server running. Save the settings, close the window and start the server again.
+
+**Known limits:** The app's status and Stop button do not see a server that a client started with `--stdio`.
+
+**New files:** `dashboards/health_summary_report.py`, `layouts/report_pdf.py`, `app/popups/health_summary.py`,
+`tests/test_health_summary.py`, `tests/test_mcp_stdio.py`, `tests/test_mcp_sync_lock.py`
+**Changed modules:** `clients/mcp_server.py`, `clients/mcp_update.py`, `scheduler/daily_update.py`,
+`exports/export_runner.py`, `maps/garmin_health_map.py`, `maps/_context_io.py`, `app/panel_outputs.py`,
+`compiler/build_manifest.py`, `version.py`; tests and documentation
+**Test result:** 15,050 checks in 97 suites, 0 failed (Python 3.13.9)
+
 ## v1.7.9.10 — Tests and mutation round for the v1.7.9.x modules
 
 Tests only, no change in what the program does: no code outside `tests/` changed apart from the version number.

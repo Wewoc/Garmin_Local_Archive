@@ -14,7 +14,7 @@ $BSuites = @(
     "test_personal_force.py", "test_personal_lock.py", "test_personal_entry.py", "test_personal_force_run.py",
     "test_personal_sync.py", "test_session_log.py", "test_key_status.py", "test_key_mask.py",
     "test_key_mask_wiring.py", "test_force_refetch_personal.py", "test_backup_personal.py", "test_density.py",
-    "test_updater.py"
+    "test_updater.py", "test_health_summary.py"
 )
 
 $ErrorActionPreference = "Continue"
@@ -175,6 +175,8 @@ Run-And-Tee "python" @("tests/test_local_context.py")  "test_local_context.py"
 Run-And-Tee "python" @("tests/test_dashboard.py")       "test_dashboard.py"
 Run-And-Tee "python" @("tests/test_broker.py")          "test_broker.py"
 Run-And-Tee "python" @("tests/test_mcp.py")              "test_mcp.py"
+Run-And-Tee "python" @("tests/test_mcp_stdio.py")            "test_mcp_stdio.py"           # MCP-stdio S2 — the start parameter --stdio
+Run-And-Tee "python" @("tests/test_mcp_sync_lock.py")        "test_mcp_sync_lock.py"       # MCP-stdio S1 — the lock against cache syncs of two processes
 Run-And-Tee "python" @("tests/test_export.py")          "test_export.py"
 Run-And-Tee "python" @("tests/test_app_logic.py")       "test_app_logic.py"
 Run-And-Tee "python" @("tests/test_updater.py")         "test_updater.py"
@@ -194,6 +196,7 @@ Run-And-Tee "pytest"  @("tests/test_cloud_tool_chat.py", "-v")      "test_cloud_
 Run-And-Tee "pytest"  @("tests/test_chat_session_store.py", "-v")   "test_chat_session_store.py"
 Run-And-Tee "pytest"  @("tests/test_cloud_credential_store.py", "-v") "test_cloud_credential_store.py"
 Run-And-Tee "pytest"  @("tests/test_mcp_process.py", "-v")           "test_mcp_process.py"
+Run-And-Tee "pytest"  @("tests/test_health_summary.py", "-v")        "test_health_summary.py"
 Run-And-Tee "python" @("tests/test_static.py")          "test_static.py"
 
 # Ein Name in $BSuites ohne Run-And-Tee-Zeile (oder ein Lauf ohne Suite) darf nicht gruen sein

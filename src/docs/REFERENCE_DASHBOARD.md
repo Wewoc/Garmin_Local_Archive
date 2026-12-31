@@ -389,6 +389,60 @@ multi-source specialists, which also don't scope bounds per-selection.
 
 *(v1.7.9.7)* In variant B `garmin_data/live/live.json` is never written: its only writer, `garmin_live_fetch.py`, runs only through the `garminconnect` access of variant A, and "Update Live" is blocked in variant B (`app/a_only_guard.py`). The page is built from the archive; the values for today stay empty (dashes) and the sleep block shows the line "No live snapshot for last night yet — showing archived data." (`layouts/render/live.py`).
 
+### `health_summary_report` + `report_pdf` — Health Summary PDF (v1.7.9.11)
+
+Not a specialist and not a `dash_runner` format. `app/popups/health_summary.py` calls both directly in a
+background thread:
+
+```python
+health_summary_report.build(levels, fields, today=None, progress=None) -> dict
+report_pdf.write(data, lang, dashboards_dir, notes="", note_lines=False) -> Path      # lang: "en" or "de"
+```
+
+`levels` is `{level: setting}` with the chosen levels of `archive`, `year`, `quarters`, `months`, `weeks`, `day`, `custom`. The setting is the number of complete periods for quarters (at most 8), months (12) and weeks (13), and
+`(date_from, date_to)` for `custom`. The running quarter, month or week is added to the complete ones and marked;
+it is left out when it has no day before today. A report never goes beyond yesterday; only a free period can end earlier. "Entire archive" is
+read from 2010-01-01 and starts with the first day that has a value of a chosen metric.
+
+| Figure | Rule |
+|---|---|
+| Mean, lowest, highest | of the daily values of the period |
+| Trend | mean of the second half minus mean of the first half; only from 28 days on, and only when each half has values on at least half of its days; the middle day of an odd number is in neither half |
+| vs. baseline | mean of the period minus the mean of the 90 days before it; needs at least 14 baseline values and 4 values in the period (1 for "Yesterday" and a free period of one day); none for the entire archive |
+| Days with data | days with a readable value, of all days; marked `*` below one half |
+
+Every level has two parts: first one chart per metric, then the table. A chart covers all rows of its level, and thin
+vertical lines mark the periods of the table. `metric["chart"]` holds its figures; it is `None` for a period of less
+than 7 days ("Yesterday", a very short free period), which has only the table.
+
+| In the chart | Rule |
+|---|---|
+| Line | daily values up to 100 days, means of 7 days up to 1100 days, means of 30 days beyond; a point without a value is a gap, never bridged. The points are counted back from the last day, so the first point also takes the leftover days (up to twice the size), although the legend names the plain size |
+| Grey band | the middle 80 % of the daily values; from 14 values on |
+| Dashed line | baseline: mean of the 90 days before the first day shown; from 14 values on; none for the entire archive |
+| Beside it | mean of the last 30 days (from 4 values on) and its difference to the baseline, taken from the rounded numbers so that it adds up on paper; for a free period or fewer than 45 days the mean of the whole period instead, without a difference |
+
+The baseline of a chart is not the one of a table row: in the table every period is compared with the 90 days before
+that period. Drawn with `QPainter` in black and grey. Five charts and the table of the last year fit on one page.
+
+A missing value is `None` and shown as a dash, never as 0. Steps, stress and sleep duration of 0 or below count as
+missing (watch not worn); 0 intensity minutes is a real value. `build()` returns raw numbers; rounding and the page
+texts are a matter of `report_pdf`. The names and units of the metrics, in both languages, are in `METRICS` of
+`health_summary_report`. No reference ranges: without age and sex they would be a guess.
+
+The broker reports a damaged day file only through `logging`. `build()` collects these warnings of its own thread and
+returns them, and the popup writes them to the log window (at most 20 warnings, then one line with the number of the
+others).
+
+Notes: free text from the dialog (at most 1000 characters and 20 lines) and six blank lines to write on by hand, both
+below the cover, or on a page of their own when the cover is full. They are marked as own entries, not measured
+values. The text goes only into the PDF, never into the log or a settings file; the popup keeps the last text in memory
+for the same data folder until the program ends.
+
+File: `dashboards/doctor-report/<date>/report_<date>.pdf` (a further report of the same day gets `_2`, `_3`, ...;
+none is overwritten). The PDF is made in memory with Qt (`QPdfWriter`, no extra
+library) and written with `atomic_io`. It is not encrypted.
+
 ### `custom_dash_builder` — Custom Dashboard Builder (v1.6.4)
 
 Not a specialist file — `dashboards/custom_dash_builder.py` builds an

@@ -61,6 +61,8 @@ collect_ignore = [
     "test_personal_orchestrator.py",  # v1.7.9.3 — the Personal run: days, connect, loop, marks (P2c-2b-2)
     "test_personal_finish.py",    # v1.7.9.4 — after the Personal run: summary, entry and mark of the Personal days (P3c-2b)
     "test_personal_force.py",     # v1.7.9.6 — the Personal Force-Refetch: preview, commit, finish (P5c-1, P5c-2b)
+    "test_mcp_stdio.py",          # MCP-stdio S2 — the start parameter --stdio
+    "test_mcp_sync_lock.py",      # MCP-stdio S1 — the lock against cache syncs of two processes
     "test_personal_lock.py",      # v1.7.9.7 — the lock against two runs that write the Personal store (P6c-1)
     "test_session_log.py",        # v1.7.9.7 — the session log file of one run (P6e-1)
     "test_personal_entry.py",     # v1.7.9.7 — the entry point of the Personal run (P6e-1)

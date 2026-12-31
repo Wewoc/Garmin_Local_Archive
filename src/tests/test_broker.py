@@ -1896,6 +1896,65 @@ check("alerts fields: a range gives every day in order, each from its own file",
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+#  One damaged day file costs its own day, not the whole period (v1.7.9.11)
+# ══════════════════════════════════════════════════════════════════════════════
+section("Damaged day files: only the day itself is lost")
+
+from maps import _context_io as _cio10                             # noqa: E402
+
+_DAYS10 = ["2025-03-01", "2025-03-02", "2025-03-03"]
+_BAD10  = {"not JSON": b"{ not json", "not UTF-8": b'{"x": "\xff\xfe"}', "a list": b"[1, 2]", "null": b"null", "a number": b"7"}
+
+
+def _put10(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode("utf-8"))
+
+
+def _vals10(field):
+    r = health_map.get(field, _DAYS10[0], _DAYS10[-1])["garmin"]
+    return [e["value"] for e in r["values"]], r.get("error")
+
+
+for _name10, _bytes10 in _BAD10.items():
+    for _d10 in _DAYS10:
+        _put10(cfg.SUMMARY_DIR / f"{cfg.SUMMARY_FILE_PREFIX}{_d10}.json", {"heartrate": {"resting_bpm": 51}})
+        _put10(cfg.RAW_DIR / f"{cfg.RAW_FILE_PREFIX}{_d10}.json",
+               {"sleep": {"dailySleepDTO": {"sleepTimeSeconds": 1000, "deepSleepSeconds": 250}}, "get_x": 1,
+                "heart_rates": {"heartRateValues": [[1740787200000, 60]]}})
+        _put10(cfg.BASE_DIR / "ctx10" / f"c_{_d10}.json", {"fields": {"t": 5, "s": [1]}})
+    for _p10 in (cfg.SUMMARY_DIR / f"{cfg.SUMMARY_FILE_PREFIX}{_DAYS10[1]}.json", cfg.RAW_DIR / f"{cfg.RAW_FILE_PREFIX}{_DAYS10[1]}.json",
+                 cfg.BASE_DIR / "ctx10" / f"c_{_DAYS10[1]}.json"):
+        _p10.write_bytes(_bytes10)
+    with _patch6.object(garmin_health_map.log, "warning") as _w10:
+        _rhr10 = _vals10("resting_heart_rate")
+        check(f"damaged day, {_name10}: a summary field loses that day only, no error for the field", _rhr10 == ([51, None, 51], None))
+        check(f"damaged day, {_name10}: ... with one warning that names the file",
+              _w10.call_count == 1 and _DAYS10[1] in str(_w10.call_args) and "could not read" in str(_w10.call_args))
+        check(f"damaged day, {_name10}: a sleep percentage from raw/ loses that day only", _vals10("sleep_deep_pct") == ([25.0, None, 25.0], None))
+        _ser10 = health_map.get("heart_rate_series", _DAYS10[0], _DAYS10[-1], resolution="intraday")["garmin"]
+        check(f"damaged day, {_name10}: an intraday series loses that day only",
+              "error" not in _ser10 and [e["series"] is not None for e in _ser10["values"]] == [True, False, True])
+        _rf10 = garmin_health_map.list_raw_fields()[0]
+        check(f"damaged day, {_name10}: the raw passthrough does not raise",
+              len(garmin_health_map.get_raw(_rf10, _DAYS10[0], _DAYS10[-1])["values"]) == 3)
+    with _patch6.object(_cio10.log, "warning") as _wc10:
+        check(f"damaged day, {_name10}: a context daily field and a context series lose that day only",
+              [e["value"] for e in _cio10.read_summary_field(cfg.BASE_DIR / "ctx10", "c_", "t", _DAYS10[0], _DAYS10[-1])["values"]] == [5, None, 5]
+              and [e["series"] for e in _cio10.read_raw_field(cfg.BASE_DIR / "ctx10", "c_", "s", _DAYS10[0], _DAYS10[-1])["values"]] == [[1], [], [1]]
+              and _wc10.call_count == 2)
+
+(cfg.BASE_DIR / "ctx10" / f"c_{_DAYS10[1]}.json").write_text('{"fields": null}', encoding="utf-8")
+check("damaged day: a context file whose fields are null loses that day only",
+      [e["value"] for e in _cio10.read_summary_field(cfg.BASE_DIR / "ctx10", "c_", "t", _DAYS10[0], _DAYS10[-1])["values"]] == [5, None, 5])
+
+for _dir10, _pre10, _load10 in ((cfg.BULK_RAW_DIR, cfg.BULK_FILE_PREFIX, lambda d: garmin_health_map._read_bulk_series("heart_rate_series", d, {})),
+                                (cfg.BULK_AGG_DIR, cfg.BULK_AGG_FILE_PREFIX, garmin_health_map._load_bulk_aggregates)):
+    _put10(_dir10 / f"{_pre10}2025-03-09.json", b'{"x": "\xff\xfe"}')
+    check(f"damaged day: a file in {_dir10.name}/ that is not UTF-8 is no day, no exception", _load10("2025-03-09") is None)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 #  Cleanup + summary
 # ══════════════════════════════════════════════════════════════════════════════
 

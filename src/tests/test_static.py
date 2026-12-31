@@ -1237,10 +1237,11 @@ check("7f Manifest: die drei Marker von garmin_personal_force stehen im Manifest
       {"def preview", "def commit", "def finish_days"} <= set(_pf_markers) and all(m in _pf_src for m in _pf_markers))
 
 # -- 7g. die Sperre gegen zwei Personal-Läufe (P6c-1) ---------------------------------------------------------------------
-section("7g. Sperre gegen zwei Personal-Läufe (P6c-1, P6c-2): genau zwei Aufrufer, der Dateiname nur in garmin_config und im Schreiber")
-# Die Aufrufer sind der Personal-Lauf und der Commit des Force-Refetch (P6c-2); eine Änderung dieser Menge braucht eine Entscheidung.
+section("7g. Die Dateisperre (P6c-1, P6c-2, MCP-stdio S1): genau drei Aufrufer, der Personal-Dateiname nur in garmin_config und im Schreiber")
+# Die Aufrufer sind der Personal-Lauf und der Commit des Force-Refetch (P6c-2) und, mit eigener Datei, der Cache-Sync
+# (clients/mcp_update, MCP-stdio S1); eine Änderung dieser Menge braucht eine Entscheidung.
 # Den Ort der Datei kennen nur die Konfiguration (der Name) und der Personal-Schreiber (lock_path baut den Pfad, er besitzt personal/).
-_LOCK_USERS = {"garmin/garmin_personal_orchestrator.py", "garmin/garmin_personal_force.py"}
+_LOCK_USERS = {"garmin/garmin_personal_orchestrator.py", "garmin/garmin_personal_force.py", "clients/mcp_update.py"}
 _LOCK_NAME_OWNERS = {"garmin/garmin_config.py", "garmin/garmin_personal_writer.py"}
 _LOCK_MODULE = "garmin/garmin_personal_lock.py"
 
@@ -1290,7 +1291,7 @@ for _p in sorted(_ROOT.rglob("*.py")):
     if _nm:
         _lock_name_files.add(_rel)
 check("7g die Wächter-Suche hat die Produktivdateien wirklich gelesen (nicht ins Leere)", _lock_scanned > 50)
-check("7g die Sperre importieren genau die zwei Aufrufer (Personal-Lauf und Commit des Force-Refetch), kein anderes Produktivmodul",
+check("7g die Sperre importieren genau die drei Aufrufer (Personal-Lauf, Commit des Force-Refetch, Cache-Sync), kein anderes Produktivmodul",
       _lock_importers == _LOCK_USERS)
 if _lock_importers != _LOCK_USERS:
     print(f"    gefunden: {sorted(_lock_importers)}")
@@ -2412,7 +2413,8 @@ _b_block = re.search(r"^\$BSuites = @\((.*?)\)", _rt, re.M | re.S)
 _b_suites = re.findall(r'"(test_\w+\.py)"', _b_block.group(1)) if _b_block else []
 _b_expected = {p.name for p in (_ROOT / "tests").glob("test_personal_*.py")} | {
     "test_session_log.py", "test_key_status.py", "test_key_mask.py", "test_key_mask_wiring.py",
-    "test_force_refetch_personal.py", "test_backup_personal.py", "test_density.py", "test_updater.py"}
+    "test_force_refetch_personal.py", "test_backup_personal.py", "test_density.py", "test_updater.py",
+    "test_health_summary.py"}
 check("7q run_tests.ps1 -Variant B: exactly every test_personal_*.py and the other B suites, each once "
       f"(missing {sorted(_b_expected - set(_b_suites))}, extra {sorted(set(_b_suites) - _b_expected)})",
       sorted(_b_suites) == sorted(_b_expected))

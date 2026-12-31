@@ -10,9 +10,7 @@ Role: this window is the default entry point, coupled to the server
 ("the window is the server" — window closed = process closed), not
 headless by default (see NOTES_v1.7.0.1vorbereitung.md, Eckpunkt 6).
 run_gui() starts mcp.run(transport="streamable-http") in a daemon
-thread. The Restart button's health-check uses a plain TCP-connect
-probe against garmin_config.MCP_HTTP_PORT (no lockfile — see
-garmin_config.py).
+thread.
 
 Headless mode: garmin_config.MCP_HEADLESS, settable from a checkbox in
 THIS window (a "next start" setting — checking it here does not affect
@@ -30,20 +28,10 @@ tkinter.filedialog/messagebox/ttk/scrolledtext are already in
 HIDDEN_IMPORTS_COMMON (compiler/build_manifest.py), so this adds no new
 bundling weight for T3.3.
 
-Restart: the server starts automatically the moment this window opens
-(no separate "Start" click needed). The "🔄 Restart Server" button
-exists because a config change (port, archive path, backend, headless)
-needs a new process to take effect, and there is no clean-stop API on a
-running mcp.run() call under either transport (an open FastMCP/uvicorn
-upstream issue tracks this gap). Self-Relaunch via subprocess.Popen:
-launches a new process with current on-disk settings (Save first, then
-Restart), polls _is_server_reachable() against the (possibly changed)
-target port, and on success calls root.destroy() — which ends THIS
-process, and with it the daemon thread holding the old server,
-completing the handover. A timeout leaves the old server running
-untouched and re-enables the button. If the saved settings switched
-MCP_HEADLESS to true, the new process comes up without a window at
-all, but is still TCP-reachable on its port the same way.
+The server starts automatically the moment this window opens (no separate
+"Start" click needed). There is no restart button (removed v1.7.9.11): a
+changed setting (port, archive path, backend, headless) needs a new process,
+so close the window and start the server again.
 
 Log display: the server runs in this same process (daemon thread), so
 its log records reach this window's root logger exactly like this
@@ -92,9 +80,6 @@ Entstehungsgeschichte: siehe CHANGELOG.md v1.7.0 / v1.7.0.1.
 import json
 import logging
 import queue
-import socket
-import subprocess
-import sys
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -136,24 +121,6 @@ class _QueueLogHandler(logging.Handler):
             pass
 
 
-# ── Server reachability — TCP connect probe (v1.7.0.1) ──────────────────
-# Replaces the v1.7 lockfile/PID mechanism (garmin_config.
-# MCP_SERVER_LOCK_FILE, removed). A short-timeout connect is enough to
-# know "something is listening on this port" — no MCP protocol handshake
-# needed, same "best-effort convenience check, not a security boundary"
-# reasoning the lockfile carried before it. Standalone copy, not a
-# shared helper — clients/ does not import from app/, and app/panel_mcp.py
-# has its own copy of the same few lines (module boundary, SESSION_BASE.md).
-
-
-def _is_server_reachable(port: int, timeout: float = 0.3) -> bool:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
 # ── Diary opt-in texts (v1.7.8.1) — the same words as app/panel_mcp.py ──────
 DIARY_CONFIRM_TEXT = (
     "Every client connected to the MCP server can read your diary (notes and entries), "
@@ -163,7 +130,7 @@ DIARY_CONFIRM_TEXT = (
     "Turn on \"Diary in MCP\"?")
 DIARY_HINT_TEXT = (
     "Off by default. The MCP server picks up a change at its next start. The first cache update "
-    "after switching \"Diary in MCP\" on or off (server start, refresh or export) rebuilds the "
+    "after switching \"Diary in MCP\" on or off (server start, refresh, export or daily run) rebuilds the "
     "whole cache and can take several minutes.")
 
 # ── Server config persistence — direct read/write, standalone case ──────
@@ -255,55 +222,6 @@ def _save_cloud_config(provider: str, model: str, new_key: str,
     return True, "Cloud credentials saved."
 
 
-# ── Launch command resolution (v1.7 Teilbauauftrag h, unchanged shape) ──
-# Shortened copy of app/panel_mcp.py::_resolve_mcp_server_launch_command()
-# — not imported, since clients/ does not import from app/ (module
-# boundary, SESSION_BASE.md). Kept in sync manually if the build-artefact
-# layout ever changes; see panel_mcp.py for the canonical, fully
-# commented version. Launches mcp_server.py/mcp_server.exe with no extra
-# arguments — windowed vs. headless is entirely config-driven
-# (garmin_config.MCP_HEADLESS), not a launch-time CLI flag, so the same
-# command is correct for both outcomes.
-
-
-def _resolve_mcp_server_launch_command() -> list[str] | None:
-    """Build-context-aware launch command for the Restart button.
-    Returns a Popen-ready argv list, or None if no valid launch target
-    exists at the resolved path (caller shows the warning — this
-    function does not touch the GUI).
-
-    T1 (sys.frozen False): [sys.executable, <path to this script>] — this
-    script (mcp_server_gui.py) is imported by mcp_server.py, which is the
-    actual entry point; the T1 launch target is mcp_server.py itself,
-    sitting next to this file.
-
-    T2 (sys.frozen True, mcp_server.exe absent next to the EXE):
-    [str(bat_path)] — clients/Starte_MCP_Server.bat, resolves its own
-    python/cwd internally.
-
-    T3.3 (sys.frozen True, mcp_server.exe present next to the EXE):
-    [str(exe_path)] — the standalone --onefile artefact.
-
-    T2 vs T3.3 disambiguation is a plain existence check, not a stored
-    marker, same as panel_mcp.py's version."""
-    if not getattr(sys, "frozen", False):
-        script = Path(__file__).resolve().parent / "mcp_server.py"
-        if not script.exists():
-            return None
-        return [sys.executable, str(script)]
-
-    exe_dir = Path(sys.executable).parent
-    exe_path = exe_dir / "mcp_server.exe"
-    if exe_path.exists():
-        return [str(exe_path)]
-
-    bat_path = exe_dir / "Starte_MCP_Server.bat"
-    if bat_path.exists():
-        return [str(bat_path)]
-
-    return None
-
-
 # ── Main entry point ──────────────────────────────────────────────────────
 
 
@@ -314,7 +232,7 @@ def run_gui(mcp_instance, logger: logging.Logger,
     (v1.7.0.1 default entry point — maintainer decision, NOTES_
     v1.7.0.1vorbereitung.md Eckpunkt 6: the window stays coupled to the
     server exactly as under the stdio-era "the window is the server"
-    model; only the transport and the restart-health-check mechanism
+    model; only the transport
     changed). Called only from clients/mcp_server.py::main() when
     garmin_config.MCP_HEADLESS is False (the default) — see that
     module's _run_headless() for the alternative path.
@@ -629,101 +547,12 @@ def run_gui(mcp_instance, logger: logging.Logger,
         diary_state["loaded"] = (diary_enabled_var.get(), diary_export_var.get())
         messagebox.showinfo(
             "Garmin Local Archive — MCP Server",
-            "Config saved. Restart the server for a changed archive "
-            "path, port, or headless setting to take effect.",
+            "Config saved. Close this window and start the server again for a "
+            "changed archive path, port, or headless setting to take effect.",
         )
 
     ttk.Button(root, text="💾 Save", command=_on_save).pack(
         anchor="w", padx=10, pady=(4, 0))
-
-    # ── Restart (v1.7.0.1) ───────────────────────────────────────────────
-    # The server itself is already running by the time this window is
-    # visible (started above, before root = tk.Tk()) — this button only
-    # ever restarts, it never does an initial "start". Self-Relaunch via
-    # subprocess.Popen (Option C reasoning from v1.7 Teilbauauftrag h
-    # retained), confirmed via a TCP probe on the configured port rather
-    # than a lockfile PID poll; on success this window (and with it, the
-    # old server's daemon thread) is torn down, handing over to the new
-    # process.
-    RESTART_POLL_MS = 500
-    RESTART_TIMEOUT_MS = 12_000
-
-    def _set_transition_state(active: bool):
-        restart_btn.configure(state="disabled" if active else "normal")
-        status_var.set("Restarting — please wait …" if active else "")
-
-    def _on_restart():
-        cmd = _resolve_mcp_server_launch_command()
-        if cmd is None:
-            messagebox.showwarning(
-                "Garmin Local Archive — MCP Server",
-                "Could not find clients/mcp_server.py, mcp_server.exe, or "
-                "Starte_MCP_Server.bat — check the installation.",
-            )
-            return
-
-        try:
-            target_port = int(port_var.get().strip())
-        except ValueError:
-            target_port = cfg.MCP_HTTP_PORT
-
-        confirmed = messagebox.askyesno(
-            "Garmin Local Archive — MCP Server",
-            "This starts a new MCP server process with the saved "
-            "settings and closes this window (and the server it is "
-            "currently running) once the new one answers on its port. "
-            "Save first if you just changed something.\n\nContinue?",
-        )
-        if not confirmed:
-            return
-
-        _set_transition_state(True)
-        logger.info("Restart requested — launch command: %s", cmd)
-
-        try:
-            subprocess.Popen(cmd)
-        except OSError as exc:
-            logger.error("Restart failed to launch new process: %s", exc)
-            _set_transition_state(False)
-            messagebox.showwarning(
-                "Garmin Local Archive — MCP Server",
-                f"Could not start the server process:\n{exc}",
-            )
-            return
-
-        _elapsed = {"ms": 0}
-
-        def _poll_reachable():
-            if _is_server_reachable(target_port):
-                logger.info(
-                    "New server confirmed reachable on 127.0.0.1:%d — "
-                    "closing this window", target_port)
-                root.destroy()
-                return
-
-            _elapsed["ms"] += RESTART_POLL_MS
-            if _elapsed["ms"] >= RESTART_TIMEOUT_MS:
-                logger.error(
-                    "Restart: no response on 127.0.0.1:%d after %d ms — "
-                    "old server left running", target_port,
-                    RESTART_TIMEOUT_MS)
-                _set_transition_state(False)
-                messagebox.showwarning(
-                    "Garmin Local Archive — MCP Server",
-                    "The new server did not become reachable in time — "
-                    "the old one is still running. Check the archive "
-                    "path/port and the boot log "
-                    "(~/.garmin_mcp_server_boot.log).",
-                )
-                return
-
-            root.after(RESTART_POLL_MS, _poll_reachable)
-
-        root.after(RESTART_POLL_MS, _poll_reachable)
-
-    restart_btn = ttk.Button(
-        root, text="🔄 Restart Server", command=_on_restart)
-    restart_btn.pack(anchor="w", padx=10, pady=(4, 0))
 
     status_var = tk.StringVar(value="")
     ttk.Label(root, textvariable=status_var).pack(

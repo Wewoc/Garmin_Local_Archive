@@ -91,8 +91,8 @@ of its own.
 
 **(v1.7.2)** The GUI/App layer's own In-App Chat tab (`app/panel_chat.py`)
 is, architecturally, just one more MCP client — it talks to the MCP Server
-over the same streamable-http tool-calling interface any external client
-(Open WebUI, Claude Desktop, ...) uses, via `clients/mcp_client.py`, not a
+over the same tool-calling interface any external client (Open WebUI,
+Claude Desktop, ... — over streamable-http or `--stdio`) uses, via `clients/mcp_client.py`, not a
 privileged in-process shortcut into `mcp_map.py`/the Broker Layer. No new
 layer, no new rule — the existing "external consumer, no direct pipeline
 access" principle above already covers it.
@@ -111,7 +111,10 @@ before building, then `export_common.collect()` reads through
 `mcp_sql.py`'s range functions instead of querying `gateway_map`
 directly. Not a sixth layer: both MCP and Export enter the Broker
 Layer's cache the same way, `gateway_map` remains the architectural
-foundation underneath.
+foundation underneath. Writers of the cache are the processes that call
+`sync_all()` (MCP server over HTTP or stdio, export, daily run); only
+`mcp_sql.py` writes the database, and a lock file (`sqlite/mcp_sync.lock`)
+lets one process sync at a time.
 
 `maps/gateway_map.py` adds a selective cross-domain entry point to the
 Broker Layer, for consumers that don't know at runtime which domain owns a
@@ -162,7 +165,7 @@ directory.
 | `garmin_backup_bulk.py` | `garmin_data/backup/bulk/` (v1.7.6.2) |
 | `garmin_personal_key.py` | `garmin_data/log/personal_key.enc` and the Credential Manager entry of its AES secret (v1.7.9.2). The key mask of the app is no writer: it only calls `store_key()` and `clear_key()` (v1.7.9.7) |
 | `garmin_personal_writer.py` | `garmin_data/personal/` — `raw/`, `source/` and the counter file (v1.7.9.3); the forced write and the restore of the Personal Force-Refetch (v1.7.9.6) |
-| `garmin_personal_lock.py` | `garmin_data/personal/personal_run.lock` — an empty file that is locked and never deleted; the path comes from `garmin_personal_writer.lock_path()` (v1.7.9.7) |
+| `garmin_personal_lock.py` | `garmin_data/personal/personal_run.lock` — an empty file that is locked and never deleted; the path comes from `garmin_personal_writer.lock_path()` (v1.7.9.7); also `sqlite/mcp_sync.lock`, taken by `clients/mcp_update.sync_all()` |
 | `garmin_session_log.py` | the session log files of its prefix in `garmin_data/log/recent/` and their copies in `log/fail/` (v1.7.9.7; the Personal run and the Force-Refetch use their own prefixes) |
 | `garmin_backup_personal.py` | `garmin_data/backup/personal/` (v1.7.9.5) |
 | `garmin_force_refetch.py` | `garmin_data/backup/force_refetch/` (and `personal/`, `personal/summary/` since v1.7.9.6) |
@@ -470,6 +473,12 @@ naming convention: it builds an in-memory specialist object at runtime
 from a free field selection, rather than being a static `*_dash.py` file
 discovered by `dash_runner.scan()`.
 
+The Health Summary PDF (v1.7.9.11) keeps the same three layers but does not
+use `dash_runner` at all: `dashboards/health_summary_report.py` calculates,
+`layouts/report_pdf.py` writes the PDF, and the popup starts both directly.
+It needs several periods in one run, and the Daily Sync, which builds every
+format of every dashboard, must not create it every day.
+
 ---
 
 ## 7. Data silos and sole-write authority
@@ -540,13 +549,13 @@ through `context_writer.py`.
 **Keeping the MCP SQLite proxy in sync without breaking single-writer-
 process:** a repair also marks the affected `(date, source)` pending in
 `CONTEXT_RESYNC_PENDING_FILE` — `context/` never touches `mcp_cache.db`
-directly, only `clients/mcp_sql.py` does, and only from inside
-`clients/mcp_server.py`'s own process (see `REFERENCE_MCP.md`/
+directly, only `clients/mcp_sql.py` does, from inside whichever process
+runs `clients/mcp_update.sync_all()` (see `REFERENCE_MCP.md`/
 `clients/mcp_sql.py`'s connection-model docstring). The marker is
-consumed by that process's own next `sync_all()` run (server startup or
-`refresh_cache()`), which invalidates the stale SQLite row — no new
-crossing point, no relaxation of "only `mcp_server.py` opens this
-database."
+consumed by the next `sync_all()` run (server startup, `refresh_cache()`,
+export or daily run), which invalidates the stale SQLite row — no new
+crossing point, and `mcp_sql.py` stays the only module that writes the
+database.
 
 ---
 
@@ -785,6 +794,7 @@ network or GUI required except where noted:
 | `test_atomic_io.py` | The shared atomic-write helper (modes, retry, errors, the import the way the collector subprocess does it) |
 | `test_cloud_credential_store.py` | Cloud credential store |
 | `test_mcp_process.py` | MCP server process control |
+| `test_health_summary.py` | Health Summary PDF: periods and key figures, the PDF read back, the dialog and the data folder check (pytest-qt, v1.7.9.11) |
 | `test_export_scan.py`, `test_export_scan_fit.py`, `test_export_scan_day.py` | Export Scan modules (removable, v1.7.7) |
 | `test_diary.py`, `test_diary_panel.py` | Diary package (script, no Qt) and the Diary tab with its dialogs (pytest-qt); the diary section of the mirror container is covered by `test_container_mirror.py` and `test_import_mirror.py` (removable, v1.7.8) |
 | `test_static.py` | Lint + security scan + AST-based regression guards (also: no own copy of the atomic-write pattern outside `atomic_io.py`, v1.7.8.2) |
@@ -1020,7 +1030,7 @@ pattern. The v1.x work is deliberate groundwork for v2.0.
 | `garmin_personal_writer.py` | Sole owner of `garmin_data/personal/` (v1.7.9.3); `check_store`, the forced write and the restore (v1.7.9.5, v1.7.9.6) | No |
 | `garmin_personal_force.py` | The Personal Force-Refetch: `preview()` (fetch into memory, compare) and `commit()` (through the owners, with a way back); owns no file (v1.7.9.6); the app reaches it through `garmin_personal_force_run.py` (v1.7.9.7) | No |
 | `garmin_personal_force_run.py` | The flow of the Personal Force-Refetch between the library and the dialogs: access, session log, lines, stop, fixed texts (v1.7.9.7) | No |
-| `garmin_personal_lock.py` | The lock against two Personal runs at the same time (v1.7.9.7) | **Yes** |
+| `garmin_personal_lock.py` | The file lock against two Personal runs, and against two cache syncs, at the same time (v1.7.9.7) | **Yes** |
 | `garmin_personal_entry.py` | The entry point of a Personal run — console and session log, exit code (v1.7.9.7) | No |
 | `garmin_session_log.py` | The session log file of one run (v1.7.9.7); imports `garmin_redact` inside `start()` | No |
 | `build_variant.py` | The switch between variant A and B (v1.7.9.7) | **Yes** |

@@ -583,6 +583,31 @@ Custom Dashboard (free field selection):
   Optional: check "Encrypt" for a password-protected HTML
   output — same protection as Encrypted export below.
 
+Health Summary PDF (key figures to print, e.g. for a doctor's visit):
+  Settings tab -> Outputs -> "Health Summary PDF"
+  Choose the periods (entire archive, last year, the last quarters,
+  months or weeks, yesterday, a free period), the values and the
+  language of the PDF (English or German).
+  A period of 7 days or more starts with a chart per value: the curve,
+  a grey area for your usual range and a dashed line for your personal
+  baseline (both need at least 14 days with a value; the entire archive
+  has no baseline). The table follows. A shorter period has only the
+  table. The tables show the mean, the lowest and highest daily value, a
+  trend (from 28 days on), the difference to your personal baseline (the
+  90 days before) and on how many days there was a value. "Yesterday"
+  shows only the value and the difference.
+  Output: basedir/dashboards/doctor-report/<date>/report_<date>.pdf
+  A second report on the same day gets a number; nothing is overwritten.
+  Name and date of birth are blank lines to fill in by hand.
+  Notes: type what belongs to the curves (an infection, a new
+  medication) or leave blank lines to write on by hand. The text is
+  printed below the cover (on a page of its own if it does not fit
+  there) and is not stored anywhere else.
+  The PDF is not encrypted: treat it like any other health document.
+  It is not a medical device or report and contains no diagnosis.
+  While a sync, the context download, the mirror, a silo check or
+  repair or the background timer is active, the report does not start.
+
 Encrypted export (for USB transport):
   Settings tab -> Outputs -> "Encrypted Dashboards"
   Enter a password (with confirmation) — never saved.
@@ -799,7 +824,8 @@ What it does on each run:
   2. Syncs Garmin data with the days and pauses from your settings, and
      always at least the whole gap
   3. Syncs context data (weather, pollen, air quality)
-  4. Rebuilds all dashboards
+  4. Rebuilds all dashboards (and updates the query cache of the MCP
+     server, if you have one)
   5. Closes the console window if everything completed cleanly
 
 Gaps larger than 7 days trigger a hard stop — open the app and sync
@@ -1098,9 +1124,10 @@ Troubleshooting:
 
 Exposes your archive to local LLMs via the Model Context Protocol
 (MCP) -- lets an MCP-compatible client (Claude Desktop, Open WebUI,
-or similar) query your health and context data directly over
-http://127.0.0.1:<port> (not reachable from other machines, by
-design), without exporting files.
+or similar) query your health and context data directly, without
+exporting files: over http://127.0.0.1:<port> (not reachable from other
+machines, by design) or, if the client starts the server itself, over
+stdin/stdout (see below).
 
 Using it (from the main app):
   Open the "MCP Server" tab -> choose LLM backend (ollama or cloud),
@@ -1142,10 +1169,8 @@ Running without the main app:
   running the server on a machine or user session where the main
   app isn't installed.
 
-  "Restart Server" in that window applies a changed archive path,
-  backend or port without closing the window by hand -- the new
-  process starts in the background, the window switches over
-  automatically once it's confirmed running.
+  A changed archive path, backend or port takes effect at the next
+  start: click "Save", close the window and start the server again.
 
   Local cache: the server keeps a small local cache
   (sqlite/mcp_cache.db in your archive folder) so date-range
@@ -1175,6 +1200,20 @@ Running without the main app:
   shift for "does X today predict Y a few days later" questions.
   This is always computed fresh when asked, not cached, so it always
   reflects your latest synced data.
+
+Clients that start the server themselves (parameter --stdio):
+  Some clients do not connect to a running server but start the
+  program. Add the parameter --stdio in the client's configuration --
+  no window opens and no port is used. Click "Save Settings" on the
+  "MCP Server" tab once before, and let the server (or a data export)
+  build its cache once; the first build can take several minutes.
+  Setup: README_APP.md, "Letting the client start the server itself".
+
+One update at a time:
+  The server, the data export and the daily sync share one cache. If
+  one of them is updating it, the others wait up to ten minutes (only
+  the "refresh_cache" tool answers at once). If it takes longer, the export builds nothing and reports it as failed, and
+  a server does not start -- try again a little later.
 
 Don't have your own archive yet? A synthetic 180-day demo archive (ZIP
 + its own README, fictional data clearly marked as such) is available
@@ -1257,11 +1296,10 @@ Context-Check
   the location that was actually correct for them — see "Sync Context
   / CSV" below.
   Note: if you use the Chat tab (MCP / live-archive mode) or an
-  external MCP client, a just-repaired day may show no data for that
-  source until the MCP server's next sync — either its next restart,
-  or an LLM/MCP client explicitly calling its "refresh_cache" tool.
-  This is expected; it prevents the old, already-known-wrong value
-  from being served in the meantime.
+  external MCP client, it can still show the old values of a repaired
+  day until the next update of the query cache — a restart of the
+  server, its "refresh_cache" tool, a data export or the daily sync.
+  Run one of these after a repair.
 
 Documentation
   Opens a dialog with three entries: Quickstart (first-time setup),
