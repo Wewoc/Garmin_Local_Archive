@@ -4,7 +4,7 @@
 
 """
 app/panel_chat.py
-Garmin Local Archive — In-App Ollama Chat Panel
+Garmin Local Archive — In-App Chat Panel
 
 PanelChat — PyQt6 QWidget, Composition (no Mixin, D-1). Tab 3 "Chat" in
 garmin_app_base.py's QTabWidget.
@@ -210,6 +210,11 @@ already possible today for a live session restarted after a
 reconfiguration; this does not introduce a new failure mode, only
 makes an existing one reachable one step earlier).
 
+Magnitude (v1.7.9.13): third backend, a second local one next to Ollama —
+clients/magnitude_client.py, picked by _load_local_client(). It shares
+every branch of the Ollama path (model dropdown, streaming plain chat,
+MCP turn loop via converse(client=...)).
+
 Streaming Phase 2 (Baustein 22, same session — Cloud+MCP only): the
 is_cloud and is_mcp branch of _chat_on_send() now streams too, via
 clients/cloud_tool_chat.py's new converse_stream(). Ollama+MCP
@@ -261,6 +266,23 @@ def _load_ollama_client():
     silos only). Flat-import style like garmin/ and app/ — no relative
     imports inside clients/, so no sys.modules package registration needed."""
     return _load_client_module("ollama_client")
+
+
+def _load_magnitude_client():
+    """Lazy import, same pattern as _load_ollama_client() above —
+    magnitude_client.py (v1.7.9.13, the second local backend) has the same
+    function names and return shapes as ollama_client.py."""
+    return _load_client_module("magnitude_client")
+
+
+def _load_local_client(backend: str):
+    """(client module, its base error class) for a local backend —
+    "magnitude", everything else is Ollama."""
+    if backend == "magnitude":
+        client = _load_magnitude_client()
+        return client, client.MagnitudeError
+    client = _load_ollama_client()
+    return client, client.OllamaError
 
 
 def _load_mcp_tool_chat():
@@ -331,8 +353,13 @@ def _sort_models_qwen_first(models: list[str]) -> list[str]:
     substring/prefix check on the model tag (e.g. "qwen3:14b",
     "qwen2.5-coder:7b" both start with "qwen") — no registry of exact
     tags to keep in sync as new qwen variants get pulled."""
-    qwen = sorted(m for m in models if m.lower().startswith("qwen"))
-    rest = sorted(m for m in models if not m.lower().startswith("qwen"))
+    def is_qwen(m):
+        # Magnitude ids are paths ("hf:org/repo/Qwen….gguf"): the file name counts.
+        name = m.rsplit("/", 1)[-1] if m.startswith("hf:") else m
+        return name.lower().startswith("qwen")
+
+    qwen = sorted(m for m in models if is_qwen(m))
+    rest = sorted(m for m in models if not is_qwen(m))
     return qwen + rest
 
 
@@ -352,6 +379,7 @@ class PanelChat(QWidget):
         self._cloud_model = ""
         self._cloud_api_key = ""
         self._request_running = False
+        self._tab_opened = False  # the reachability ping only starts with the tab
         self._elapsed_seconds = 0
         self._elapsed_timer = QTimer(self)
         self._elapsed_timer.setInterval(1000)
@@ -431,7 +459,7 @@ class PanelChat(QWidget):
             f"color: {self._app.TEXT}; "
             f"selection-background-color: {self._app.ACCENT2}; }}")
         self._backend_combo.blockSignals(True)
-        self._backend_combo.addItems(["ollama", "cloud"])
+        self._backend_combo.addItems(["ollama", "magnitude", "cloud"])
         self._backend_combo.blockSignals(False)
         self._backend_combo.currentTextChanged.connect(self._chat_on_backend_changed)
         config_row.addWidget(self._backend_combo)
@@ -675,18 +703,33 @@ class PanelChat(QWidget):
     def _chat_on_tab_open(self):
         """No active chat prep here — only age display + a lightweight
         reachability ping (KONZEPT §5). Safe to call repeatedly."""
+        self._tab_opened = True
         self._chat_refresh_age_display()
+        self._chat_ping_local_backend()
+
+    def _chat_ping_local_backend(self):
+        """Reachability of the selected local backend; Ollama while "cloud"
+        is selected (the status line then stays what it was before v1.7.9.13)."""
+        backend = self._backend_combo.currentText()
+        if backend != "magnitude":
+            backend = "ollama"
 
         def worker():
-            reachable = _load_ollama_client().is_reachable()
-            self._app._dispatch(lambda: self._chat_set_reachable(reachable))
+            client, _ = _load_local_client(backend)
+            reachable = client.is_reachable()
+            self._app._dispatch(lambda: self._chat_set_reachable(reachable, backend))
 
         import threading
         threading.Thread(target=worker, daemon=True).start()
 
-    def _chat_set_reachable(self, reachable: bool):
+    def _chat_set_reachable(self, reachable: bool, backend: str = "ollama"):
+        # A late answer for a backend that is no longer selected is dropped.
+        selected = self._backend_combo.currentText()
+        if selected != "cloud" and selected != backend:
+            return
+        name = "Magnitude" if backend == "magnitude" else "Ollama"
         self._reach_label.setText(
-            "Ollama: reachable" if reachable else "Ollama: not reachable")
+            f"{name}: reachable" if reachable else f"{name}: not reachable")
 
     def _chat_refresh_age_display(self):
         s = self._app._panel_settings._collect_settings()
@@ -814,31 +857,45 @@ class PanelChat(QWidget):
             return
 
         self._status_label.setText("Loading models …")
+        backend = self._backend_combo.currentText()
 
         def worker():
-            client = _load_ollama_client()
+            client, client_error = _load_local_client(backend)
+            labels = {}
             try:
                 models = client.list_models()
                 error = None
-            except client.OllamaError as e:
+                if backend == "magnitude":  # its ids are long file paths
+                    labels = {m: client.label(m) for m in models}
+            except client_error as e:
                 models, error = [], str(e)
-            self._app._dispatch(lambda: self._chat_on_models_loaded(models, error))
+            self._app._dispatch(
+                lambda: self._chat_on_models_loaded(models, error, labels))
 
         import threading
         threading.Thread(target=worker, daemon=True).start()
 
-    def _chat_on_models_loaded(self, models: list, error: str):
+    def _chat_current_model(self) -> str:
+        """The selected model's id — the item's text may only be its name."""
+        return self._model_combo.currentData() or self._model_combo.currentText()
+
+    def _chat_on_models_loaded(self, models: list, error: str, labels: dict | None = None):
+        magnitude = self._backend_combo.currentText() == "magnitude"
         if error:
-            self._chat_append_system(f"Ollama not reachable: {error}")
+            self._chat_append_system(
+                f"Magnitude not reachable: {error} — open the Magnitude app "
+                "(or run `magnitude serve`) and click Start again."
+                if magnitude else f"Ollama not reachable: {error}")
             self._start_btn.setEnabled(True)
             self._backend_combo.setEnabled(True)
             self._datasource_combo.setEnabled(True)
             self._status_label.setText("")
             return
         if not models:
+            how = ("download one in the Magnitude app" if magnitude
+                   else "install one via `ollama pull <model>`")
             self._chat_append_system(
-                "No models installed — install one via `ollama pull <model>` "
-                "and click Start again.")
+                f"No models installed — {how} and click Start again.")
             self._start_btn.setEnabled(True)
             self._backend_combo.setEnabled(True)
             self._datasource_combo.setEnabled(True)
@@ -847,13 +904,16 @@ class PanelChat(QWidget):
 
         self._model_combo.blockSignals(True)
         self._model_combo.clear()
-        self._model_combo.addItems(_sort_models_qwen_first(models))
+        for model in _sort_models_qwen_first(models):
+            self._model_combo.addItem((labels or {}).get(model, model), model)
+            self._model_combo.setItemData(self._model_combo.count() - 1, model,
+                                          Qt.ItemDataRole.ToolTipRole)
         # Baustein 21 — a resumed session's own model, if it is still
         # installed; leaves the default selection untouched otherwise
         # (a model that no longer exists, or a fresh/non-resumed Start,
         # both fall through silently — same as before this Baustein).
         if self._chat_loaded_model:
-            idx = self._model_combo.findText(self._chat_loaded_model)
+            idx = self._model_combo.findData(self._chat_loaded_model)
             if idx >= 0:
                 self._model_combo.setCurrentIndex(idx)
             self._chat_loaded_model = None
@@ -1062,6 +1122,8 @@ class PanelChat(QWidget):
         # self._chat_view exists.
         self._chat_apply_backend_visibility(backend == "cloud")
         self._chat_on_new_chat()
+        if self._tab_opened and backend != "cloud":
+            self._chat_ping_local_backend()
 
     def _chat_apply_datasource_visibility(self, is_mcp: bool):
         """Log split-view (Baustein 9): tied to datasource alone, not to
@@ -1135,7 +1197,7 @@ class PanelChat(QWidget):
             "created_at": created_at,
             "backend": backend,
             "datasource": self._datasource_combo.currentText(),
-            "model": self._cloud_model if backend == "cloud" else self._model_combo.currentText(),
+            "model": self._cloud_model if backend == "cloud" else self._chat_current_model(),
             "provider": self._cloud_provider if backend == "cloud" else "",
             "messages": self._history,
         }
@@ -1196,6 +1258,8 @@ class PanelChat(QWidget):
         self._datasource_combo.blockSignals(False)
         self._chat_apply_backend_visibility(is_cloud)
         self._chat_apply_datasource_visibility(is_mcp)
+        if self._tab_opened and not is_cloud:
+            self._chat_ping_local_backend()
         self._backend_combo.setEnabled(False)
         self._datasource_combo.setEnabled(False)
         self._chat_loaded_not_started = True
@@ -1236,6 +1300,7 @@ class PanelChat(QWidget):
 
         is_cloud = self._backend_combo.currentText() == "cloud"
         is_mcp = self._datasource_combo.currentText() == "mcp"
+        backend = self._backend_combo.currentText()
 
         if is_cloud and not (self._cloud_provider and self._cloud_model
                               and self._cloud_api_key):
@@ -1248,7 +1313,7 @@ class PanelChat(QWidget):
                 "key on the MCP Server tab, then press Start again.")
             return
 
-        model = self._model_combo.currentText()
+        model = self._chat_current_model()
         self._history.append({"role": "user", "content": text})
         self._chat_append_line("You", text)
         self._input.clear()
@@ -1358,16 +1423,17 @@ class PanelChat(QWidget):
                 # lazy imports get their own try/except, separate from
                 # the business-logic one below.
                 try:
-                    ollama_client = _load_ollama_client()
+                    local_client, local_error = _load_local_client(backend)
                     mcp_tool_chat = _load_mcp_tool_chat()
                     mcp_client = _load_mcp_client()
                 except Exception as e:
                     self._app._dispatch(lambda err=e: self._chat_on_error(err))
                     return
                 try:
+                    extra = {"client": local_client} if backend == "magnitude" else {}
                     result = mcp_tool_chat.converse(
                         model, history,
-                        system_prompt=mcp_tool_chat.DEFAULT_SYSTEM_PROMPT)
+                        system_prompt=mcp_tool_chat.DEFAULT_SYSTEM_PROMPT, **extra)
                     self._app._dispatch(lambda: self._chat_on_mcp_reply(result))
                 except mcp_client.McpClientError as e:
                     # The MCP server itself was never reachable this turn
@@ -1376,7 +1442,7 @@ class PanelChat(QWidget):
                     # conversation) — shown in-chat with a concrete next
                     # step, no separate dialog (KONZEPT_v1.7.2 decision).
                     self._app._dispatch(lambda err=e: self._chat_on_mcp_unreachable(err))
-                except ollama_client.OllamaError as e:
+                except local_error as e:
                     self._app._dispatch(lambda err=e: self._chat_on_error(err))
                 except Exception as e:
                     self._app._dispatch(lambda err=e: self._chat_on_error(err))
@@ -1386,7 +1452,7 @@ class PanelChat(QWidget):
                 # lazy import gets its own try/except, separate from the
                 # business-logic one below.
                 try:
-                    client = _load_ollama_client()
+                    client, client_error = _load_local_client(backend)
                 except Exception as e:
                     self._app._dispatch(lambda err=e: self._chat_on_error(err))
                     return
@@ -1400,7 +1466,7 @@ class PanelChat(QWidget):
                         chunks.append(chunk)
                         self._app._dispatch(lambda c=chunk: self._chat_append_stream_chunk(c))
                     self._app._dispatch(lambda: self._chat_on_stream_done("".join(chunks)))
-                except client.OllamaError as e:
+                except client_error as e:
                     self._app._dispatch(
                         lambda err=e, text="".join(chunks): self._chat_on_stream_error(text, err))
                 except Exception as e:

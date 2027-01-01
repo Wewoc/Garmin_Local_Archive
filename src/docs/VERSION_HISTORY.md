@@ -2,6 +2,10 @@
 
 Feature-driven log — for technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v1.7.9.13 — Chat with Magnitude
+
+- The chat can use local models of Magnitude, next to Ollama and the cloud providers (v1.7.9.13).
+
 ## v1.7.9.12 — Live data in build B, dashboards without empty tabs
 
 - Build B now has live data: last night, the heart-rate curve and HRV of today, and day values for steps, stress and Body Battery (v1.7.9.12).

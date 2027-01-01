@@ -197,7 +197,7 @@ class PanelMcp(QWidget):
         backend_lbl.setFont(QFont("Segoe UI", 9))
         backend_lbl.setStyleSheet(f"color: {self._app.TEXT2};")
         self._mcp_backend = QComboBox()
-        self._mcp_backend.addItems(["ollama", "cloud"])
+        self._mcp_backend.addItems(["ollama", "magnitude", "cloud"])
         self._mcp_backend.setFixedWidth(140)
         self._mcp_backend.setStyleSheet(
             f"QComboBox {{ background: {self._app.BG3}; color: {self._app.TEXT}; "

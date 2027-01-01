@@ -1,4 +1,4 @@
-# Garmin Local Archive — Desktop App v1.7.9.12
+# Garmin Local Archive — Desktop App v1.7.9.13
 
 Drei Dokumente:
   QUICKSTART.txt   → first-time setup in a few minutes
@@ -111,7 +111,7 @@ The app window is divided into two areas:
 - **Home** — Dashboard viewer (HTML dashboards)
 - **Files** — Excel viewer
 - **Settings** — all configuration panels
-- **Chat** — native chat panel (v1.6.6, renamed from "Ollama-Chat" in v1.7.2). Backend: local Ollama or Cloud LLM (Anthropic/OpenAI, v1.7.2). Source: archived daily summary or live MCP tool-calling (v1.7.2). Streaming replies, session history with resume
+- **Chat** — native chat panel (v1.6.6, renamed from "Ollama-Chat" in v1.7.2). Backend: local Ollama, local Magnitude (v1.7.9.13) or Cloud LLM (Anthropic/OpenAI, v1.7.2). Source: archived daily summary or live MCP tool-calling (v1.7.2). Streaming replies, session history with resume
 - **MCP Server** — local LLM access to your archive via the Model Context Protocol (v1.7)
 - **Diary** — a note per day and your own values typed by hand, next to the Garmin values (v1.7.8); the MCP server, a cloud model and the data export see it only if you switch it on (v1.7.8.1, off by default)
 
@@ -316,7 +316,7 @@ python build_standalone.py
 
 Connect a local AI model to your health data. With local models, everything runs on your machine and your data never leaves your PC. Cloud backends and Ollama cloud models are the exception — see the warning below.
 
-> ⚠️ **Before you start:** Both the built-in chat and the prompt file used by the external options contain your personal health metrics. If you use a local model (Ollama), your data stays on your device. If you use a cloud service — including an Ollama cloud model (name ending in `-cloud`) — remove any identifying details before uploading — name, date of birth, account information. AI interpretations of health data can be plausible but wrong. Always verify concerning findings with a healthcare professional.
+> ⚠️ **Before you start:** Both the built-in chat and the prompt file used by the external options contain your personal health metrics. If you use a local model (Ollama or Magnitude), your data stays on your device. If you use a cloud service — including an Ollama cloud model (name ending in `-cloud`) — remove any identifying details before uploading — name, date of birth, account information. AI interpretations of health data can be plausible but wrong. Always verify concerning findings with a healthcare professional.
 
 ### Option A — Built-in Chat (simplest, no separate setup)
 
@@ -332,6 +332,14 @@ archive live instead — see `README.md`'s own Chat section for the
 Backend/Source matrix and streaming/session-history details. For document
 upload / knowledge-base RAG across your whole archive, use Open WebUI or
 AnythingLLM below instead.
+
+**With Magnitude instead of Ollama** (v1.7.9.13): install
+[Magnitude](https://magnitude.dev/download), download a model in it, and keep
+the Magnitude app (or `magnitude serve`) running. In the **Chat** tab choose
+Backend **magnitude** and click **Start**. The list shows only the models
+installed on this computer, not remote endpoints configured in Magnitude.
+The first answer takes longer, because Magnitude loads the model then.
+GLA does not start, stop or configure Magnitude.
 
 **Which model fits your GPU?** Rule of thumb: **VRAM in GB − 2 = usable
 model size** (Q4 quantization, Ollama's default). Rough guide, not a

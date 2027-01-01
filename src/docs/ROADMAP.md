@@ -6,23 +6,13 @@
 
 ---
 
-**Currently stable — v1.7.9.12**
+**Currently stable — v1.7.9.13**
 
 ---
 
-## Planned — v1.7.9
+## Open points of v1.7.9
 
-An optional second access path through Garmin's official Personal API. Every
-step is its own release; the order below is the build order.
-
-### v1.7.9.13 — Magnitude connector for MCP
-
-Besides Cloud (OpenAI and Anthrooic) and Ollama, the MCP server gets a connector for Magnitude (local
-inference). This is the last step of the line.
-
-*Pre-condition: v1.7.9.12 (done).*
-
----
+The line (a second access path through Garmin's official Personal API) is complete with v1.7.9.13.
 
 **Not in this line:** a combined build with both
 access paths, and a Personal API path for the steps backfill, race-prediction

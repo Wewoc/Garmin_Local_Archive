@@ -3,7 +3,7 @@
 
 # METRICS
 
-Generated: 2026-12-31 16:37 UTC · Version: 1.7.9.12
+Generated: 2027-01-01 11:36 UTC · Version: 1.7.9.13
 
 ## Test Counts
 
@@ -88,7 +88,7 @@ Generated: 2026-12-31 16:37 UTC · Version: 1.7.9.12
 | test_export.py | 45 | 45 | 0 |
 | test_app_logic.py | 297 | 297 | 0 |
 | test_updater.py | 97 | 97 | 0 |
-| test_qt_app.py | 605 | 605 | 0 |
+| test_qt_app.py | 613 | 613 | 0 |
 | test_home_isolated.py | 6 | 6 | 0 |
 | test_key_mask.py | 92 | 92 | 0 |
 | test_key_mask_wiring.py | 28 | 28 | 0 |
@@ -100,19 +100,20 @@ Generated: 2026-12-31 16:37 UTC · Version: 1.7.9.12
 | test_diary_panel.py | 481 | 481 | 0 |
 | test_cloud_llm.py | 53 | 53 | 0 |
 | test_mcp_tool_chat.py | 12 | 12 | 0 |
+| test_magnitude_client.py | 39 | 39 | 0 |
 | test_cloud_tool_chat.py | 18 | 18 | 0 |
 | test_chat_session_store.py | 40 | 40 | 0 |
 | test_cloud_credential_store.py | 11 | 11 | 0 |
 | test_mcp_process.py | 13 | 13 | 0 |
 | test_health_summary.py | 164 | 164 | 0 |
 | test_static.py | 293 | 293 | 0 |
-| **Total** | **15126** | **15126** | **0** |
+| **Total** | **15173** | **15173** | **0** |
 
 ## Modules
 
-Total: 224 (from `SHARED_SCRIPTS` in `build_manifest.py`)
+Total: 225 (from `SHARED_SCRIPTS` in `build_manifest.py`)
 
 ## Dead Code (Vulture)
 
-Scanned: 2026-12-31 16:05 UTC · Findings: 0 · Whitelisted: 95
+Scanned: 2027-01-01 10:59 UTC · Findings: 0 · Whitelisted: 95
 

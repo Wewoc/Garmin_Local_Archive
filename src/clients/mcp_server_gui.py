@@ -307,7 +307,7 @@ def run_gui(mcp_instance, logger: logging.Logger,
     backend_var = tk.StringVar(value=shared["mcp_llm_backend"])
     backend_combo = ttk.Combobox(
         config_frame, textvariable=backend_var,
-        values=["ollama", "cloud"], state="readonly", width=15,
+        values=["ollama", "magnitude", "cloud"], state="readonly", width=15,
     )
     backend_combo.grid(row=0, column=1, sticky="w")
 

@@ -162,6 +162,7 @@ SHARED_SCRIPTS = [
     # inside the package, no sys.modules registration needed)
     "clients/__init__.py",
     "clients/ollama_client.py",
+    "clients/magnitude_client.py",
     "clients/mcp_server.py",
     "clients/mcp_field_registry.py",
     "clients/mcp_query_common.py",
@@ -447,6 +448,7 @@ SCRIPT_SIGNATURES_BASE = {
     "app/panel_mcp.py": ["class PanelMcp"],
     "app/panel_diary.py": ["class PanelDiary", "class DiaryCalendar", "class DiaryFieldRow"],   # DIARY v1.7.8 — REMOVABLE
     "clients/ollama_client.py": ["def chat", "def list_models", "def is_reachable"],
+    "clients/magnitude_client.py": ["def chat_stream", "def chat_with_tools", "def list_models", "def is_reachable"],
     "clients/mcp_server.py": ["def main"],
     "clients/mcp_field_registry.py": ["FIELD_UNITS", "HEALTH_FIELD_ALIASES"],
     "clients/mcp_query_common.py": ["def _route_query", "def _enrich_with_units"],

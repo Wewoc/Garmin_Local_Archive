@@ -26,6 +26,7 @@ python tests/test_build_output.py             # Build output validation (run aft
 pytest tests/test_gaps_*.py                   # Rules found unchecked by the mutation round (archive data, access, release files)
 pytest tests/test_cloud_llm.py                # Chat tab — Cloud LLM connector
 pytest tests/test_mcp_tool_chat.py            # Chat tab — Ollama + MCP tool-calling
+pytest tests/test_magnitude_client.py         # Chat tab — Magnitude connector
 pytest tests/test_cloud_tool_chat.py          # Chat tab — Cloud + MCP tool-calling, streaming
 pytest tests/test_chat_session_store.py       # Chat tab — session save/load/resume
 pytest tests/test_cloud_credential_store.py   # Chat tab — API key storage in Windows Credential Manager

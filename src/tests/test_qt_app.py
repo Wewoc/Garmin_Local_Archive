@@ -2693,6 +2693,142 @@ class TestPanelChat:
         assert panel._request_running is False
         assert "unexpected" in panel._chat_view.toPlainText()
 
+    # ── Magnitude backend (v1.7.9.13) ───────────────────────────────────────
+
+    def _magnitude_fake(self):
+        from unittest.mock import MagicMock
+        fake = MagicMock()
+        fake.MagnitudeError = type("FakeMagnitudeError", (Exception,), {})
+        return fake
+
+    def _run_dispatched(self, app_mock):
+        for call in list(app_mock._dispatch.call_args_list):
+            call[0][0]()
+
+    def test_magnitude_start_lists_its_own_models(self, qtbot, app_mock):
+        from unittest.mock import patch
+        from app.panel_chat import PanelChat
+        panel = PanelChat(app_mock)
+        qtbot.addWidget(panel)
+        panel._backend_combo.setCurrentText("magnitude")
+        fake = self._magnitude_fake()
+        fake.list_models.return_value = ["hf:a/b/other.gguf", "hf:c/d/Qwen.gguf"]
+        fake.label.side_effect = {"hf:a/b/other.gguf": "Other · Q8",
+                                  "hf:c/d/Qwen.gguf": "Qwen Small · Q4"}.get
+        with patch("threading.Thread", self._SyncThread), \
+             patch("app.panel_chat._load_magnitude_client", return_value=fake), \
+             patch("app.panel_chat._load_ollama_client") as load_ollama:
+            panel._chat_on_start()
+        self._run_dispatched(app_mock)
+        load_ollama.assert_not_called()
+        assert panel._model_combo.currentText() == "Qwen Small · Q4"    # qwen first, by file name
+        assert panel._chat_current_model() == "hf:c/d/Qwen.gguf"        # the id stays what is sent
+        assert panel._model_combo.itemText(1) == "Other · Q8"
+        assert not panel._model_combo.isHidden()
+        assert panel._send_btn.isEnabled()
+
+    def test_magnitude_not_running_reports_and_unlocks(self, qtbot, app_mock):
+        from unittest.mock import patch
+        from app.panel_chat import PanelChat
+        panel = PanelChat(app_mock)
+        qtbot.addWidget(panel)
+        panel._backend_combo.setCurrentText("magnitude")
+        fake = self._magnitude_fake()
+        fake.list_models.side_effect = fake.MagnitudeError("No Magnitude service is running.")
+        with patch("threading.Thread", self._SyncThread), \
+             patch("app.panel_chat._load_magnitude_client", return_value=fake):
+            panel._chat_on_start()
+        self._run_dispatched(app_mock)
+        text = panel._chat_view.toPlainText()
+        assert "Magnitude not reachable" in text and "magnitude serve" in text
+        assert panel._start_btn.isEnabled() and panel._backend_combo.isEnabled()
+
+    def test_magnitude_no_models_hint(self, qtbot, app_mock):
+        from app.panel_chat import PanelChat
+        panel = PanelChat(app_mock)
+        qtbot.addWidget(panel)
+        panel._backend_combo.setCurrentText("magnitude")
+        panel._chat_on_models_loaded([], None)
+        assert "Magnitude app" in panel._chat_view.toPlainText()
+        assert "ollama" not in panel._chat_view.toPlainText()
+
+    def test_magnitude_plain_chat_streams(self, qtbot, app_mock):
+        from unittest.mock import patch
+        from app.panel_chat import PanelChat
+        panel = PanelChat(app_mock)
+        qtbot.addWidget(panel)
+        panel._backend_combo.setCurrentText("magnitude")
+        panel._model_combo.addItem("m")
+        panel._input.setText("hello")
+        fake = self._magnitude_fake()
+        fake.chat_stream.return_value = iter(["a", "b"])
+        with patch("threading.Thread", self._SyncThread), \
+             patch("app.panel_chat._load_magnitude_client", return_value=fake), \
+             patch("app.panel_chat._load_ollama_client") as load_ollama:
+            panel._chat_on_send()
+        self._run_dispatched(app_mock)
+        load_ollama.assert_not_called()
+        assert panel._history[-1] == {"role": "assistant", "content": "ab"}
+
+    def test_magnitude_saved_model_is_preselected_by_id(self, qtbot, app_mock):
+        from app.panel_chat import PanelChat
+        panel = PanelChat(app_mock)
+        qtbot.addWidget(panel)
+        panel._backend_combo.setCurrentText("magnitude")
+        panel._chat_loaded_model = "hf:b"
+        panel._chat_on_models_loaded(["hf:a", "hf:b"], None, {"hf:a": "A", "hf:b": "B"})
+        assert panel._model_combo.currentText() == "B"
+        assert panel._chat_current_model() == "hf:b"
+
+    def test_magnitude_mcp_chat_passes_its_client(self, qtbot, app_mock):
+        from unittest.mock import MagicMock, patch
+        from app.panel_chat import PanelChat
+        panel = PanelChat(app_mock)
+        qtbot.addWidget(panel)
+        panel._backend_combo.setCurrentText("magnitude")
+        panel._datasource_combo.setCurrentText("mcp")
+        panel._model_combo.addItem("m")
+        panel._input.setText("hello")
+        fake = self._magnitude_fake()
+        loop = MagicMock()
+        loop.converse.side_effect = fake.MagnitudeError("engine gone")
+        mcp = MagicMock()
+        mcp.McpClientError = type("FakeMcpClientError", (Exception,), {})
+        with patch("threading.Thread", self._SyncThread), \
+             patch("app.panel_chat._load_magnitude_client", return_value=fake), \
+             patch("app.panel_chat._load_mcp_tool_chat", return_value=loop), \
+             patch("app.panel_chat._load_mcp_client", return_value=mcp):
+            panel._chat_on_send()
+        self._run_dispatched(app_mock)
+        assert loop.converse.call_args.kwargs["client"] is fake
+        assert "engine gone" in panel._chat_view.toPlainText()
+        assert panel._history == []
+
+    def test_reachability_follows_the_backend(self, qtbot, app_mock):
+        from unittest.mock import patch
+        from app.panel_chat import PanelChat
+        panel = PanelChat(app_mock)
+        qtbot.addWidget(panel)
+        fake = self._magnitude_fake()
+        fake.is_reachable.return_value = True
+        panel._tab_opened = True
+        with patch("threading.Thread", self._SyncThread), \
+             patch("app.panel_chat._load_magnitude_client", return_value=fake):
+            panel._backend_combo.setCurrentText("magnitude")
+        self._run_dispatched(app_mock)
+        assert panel._reach_label.text() == "Magnitude: reachable"
+        panel._chat_set_reachable(False, "ollama")          # late answer of the other backend
+        assert panel._reach_label.text() == "Magnitude: reachable"
+
+    def test_backend_change_before_tab_open_does_not_ping(self, qtbot, app_mock):
+        from unittest.mock import patch
+        from app.panel_chat import PanelChat
+        panel = PanelChat(app_mock)
+        qtbot.addWidget(panel)
+        with patch("app.panel_chat._load_magnitude_client") as load:
+            panel._backend_combo.setCurrentText("magnitude")
+        load.assert_not_called()
+
     def test_send_cloud_mcp_import_failure_dispatches_error_not_silent_hang(
             self, qtbot, app_mock):
         from unittest.mock import patch

@@ -55,7 +55,7 @@ No Garmin account yet, or just want to see it in action? A synthetic 180-day dem
 - **Context data:** weather, pollen and air quality next to your health data.
 - **Export** to JSON, CSV or InfluxDB Line Protocol, on demand or with the daily sync.
 - **Diary:** a note per day and your own values, typed by hand. Nothing of it leaves the program unless you switch that on. [More](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/REFERENCE_DIARY.md)
-- **Chat** with a local Ollama model or a cloud model (Anthropic, OpenAI) about your data.
+- **Chat** with a local model (Ollama or Magnitude) or a cloud model (Anthropic, OpenAI) about your data.
 - **MCP server:** your own AI client (Claude Desktop, Open WebUI and others) queries the archive, on this computer only by default, over HTTP or started by the client itself (`--stdio`). [Tools](https://github.com/Wewoc/Garmin_Local_Archive/blob/main/src/docs/REFERENCE_MCP.md)
 - **Backup and mirror:** automatic backups and an encrypted copy of the archive.
 

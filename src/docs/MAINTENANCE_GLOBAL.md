@@ -163,11 +163,12 @@ Building your own tool on top of the archive? `gateway_map.py` is the recommende
 | `app/popups/export_scan.py`, `app/popups/_export_scan_model.py`, `app/popups/_export_scan_units.py` | Export Scan window (v1.7.7, removable): `export_scan.py` the window (non-modal, thread, Help button, the field dialog of the rows view), `_export_scan_model.py` the pure part (tree, tables, Plotly pages, values, the rows of several fields), `_export_scan_units.py` the units with their origin. See `MAINTENANCE_GARMIN.md`, "Export Scan" |
 | `app/outputs/export_auto.py` | Runs the saved `export_auto_run` selection from the GUI's "Daily Sync" button chain — threaded counterpart to `daily_update.py::_run_export()`. (v1.7.4) |
 | `app/outputs/output_helpers.py`, `bulk_import.py`, `force_refetch.py`, `context_check.py`, `dashboards.py`, `context_sync.py`, `sync.py` | The remaining seven `panel_outputs.py` feature blocks (v1.7.3.1), extending the `app/popups/` precedent to the rest of the file. See `REFERENCE_GLOBAL.md`'s Module reference table for the full delegate/signature rules. |
-| `app/panel_chat.py` | Chat panel (v1.6.6, renamed from "Ollama-Chat" v1.7.2) — Ollama or Cloud (Anthropic/OpenAI) backend, plain chat or MCP tool-calling source, streaming, chat session history. See `REFERENCE_GLOBAL.md`'s Module reference table for the full v1.7.2 architecture. |
+| `app/panel_chat.py` | Chat panel (v1.6.6, renamed from "Ollama-Chat" v1.7.2) — Ollama, Magnitude or Cloud (Anthropic/OpenAI) backend, plain chat or MCP tool-calling source, streaming, chat session history. See `REFERENCE_GLOBAL.md`'s Module reference table for the full v1.7.2 architecture. |
 | `clients/ollama_client.py` | Leaf-Node HTTP client for the local Ollama API (`localhost:11434`) — `chat()`/`chat_stream()` (plain) + `chat_with_tools()` (no streaming counterpart — Ollama's own streaming+tool-calling support is unreliable upstream, v1.7.2). Used by `app/panel_chat.py`. (v1.6.6) |
+| `clients/magnitude_client.py` | Leaf-Node client for local inference with Magnitude, same surface as `ollama_client.py`; installed models only. Used by `app/panel_chat.py`. (v1.7.9.13) |
 | `clients/mcp_client.py` | Leaf-Node HTTP client for the MCP server's tool-calling endpoint — `is_reachable`/`list_tools`/`call_tool`. Used by `app/panel_chat.py`'s tool-calling turn loops. (v1.7.2) |
 | `clients/mcp_process.py` | Leaf-Node Start/Stop process control for `clients/mcp_server.py`, shared between `app/panel_chat.py` and `app/panel_mcp.py`. (v1.7.2) |
-| `clients/mcp_tool_chat.py` | Ollama + MCP agentic turn loop (`converse()`) — call, inspect `tool_calls`, execute via `mcp_client`, feed back, repeat. (v1.7.2) |
+| `clients/mcp_tool_chat.py` | Local-model (Ollama/Magnitude) + MCP agentic turn loop (`converse()`) — call, inspect `tool_calls`, execute via `mcp_client`, feed back, repeat. (v1.7.2) |
 | `clients/openai_tool_schema.py` | Leaf-Node OpenAI-style tool-schema translator, shared by Ollama and OpenAI. (v1.7.2) |
 | `clients/cloud_llm_client.py` | Cloud LLM dispatcher — normalizes `chat`/`chat_with_tools`/`chat_stream`/`chat_stream_with_tools` across providers for `app/panel_chat.py`. (v1.7.2) |
 | `clients/cloud_llm_anthropic.py` / `clients/cloud_llm_openai.py` | Cloud LLM providers behind `cloud_llm_client.py`, wrapping the official Anthropic/OpenAI SDKs. (v1.7.2) |
@@ -1291,6 +1292,12 @@ Run after any change to: `clients/cloud_llm_client.py`,
 `clients/cloud_tool_chat.py`, `clients/chat_session_store.py`,
 `clients/cloud_credential_store.py`, `clients/mcp_process.py`.
 
+`test_magnitude_client.py` (v1.7.9.13, `pytest`, own step in `run_tests.ps1`) covers
+`clients/magnitude_client.py` with mocked HTTP and CLI, including what must not happen (a request
+for a model that is not installed, a proxy, a cut-off answer) and one tool turn through
+`converse(client=...)`. Run after any change to `clients/magnitude_client.py` or `clients/mcp_tool_chat.py`.
+The mocked answer shapes follow Magnitude 0.3.60; after a Magnitude update check them against a live run.
+
 **Test result v1.6.0:** 316 / 261 / 303 / 128 / 42 / 2 — all green
 
 **Test result v1.6.0.2:** 339 / 261 / 303 / 128 / 42 / 2 — all green
@@ -1419,6 +1426,7 @@ All source folders are Python packages with `__init__.py`:
 | `app/popups/export_scan.py` | `frozen_paths.add_to_path(root, "garmin")` inside `_load_scanner()`, `_load_fit_scan()` and `_load_day_reader()` (not at module top-level) — the same lazy-import pattern (v1.7.7) |
 | All modules inside `garmin/` | None — `sys.path.insert` removed in v1.4 |
 | `clients/ollama_client.py` | None — flat, no internal relative imports, no `garmin_config` dependency (v1.6.6) |
+| `clients/magnitude_client.py` | None — same as `ollama_client.py` (v1.7.9.13) |
 | `clients/mcp_server.py` | `_SRC_ROOT` (`src/`, for `from maps import mcp_map`) **and** `_SRC_ROOT/garmin` (for the flat `import garmin_config` — same bridge need as `maps/`/`context/` modules, added v1.7 Teilbauauftrag c). Not `frozen_paths.add_to_path()` — that helper is GUI-context-bound, this is a standalone subprocess. Frozen case (`_register_embedded_packages()`) additionally registers `scripts/clients` (v1.7 Teilbauauftrag f) — `main()` imports `clients/mcp_server_gui.py` (`from mcp_server_gui import run_gui`, unchanged name in v1.7.0.1, called by default unless `garmin_config.MCP_HEADLESS` is set), which resolves for free under T1/Dev via Python's automatic `sys.path[0] = script directory`, but needed an explicit entry once frozen (T3.3), same reasoning as the `garmin_dir` entry beside it. |
 
 ⚠ When adding a new subfolder: add it to the `sys.path` loop in both entry points **and** to `_register_embedded_packages()` in `garmin_app_standalone.py`. Worked example: `clients/` (v1.6.6) — added to both entry points' loops, added as a flat `sys.path.insert` in `_register_embedded_packages()`, deliberately **not** added to `garmin_app.py::script_path()` (never subprocess-launched). (`scheduler/daily_update.py` originally followed the same "no headless use case" reasoning but gained `clients/`/`exports/` in v1.7.4 — see the Module path resolution table above.)

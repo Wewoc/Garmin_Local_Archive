@@ -1,5 +1,21 @@
 # Garmin Local Archive — Changelog
 
+## v1.7.9.13 — Magnitude as a second local chat backend
+
+**What changed:**
+- **Chat backend "magnitude":** next to Ollama and Cloud, with the daily summary or MCP tool-calling. The MCP server's
+  backend setting offers it too.
+- **Local only:** the model list holds the models installed on this computer; nothing is sent for any other model id
+  (Magnitude can also serve remote endpoints, and answers an unknown id with another model).
+- **Loud errors:** an answer from another model, a broken-off stream and an answer cut at the length limit are reported.
+- GLA does not start, stop or configure Magnitude.
+- The model list shows the names Magnitude itself uses (name and variant); the full id appears on hover.
+
+**New files:** `clients/magnitude_client.py`, `tests/test_magnitude_client.py`
+**Changed modules:** `app/panel_chat.py`, `app/panel_mcp.py`, `clients/mcp_tool_chat.py`, `clients/mcp_server_gui.py`,
+`garmin/garmin_config.py` (comment), `compiler/build_manifest.py`, `run_tests.ps1`, `version.py`; tests and documentation
+**Test result:** 15,173 checks in 98 suites, 0 failed (Python 3.13.9)
+
 ## v1.7.9.12 — Live data in variant B, dashboards without empty tabs
 
 **What changed:**

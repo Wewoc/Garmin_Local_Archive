@@ -4,7 +4,7 @@
 
 """
 clients/mcp_tool_chat.py
-Garmin Local Archive — Ollama + MCP Tool-Calling Turn Loop
+Garmin Local Archive — Local-Model (Ollama/Magnitude) + MCP Tool-Calling Turn Loop
 
 Orchestration layer sitting on top of clients/ollama_client.py's
 chat_with_tools(), clients/openai_tool_schema.py's
@@ -76,7 +76,8 @@ def converse(model: str, messages: list[dict],
              max_tool_turns: int = MAX_TOOL_TURNS,
              ollama_timeout: float = oc.DEFAULT_TIMEOUT,
              mcp_timeout: float = mc.CALL_TIMEOUT,
-             system_prompt: str | None = None) -> dict:
+             system_prompt: str | None = None,
+             client=None) -> dict:
     """Runs the tool-calling turn loop to completion (or until
     max_tool_turns is reached) and returns:
 
@@ -112,6 +113,10 @@ def converse(model: str, messages: list[dict],
     default) injects nothing, matching converse()'s existing "caller
     controls messages" contract from before this parameter existed.
 
+    client: the module whose chat_with_tools() answers — None means
+    ollama_client; app/panel_chat.py passes clients/magnitude_client.py for
+    backend "magnitude" (v1.7.9.13), which returns the same message shape.
+
     A tool_calls-empty turn is not immediately treated as final: it is
     first checked against ollama_client.parse_content_fallback_tool_call()
     for a model that emitted its tool call as JSON text in content
@@ -125,7 +130,7 @@ def converse(model: str, messages: list[dict],
     last_content = ""
 
     for _ in range(max_tool_turns):
-        assistant_msg = oc.chat_with_tools(
+        assistant_msg = (client or oc).chat_with_tools(
             model, history, tools, timeout=ollama_timeout)
         tool_calls = assistant_msg.get("tool_calls") or []
         last_content = assistant_msg.get("content", "")

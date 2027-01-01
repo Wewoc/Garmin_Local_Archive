@@ -1063,6 +1063,11 @@ Two independent choices, made before Start:
                  running, plus at least one model pulled -- sizing guide
                  (rule of thumb: VRAM in GB minus 2 = usable model size) is
                  in README_APP.md, "Option A -- Built-in Chat".
+    Magnitude    Local models run on your own machine with Magnitude
+                 (v1.7.9.13). Requires the Magnitude app (or "magnitude
+                 serve") running and at least one model downloaded in it.
+                 Only installed models are listed. The first answer takes
+                 longer, because Magnitude loads the model then.
     Cloud        Anthropic or OpenAI (v1.7.2). Requires an API key,
                  configured on the "MCP Server" tab (see Section 11) --
                  the key is stored in the Windows Credential Manager,
@@ -1083,8 +1088,8 @@ Two independent choices, made before Start:
 
 Using it:
   Open the "Chat" tab -> choose Backend and Source -> click "Start"
-  For Ollama+Summary, the tab shows the age of your current Health
-  Analysis export and a quick Ollama-reachability check before you
+  For a local backend with Summary, the tab shows the age of your current
+  Health Analysis export and a quick reachability check before you
   click Start -- no request is sent until you do. If it shows "not
   found", the chat can still be started, but has no data to answer
   questions about.
@@ -1098,10 +1103,11 @@ Using it:
 
 Streaming:
   Replies stream in as they're generated for every Backend/Source
-  combination except Ollama + MCP tool-calling. Ollama's own streaming
+  combination except Ollama or Magnitude + MCP tool-calling. Ollama's own streaming
   support for tool-calling is not yet reliable upstream (sourced,
   tracked upstream as ollama/ollama#12557), so that one combination
-  waits for the complete answer instead of streaming it.
+  waits for the complete answer instead of streaming it; Magnitude uses
+  the same way of calling tools.
 
 Chat History:
   Chat sessions auto-save as you go and can be reloaded later via the
@@ -1117,6 +1123,10 @@ Troubleshooting:
      (ollama serve), then reopen the tab
   -> No models in the dropdown (Ollama) -- pull one first:
      ollama pull <model>
+  -> "Magnitude: not reachable" -- open the Magnitude app or run
+     "magnitude serve", then click Start
+  -> "The answer was cut off at the model's length limit" -- ask for a
+     shorter answer or start a new chat
   -> "health_garmin.json: not found" -- no Health Analysis export exists
      yet; build one first (see "Using it" above), then reopen the tab
   -> Cloud backend greyed out / key not found -- configure the API key
@@ -1136,7 +1146,7 @@ machines, by design) or, if the client starts the server itself, over
 stdin/stdout (see below).
 
 Using it (from the main app):
-  Open the "MCP Server" tab -> choose LLM backend (ollama or cloud),
+  Open the "MCP Server" tab -> choose LLM backend (ollama, magnitude or cloud),
   set the port if needed -> click "Save Settings" -> click
   "Start MCP Server"
 

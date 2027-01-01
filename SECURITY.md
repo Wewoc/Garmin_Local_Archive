@@ -131,11 +131,12 @@ This is an integrity mechanism, not a confidentiality one — `quality_log.json`
 
 ## Cloud LLM Chat (optional)
 
-The Chat tab can use a local Ollama model or, optionally, a cloud provider (Anthropic or OpenAI). The cloud backend stays off until you select it and save an API key.
+The Chat tab can use a local model (Ollama or Magnitude) or, optionally, a cloud provider (Anthropic or OpenAI). The cloud backend stays off until you select it and save an API key.
 
 - The API key is stored in Windows Credential Manager, one entry per provider. It is not encrypted a second time and is not written into saved chats.
 - With the cloud backend, your messages and the archive data used to answer them (live MCP query results or the daily summary, depending on the data source) are sent to the provider's API.
 - Local Ollama models never leave your machine. If you select an Ollama cloud model (names ending in `-cloud`), Ollama sends your prompts to its own servers; GLA lists these like any other installed model.
+- Magnitude (v1.7.9.13) is reached on `127.0.0.1:10100`, never through a proxy; the model list comes from the command `magnitude models list`. Magnitude itself can be configured with remote endpoints. GLA lists only models installed on this computer and sends nothing for any other model id. It does not check how Magnitude itself is configured.
 - What a provider does with this data is governed by its own terms. See the AI disclaimer in the [README](README.md#project-status--disclaimer).
 
 ---

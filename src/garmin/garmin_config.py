@@ -328,7 +328,7 @@ _mcp_server_config = _read_mcp_server_config()
 # ignored, no migration needed (see _read_mcp_server_config() above,
 # unchanged: unknown keys are never validated against a schema).
 
-# Backend for MCP tool-calling (v1.7.2) — "ollama" (default) or "cloud".
+# Backend for MCP tool-calling (v1.7.2) — "ollama" (default), "magnitude" (v1.7.9.13) or "cloud".
 # No validation here, same as SYNC_MODE — an unrecognized value is a
 # consumer-side concern, not garmin_config.py's. Same ENV > file > default
 # precedence as MCP_ENABLED above.

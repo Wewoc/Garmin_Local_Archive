@@ -42,7 +42,8 @@ a given rule, see `CHANGELOG.md`.
 
 ## App Layer / GUI
 
-- `app/panel_chat.py` — Ollama chat panel, uses `clients/ollama_client.py` via a lazy-import helper, never at module level
+- `app/panel_chat.py` — chat panel, uses `clients/ollama_client.py` / `clients/magnitude_client.py` via lazy-import helpers, never at module level
+- `clients/magnitude_client.py` (v1.7.9.13): the local backend sends nothing for a model id that is not installed on this computer, and no answer of another model passes
 - Settings tab: two columns — `PanelSettings` on the left (fixed 400px), action panels on the right (flexible)
 - `scheduler/daily_update.py` — GUI-free; a `sys.path` root anchor is set before the first project import; every further project import is lazy (after the environment is configured)
 - `APP_VERSION` comes from `version.py` — never kept in sync manually elsewhere

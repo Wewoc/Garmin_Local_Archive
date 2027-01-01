@@ -192,6 +192,7 @@ Run-And-Tee "pytest"  @("tests/test_gaps_build.py", "-v")     "test_gaps_build.p
 Run-And-Tee "pytest"  @("tests/test_diary_panel.py", "-v") "test_diary_panel.py"   # DIARY v1.7.8 — removable
 Run-And-Tee "pytest"  @("tests/test_cloud_llm.py", "-v")            "test_cloud_llm.py"
 Run-And-Tee "pytest"  @("tests/test_mcp_tool_chat.py", "-v")        "test_mcp_tool_chat.py"
+Run-And-Tee "pytest"  @("tests/test_magnitude_client.py", "-v")      "test_magnitude_client.py"   # v1.7.9.13
 Run-And-Tee "pytest"  @("tests/test_cloud_tool_chat.py", "-v")      "test_cloud_tool_chat.py"
 Run-And-Tee "pytest"  @("tests/test_chat_session_store.py", "-v")   "test_chat_session_store.py"
 Run-And-Tee "pytest"  @("tests/test_cloud_credential_store.py", "-v") "test_cloud_credential_store.py"
